@@ -139,3 +139,59 @@ test('a fresh destination populated during staging remains untouched',t=>{
  assert.equal(fs.readFileSync(path.join(w.dest,'package.json'),'utf8'),'unrelated data');
  assert.equal(fs.existsSync(w.registryFile),false);
 });
+
+import {moveWithLockRecovery,windowsZenProcesses} from '../../scripts/install-manager.mjs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+
+test('approved shutdown fallback closes only survivors and checks again',async t=>{
+ const dest=fixture();
+ t.after(()=>fs.rmSync(dest,{recursive:true,force:true}));
+ for(const version of ['0.2.53','0.3.0']){
+  let running=true, attempts=0;
+  await requestIdleShutdown(dest,version,{timeoutMs:0,isRunning:()=>running,forceClose:dir=>{
+   assert.equal(dir,dest);attempts++;running=false;
+  }});
+  assert.equal(attempts,1);
+ }
+ await assert.rejects(requestIdleShutdown(dest,'0.3.0',{timeoutMs:0,isRunning:()=>true,forceClose:()=>{}}),/still running/);
+ assert.equal(fs.existsSync(path.join(dest,'.zen-maintenance','quit-request.json')),false);
+});
+
+test('locked rename retries only the failed operation and preserves permanent errors',()=>{
+ const dest=path.resolve('ZEN'),from=path.join(dest,'node_modules');
+ for(const code of ['EBUSY','EACCES','EPERM','ENOSPC']){
+  let tries=0,releases=0;
+  const move=()=>{tries++;if(tries<3)throw Object.assign(Error(code),{code});};
+  const run=()=>moveWithLockRecovery(from,'backup',dest,{move,release:()=>releases++,wait:()=>{}});
+  if(code==='ENOSPC'){assert.throws(run,/ENOSPC/);assert.equal(tries,1);assert.equal(releases,0);}
+  else{run();assert.equal(tries,3);assert.equal(releases,1);}
+ }
+ let attempts=0;
+ assert.throws(()=>moveWithLockRecovery('stage','dest',dest,{wait:()=>{},release:()=>assert.fail(),
+  move:()=>{attempts++;throw Object.assign(Error('locked'),{code:'EBUSY'});}}),/locked/);
+ assert.equal(attempts,4);
+});
+
+if(process.platform==='win32')test('Windows closes only the intended runtime and releases its executable',async t=>{
+ const root=fixture(),children=[];
+ t.after(async()=>{
+  for(const child of children)if(child.exitCode===null&&child.signalCode===null){
+   const done=once(child,'exit');child.kill();await done;
+  }
+  fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
+ });
+ const dest=path.join(root,'ZEN Test');
+ for(const dir of [dest,dest+' Other']){
+  const exe=path.join(dir,'node_modules','electron','dist','electron.exe');
+  fs.mkdirSync(path.dirname(exe),{recursive:true});
+  fs.copyFileSync(process.execPath,exe);
+  const child=spawn(exe,['-e',"console.log('ready');setInterval(()=>{},1000)",dest],{windowsHide:true});
+  children.push(child);
+  await once(child.stdout,'data');
+ }
+ assert.deepEqual(windowsZenProcesses(dest),[children[0].pid]);
+ await requestIdleShutdown(dest,'0.3.0',{timeoutMs:0,forceClose:dir=>windowsZenProcesses(dir,true)});
+ assert.deepEqual(windowsZenProcesses(dest+' Other'),[children[1].pid]);
+ fs.renameSync(path.join(dest,'node_modules'),path.join(dest,'old-runtime'));
+});

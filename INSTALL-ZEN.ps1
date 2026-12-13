@@ -13,7 +13,7 @@ function Get-NodePath {
 try {
  $node=Get-NodePath
  if(-not $Plan){
-  $msg="ZEN will detect your computer, reuse working components, install missing software/models or upgrade an incompatible Ollama runtime from official sources, and build the new version before replacing the old one. Your chats and existing models will not be deleted. Downloads can be several GB. Idle background versions that support safe maintenance can close automatically; older or busy versions must be closed normally. Continue?"
+  $msg="ZEN will detect your computer, reuse working components, install missing software/models or upgrade an incompatible Ollama runtime from official sources, and build the new version before replacing the old one. Your chats and existing models will not be deleted. Downloads can be several GB. Save your work first. If ZEN stays open, setup will force-close this installation before replacing files. Unsaved work may be lost. Continue?"
   if($UpgradeOllama){$msg+="`r`nYou also requested an Ollama runtime upgrade; this may interrupt other Ollama users."}
   if([System.Windows.Forms.MessageBox]::Show($msg,$caption,'YesNo','Question') -ne 'Yes'){exit 0}
  }

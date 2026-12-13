@@ -98,10 +98,23 @@ function writeRecord(file, value) {
  }
 }
 
+// Retry only the failed rename, inside the existing rollback boundary.
+export function moveWithLockRecovery(from,to,dest,{move=fs.renameSync,release=dir=>windowsZenProcesses(dir,true),
+ wait=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)}={}){
+ for(let attempt=0;;attempt++){
+  try{return move(from,to);}
+  catch(error){
+   if(attempt>=3||!['EBUSY','EPERM','EACCES'].includes(error.code))throw error;
+   if(attempt===0 && path.dirname(from)===dest)release(dest);
+   wait(250*2**attempt);
+  }
+ }
+}
 export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile}) {
  if (!existing && exists(dest) && !emptyDir(dest))
   throw Object.assign(Error('Installation folder changed during staging'),{rollbackComplete:true});
- commitStage(stage,dest,backup,entries,fs.renameSync,saved=>{
+ const move=win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync;
+ commitStage(stage,dest,backup,entries,move,saved=>{
   if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
    throw Error('Installed version or renderer verification failed');
   if (existing) {
@@ -213,19 +226,57 @@ async function fixElectron(stage){
  const actual=probe(ep,['-e','console.log(process.versions.electron)'],{ELECTRON_RUN_AS_NODE:'1'});if(!actual||actual.trim()!==version)throw Error('Electron runtime version check failed: '+actual+' expected '+version);
 }
 export async function sqlite(stage){const check=()=>run(electronPath(stage),['-e',"const db=new (require('better-sqlite3'))(':memory:');db.prepare('SELECT 1').get();db.close();console.log('SQLite ABI OK')"],{cwd:stage,env:{ELECTRON_RUN_AS_NODE:'1'}});try{await check();}catch{const rebuild=path.join(stage,'node_modules','@electron','rebuild','lib','cli.js');if(exists(rebuild))await run(process.execPath,[rebuild,'-f','-w','better-sqlite3'],{cwd:stage});else await run(process.execPath,[npmCli(),'exec','--offline','--','electron-rebuild','-f','-w','better-sqlite3'],{cwd:stage});await check();}}
-function runningAt(dest){if(win){const out=ps('Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | Select-Object ExecutablePath,CommandLine | ConvertTo-Json -Compress');if(out===null)throw Error('Unable to verify that ZEN is closed.');try{const a=JSON.parse(out||'[]');return (Array.isArray(a)?a:[a]).some(p=>[p?.ExecutablePath,p?.CommandLine].some(v=>typeof v==='string'&&v.toLowerCase().includes(dest.toLowerCase())));}catch{throw Error('Could not inspect running ZEN processes');}}
+// Match only the installed executable in this logon session. Never use
+// command-line substrings, which can match another installation or an editor.
+export function windowsZenProcesses(dest,force=false){
+ if(!win)throw Error('Windows process inspection requires Windows');
+ const exe=electronPath(dest);
+ if(exists(exe)&&canonical(exe)!==path.resolve(exe).toLowerCase())
+  throw Error('Cannot verify a redirected ZEN runtime path.');
+ const script=`$ErrorActionPreference='Stop'
+ $session=(Get-Process -Id $PID).SessionId
+ $targets=@(Get-Process -Name electron -ErrorAction SilentlyContinue | Where-Object {
+   $_.SessionId -eq $session -and $_.Path -eq $env:ZEN_MAINTENANCE_EXE
+ })
+ foreach($p in $targets){
+   try {
+     if($p.HasExited){continue}
+     if($env:ZEN_MAINTENANCE_FORCE -eq '1'){
+       # Keep a handle open while rechecking identity to prevent PID reuse.
+       $handle=$p.Handle
+       if($p.Path -ne $env:ZEN_MAINTENANCE_EXE -or $p.SessionId -ne $session){throw 'Process identity changed'}
+       $p.Kill()
+       if(!$p.WaitForExit(3000)){throw 'Timed out waiting for ZEN to close'}
+     }
+     Write-Output $p.Id
+   } catch {if(!$p.HasExited){throw}}
+ }`;
+ const out=probe('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+   ZEN_MAINTENANCE_EXE:exe,ZEN_MAINTENANCE_FORCE:force?'1':'0'
+ });
+ if(out===null)throw Error('Cannot verify or close the installed ZEN processes. The update was stopped.');
+ const ids=out?out.split(/\s+/).map(Number):[];
+ if(ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error('Invalid ZEN process identifier');
+ if(force&&ids.length)log('Force-closed installed ZEN processes: '+ids.join(', '));
+ return ids;
+}
+function runningAt(dest){if(win)return windowsZenProcesses(dest).length>0;
  if(mac){const result=probe('ps',['-axo','command']);if(result===null)throw Error('Cannot inspect macOS processes');return result.split('\n').some(line=>line.includes(dest+path.sep)&&line.includes('Electron.app'));}
  for(const pid of fs.readdirSync('/proc').filter(x=>/^\d+$/.test(x))){try{const exe=fs.readlinkSync('/proc/'+pid+'/exe');if(exe.startsWith(dest+path.sep)&&exe.includes('electron'))return true;}catch{}}return false;}
-// The app must cooperate: never forcibly terminate a live agent or guess that
-// the user has no active work. Older releases lack this maintenance handshake.
-export async function requestIdleShutdown(dest,existing,{isRunning=runningAt,timeoutMs=15000,delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
+// First ask idle versions to quit. Only the approved Windows upgrade supplies a force fallback.
+export async function requestIdleShutdown(dest,existing,{isRunning=runningAt,forceClose,timeoutMs=15000,delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
  if(!isRunning(dest))return;
+ const stop=async()=>{
+  await forceClose(dest);
+  if(isRunning(dest))throw Error('ZEN is still running after the forced shutdown. Update stopped.');
+ };
+ if(olderThan(existing,'0.2.54')&&forceClose)return stop();
  if(olderThan(existing,'0.2.54'))throw Error('This older ZEN version cannot accept a safe maintenance shutdown. Quit it from its tray icon once, then rerun this installer.');
  const dir=path.join(dest,'.zen-maintenance');ensureDirectory(dir);const file=path.join(dir,'quit-request.json');const nonce=randomUUID();
  const request={nonce,pid:process.pid,createdAt:now()};
  // Never overwrite a request belonging to another installer.
  fs.writeFileSync(file,JSON.stringify(request),{flag:'wx',mode:0o600});
- try{const end=now()+timeoutMs;while(now()<end){if(!isRunning(dest))return;await delay(250);}if(isRunning(dest))throw Error('ZEN has a visible window or work in progress. Finish the work and close the window; the installer will never force-stop it.');}
+ try{const end=now()+timeoutMs;while(now()<end){if(!isRunning(dest))return;await delay(250);}if(!isRunning(dest))return;if(forceClose)return await stop();throw Error('ZEN has a visible window or work in progress. Finish the work and close the window; the installer will never force-stop it.');}
  finally{if(json(file)?.nonce===nonce)fs.rmSync(file,{force:true});}
 }
 const base='http://127.0.0.1:11434';
@@ -289,7 +340,7 @@ async function main(){
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
  const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
-  if(existing)await requestIdleShutdown(dest,existing);
+  if(existing&&!win)await requestIdleShutdown(dest,existing);
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
   const names=managedEntries(source);for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
   const compatible=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
@@ -300,7 +351,7 @@ async function main(){
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
   const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
   if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
-  if(existing)await requestIdleShutdown(dest,existing);
+  if(existing)await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});
   const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
   try {
    installStage({stage,dest,backup,entries,existing,version,registryFile:path.join(config,'installation.json'),logFile});

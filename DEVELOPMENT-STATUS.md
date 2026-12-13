@@ -110,3 +110,7 @@ Typecheck passed. 147 targeted tests passed with fixture providers. The Windows 
 ### Windows camera regression after 9f0b6ef
 
 Windows application 49145448162 and runtime 49145448108 passed, including installed KaTeX, follow-up SVG and picture setup cancellation with simulated replies. The camera already had a local vision response but resubmitted it as context to the broad-source planner. A single-use ID now binds that response to one matching saved image SHA256 for up to 60 seconds. Pending composer uploads remain separate. No expansion of history access. 43 camera, vision, attachment and source-selection tests passed. Check next installed Windows fixture for one vision call, persisted attachment and camera trace. Physical camera, model quality and generation from actual weights remain open.
+
+### Windows Git installer lock recovery after addd22f
+
+Owner requested automatic forced closure and retry. INSTALL-ZEN.cmd now warns about unsaved work, stages before shutdown on Windows, asks for an idle exit when supported and force-closes surviving same-session Electron processes by exact installed executable path. Locked renames retry three times inside rollback. No termination of the installer lock owner, unrelated applications or Ollama. The NSIS installer already has its own running-app handling. Local maintenance suite passed 32 tests. Check Windows CI for the two-process isolation test and runtime directory rename.
