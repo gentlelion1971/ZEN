@@ -1,0 +1,104 @@
+appId: com.openbuddy.desktop
+productName: OpenBuddy
+copyright: Copyright (c) 2026
+directories:
+  output: dist-packaged
+# tesseract.js spawns its OCR worker from a real file path (worker_threads
+# cannot load a script from inside an asar archive) and loads its WASM core
+# from the tesseract.js-core package, so both packages must stay unpacked.
+# The worker script runs from the unpacked real path, so Node module
+# resolution from it walks the REAL filesystem and never looks inside
+# app.asar — every package the worker can require at runtime must ALSO be
+# unpacked, or the photo flow dies with "Cannot find module" (v0.2.16:
+# regenerator-runtime was missed exactly this way and stuck the camera on
+# "Looking at the photo…" forever, because the OCR step after the vision
+# call crashed). Traced from worker-script/node/index.js (the Node worker
+# entry) through node_modules/tesseract.js/src, 2026-11-29:
+#   worker-script/index.js: regenerator-runtime/runtime, is-url
+#   worker-script/node/index.js: node-fetch (fallback when no global fetch)
+#   worker-script/node/getCore.js: wasm-feature-detect, tesseract.js-core/*
+#   worker-script/utils/setImage.js: bmp-js
+#   node-fetch -> whatwg-url -> tr46, webidl-conversions (no further deps;
+#   node-fetch's lazy require('encoding') is try/catch-guarded and the
+#   package is not installed, so it needs nothing).
+#   idb-keyval and zlibjs are required only by the BROWSER worker files
+#   (worker-script/browser/cache.js, browser/gunzip.js), never by the Node
+#   worker — unpacked anyway as cheap insurance: both are tiny, and a
+#   future tesseract.js bump could wire them into a node path.
+asarUnpack:
+  - '**/tesseract.js/**'
+  - '**/tesseract.js-core/**'
+  - '**/regenerator-runtime/**'
+  - '**/is-url/**'
+  - '**/wasm-feature-detect/**'
+  - '**/node-fetch/**'
+  - '**/whatwg-url/**'
+  - '**/tr46/**'
+  - '**/webidl-conversions/**'
+  - '**/bmp-js/**'
+  - '**/idb-keyval/**'
+  - '**/zlibjs/**'
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: python
+    to: python
+  # Tray icon (v0.2.28): the built-in robot avatar, reused so the tray
+  # shows the same picture as the sidebar. The main process reads it
+  # from process.resourcesPath (tray-icon.png), dev fallback is the
+  # source asset.
+  - from: src/renderer/src/assets/default-avatar.png
+    to: tray-icon.png
+win:
+  # Optional code signing (v0.2.24, prep only — no certificate bought
+  # yet). Signing is controlled ENTIRELY by environment variables —
+  # electron-builder reads CSC_LINK (path to a .pfx/.p12 certificate
+  # file) and CSC_KEY_PASSWORD itself (WIN_CSC_LINK /
+  # WIN_CSC_KEY_PASSWORD also work). There are deliberately NO signing
+  # keys in this file: `certificateFile` / `certificatePassword` under
+  # `win` fail electron-builder 26's schema validation, and
+  # `${env.CSC_LINK}` is NOT interpolated in the YAML — it was taken as
+  # a literal relative path. When the variables are absent the build
+  # stays exactly as it is today — unsigned, no failure, no prompt for
+  # a certificate. A real certificate is still needed before any build
+  # comes out signed (OV, ~$200-300/year, publisher name = the user's
+  # own name — that name is what SmartScreen shows instead of
+  # "Unknown Publisher"). No certificate path or password is stored in
+  # this repo or in the app. See BUILD_STATUS.md v0.2.24.
+  # Primary deliverable: a single EXE installer (NSIS). Double-click to install.
+  # The unpacked "dir" target is only for local testing; use dist:win:dir for it.
+  # The bundled Ollama installer (~2 GB, fetched by `npm run fetch:ollama`
+  # into build-resources/) ships inside the Windows package so the app can
+  # install/update Ollama silently without a download. Linux builds skip it.
+  extraResources:
+    - from: build-resources/OllamaSetup.exe
+      to: OllamaSetup.exe
+  target:
+    - nsis
+  artifactName: ${productName}-${version}-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  allowElevation: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OpenBuddy
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  # NOTE: building the NSIS installer requires Windows (or Wine on Linux).
+  # On Linux, only the unpacked dir target can be built; the .exe installer
+  # must be produced on Windows with: npm run dist:win:installer
+linux:
+  target:
+    - dir
+  category: Utility
+mac:
+  target:
+    - dmg
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  extendInfo:
+    NSAppleEventsUsageDescription: OpenBuddy uses Apple Events to control apps when you ask it to.
+    NSMicrophoneUsageDescription: OpenBuddy uses the microphone for your voice requests.

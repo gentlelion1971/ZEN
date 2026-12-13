@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
+const signal=new AbortController().signal;
+const plan={kind:'translate',effort:'normal',sourceRef:'current-message',language:'Chinese'};
+test('whole document with exact edge instruction',()=>{assert.equal(resolveSource({...plan,instruction:'Translate this'},'First\nSecond\nTranslate this',''),'First\nSecond');assert.throws(()=>resolveSource({...plan,instruction:'invented'},'x',''));});
+test('long document preserved without indices',()=>{const body='Paragraph.\n'.repeat(10000).trim();assert.equal(resolveSource({...plan,instruction:'Translate:'},'Translate: '+body,''),body);});
+test('previous document is not altered by current instruction',()=>assert.equal(resolveSource({...plan,sourceRef:'previous-document',instruction:'Translate:'},'Translate:','Original document'),'Original document'));
+test('long source preserved',()=>{const s='a'.repeat(3000);assert.equal(sourceLines(s).join(''),s);});
+test('chat requires no translation parameters',()=>assert.deepEqual(parseSemanticPlan('{"kind":"chat","effort":"small"}'),{kind:'chat',effort:'small'}));
+test('invalid plan rejected',()=>assert.throws(()=>parseSemanticPlan('{}')));
+test('capability question uses intent stage only',async()=>{const old=fetch;let calls=0;try{globalThis.fetch=async()=>{calls++;return new Response(JSON.stringify({message:{content:JSON.stringify({intent:'question',kind:'translate',effort:'small',contextScope:'standalone'})}}));};assert.equal((await semanticPlan('http://localhost','small','what is the longest text you can translate','','',signal)).kind,'chat');assert.equal(calls,1);}finally{globalThis.fetch=old;}});
+test('recovery sends error back and escalates',async()=>{const calls=[];const p=await planWithRecovery(['small','large'],async(tag,feedback)=>{calls.push([tag,feedback]);if(tag==='small')throw Error('Invalid source range');return {kind:'chat',effort:'normal'};},signal,()=>{});assert.equal(p.kind,'chat');assert.equal(calls.length,3);assert.match(calls[2][1],/Invalid source range/);});
+test('exhausted planning fails explicitly',async()=>assert.rejects(planWithRecovery(['small'],async()=>{throw Error('bad');},signal,()=>{}),/execution plan/));
+test('valid plan is accepted without another semantic reviewer',async()=>{let calls=0;const p=await planWithRecovery(['small','large'],async()=>{calls++;return plan;},signal,()=>{});assert.equal(calls,1);assert.equal(p,plan);});

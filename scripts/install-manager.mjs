@@ -1,0 +1,199 @@
+// Standalone Node-based installer. No OpenBuddy, Electron, or LLM required.
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { acceptanceTestArgs, acceptanceLoaderArgs, runtimeAcceptanceArgs } from './acceptance-tests.mjs';
+const G=1024**3;
+const win=process.platform==='win32';
+const mac=process.platform==='darwin';
+const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const config=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'OpenBuddyMaintenance'):mac?path.join(os.homedir(),'Library','Application Support','OpenBuddyMaintenance'):path.join(process.env.XDG_STATE_HOME||path.join(os.homedir(),'.local','state'),'openbuddy');
+const pkgAt=p=>JSON.parse(fs.readFileSync(path.join(p,'package.json'),'utf8').replace(/^\uFEFF/,''));
+const json=(p,fallback=null)=>{try{return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\uFEFF/,''));}catch{return fallback;}};
+const exists=p=>fs.existsSync(p);
+const emptyDir=p=>{try{return fs.statSync(p).isDirectory()&&fs.readdirSync(p).length===0;}catch{return false;}};
+const canonical=p=>{let q=path.resolve(p);try{q=fs.realpathSync(q);}catch{}return win?q.toLowerCase():q;};
+function isInstall(p){try{return pkgAt(p).name==='local-agent-app' && exists(path.join(p,'src','main','main.ts'));}catch{return false;}}
+function free(p){try{let q=p;while(!exists(q)){const next=path.dirname(q);if(q===next)return null;q=next;}const s=fs.statfsSync(q);return Number(s.bavail)*Number(s.bsize);}catch{return null;}}
+function writable(p){try{let q=p;while(!exists(q)){const next=path.dirname(q);if(next===q)return false;q=next;}fs.accessSync(q,fs.constants.W_OK);return true;}catch{return false;}}
+function probe(cmd,args,env={}){const r=spawnSync(cmd,args,{env:{...process.env,...env},encoding:'utf8',timeout:15000,windowsHide:true,maxBuffer:4*1024*1024});return r.status===0?r.stdout.trim():null;}
+const ps=s=>probe('powershell.exe',['-NoProfile','-NonInteractive','-Command',s]);
+export function modelPlan({ramBytes,vramBytes,installed=[]}){
+ const resident='qwen3:1.7b';
+ const choices=vramBytes>=8*G&&ramBytes>=12*G?['qwen3:8b','qwen2.5:7b','qwen3:4b',resident]:ramBytes>=12*G?['qwen3:4b','qwen2.5:7b',resident]:ramBytes>=8*G?['qwen3:4b',resident]:[resident];
+ const preferred=choices.find(t=>installed.includes(t))||choices[0];
+ return {resident,preferred,required:[...new Set([resident,preferred])], estimatedBytes:{'qwen3:1.7b':2*G,'qwen3:4b':4*G,'qwen3:8b':7*G,'qwen2.5:7b':6*G}};
+}
+export function chooseDestination({explicit,registered,legacy=[],candidates=[],sourcePath,existsInstall=isInstall,available=free,canWrite=writable}){
+ if(explicit)return {path:path.resolve(explicit),reason:'Explicit installation location'};
+ if(registered&&existsInstall(registered))return {path:registered,reason:'Registered existing installation'};
+ const old=[...new Set(legacy.filter(existsInstall).map(p=>path.resolve(p)))];
+ if(old.length>1)throw Error('Multiple existing installations found. Choose the installation folder once.');
+ if(old.length===1)return {path:old[0],reason:'Existing installation (preserve location and data)'};
+ const possible=candidates.filter(p=>canonical(p)!==canonical(sourcePath)&&canWrite(p)&&(!exists(p)||emptyDir(p)||existsInstall(p))).map(p=>({p,free:available(p)})).filter(x=>x.free!==null&&x.free>=10*G).sort((a,b)=>b.free-a.free);
+ if(!possible.length)throw Error('No writable installation location has at least 10 GiB available. Free some space or choose a disk.');
+ return {path:possible[0].p,reason:'Writable location with the most free storage'};
+}
+function hardware(){
+ const nvidia=probe('nvidia-smi',['--query-gpu=name,memory.total','--format=csv,noheader,nounits']);
+ const gpus=nvidia?nvidia.split(/\r?\n/).map(line=>{const i=line.lastIndexOf(',');return {name:line.slice(0,i).trim(),vramBytes:Number(line.slice(i+1).trim())*1024**2};}):[];
+ const other=win?ps('Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name'):mac?probe('system_profiler',['SPDisplaysDataType']):probe('lspci',['-nn']);
+ let roots=[];
+ if(win){try{const d=JSON.parse(ps('Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object -ExpandProperty DeviceID | ConvertTo-Json -Compress')||'[]');roots=(Array.isArray(d)?d:[d]).map(x=>x+'\\');}catch{}}
+ else if(!mac) {const raw=probe('findmnt',['-J','-o','TARGET,FSTYPE']);try{const f=JSON.parse(raw||'{}');const visit=x=>{if(['ext4','btrfs','xfs','zfs','f2fs'].includes(x.fstype)&&!['/','/home'].includes(x.target))roots.push(x.target);for(const c of x.children||[])visit(c);};for(const x of f.filesystems||[])visit(x);}catch{}}
+ return {platform:process.platform,arch:process.arch,os:os.release(),cpu:os.cpus()[0]?.model,cores:os.cpus().length,ramBytes:os.totalmem(),freeRamBytes:os.freemem(),gpus,otherGpu:other,vramBytes:Math.max(0,...gpus.map(g=>g.vramBytes||0)),roots};
+}
+function depFingerprint(p){const l=json(path.join(p,'package-lock.json'));if(!l?.packages)return '';const pkgs=Object.entries(l.packages).filter(([k])=>k!=='').sort(([a],[b])=>a.localeCompare(b));const p0=pkgAt(p);return createHash('sha256').update(JSON.stringify([pkgs,p0.dependencies,p0.devDependencies,p0.optionalDependencies,p0.allowScripts])).digest('hex');}
+const excluded=new Set(['node_modules','dist','dist-packaged','out','.git','.npm-cache','.openbuddy-install.json','install-report.json','update-log','backups']);
+function managedEntries(p){const dirs=new Set(['src','scripts','test','python','companion-ios','voice-eval']);const files=/^(?:package(?:-lock)?\.json|tsconfig(?:\.[a-z]+)?\.json|vite\.config\.ts|electron-builder\.yml|[A-Z][A-Z0-9._-]*\.(?:md|txt|cmd|ps1|sh|command)|LICENSE|\.gitignore|[a-z_]+\.traineddata|image-model\.js|image-turn\.js|math-function\.js)$/;return fs.readdirSync(p,{withFileTypes:true}).filter(x=>!excluded.has(x.name)&&!x.isSymbolicLink()&&(x.isDirectory()?dirs.has(x.name):x.isFile()&&files.test(x.name))).map(x=>x.name);}
+// Never mkdir an existing Windows drive root: Node can return EPERM even
+// with recursive:true. Only create missing components, and verify directories.
+export function ensureDirectory(dir,io=fs,pathApi=path){
+ try{if(!io.statSync(dir).isDirectory())throw Error('Not a directory: '+dir);return;}catch(e){if(e.code!=='ENOENT')throw e;}
+ const parent=pathApi.dirname(dir);if(parent===dir)throw Error('Installation volume is unavailable: '+dir);
+ ensureDirectory(parent,io,pathApi);
+ try{io.mkdirSync(dir);}catch(e){if(e.code!=='EEXIST'||!io.statSync(dir).isDirectory())throw e;}
+}
+// Prefer a same-volume sibling workspace. Existing installations may be
+// writable even when the drive root is not; fall back within the installation.
+export function createInstallWorkspace(dest,existing,io=fs,pathApi=path){
+ const parent=pathApi.dirname(dest);ensureDirectory(parent,io,pathApi);
+ let root;
+ try{root=io.mkdtempSync(pathApi.join(parent,'.openbuddy-work-'));}
+ catch(e){if(!existing||!['EPERM','EACCES','EROFS'].includes(e.code))throw e;
+  const local=pathApi.join(dest,'.openbuddy-maintenance');ensureDirectory(local,io,pathApi);
+  root=io.mkdtempSync(pathApi.join(local,'work-'));
+ }
+ return {root,stage:pathApi.join(root,'stage'),backup:pathApi.join(root,'backup'),cache:pathApi.join(root,'cache')};
+}
+// All replaced files are moved into a same-volume backup before stage files are committed.
+// A failed rename rolls back the files already changed. Unmanaged files are not touched.
+export function commitStage(stage,dest,backup,names,move=fs.renameSync){
+ ensureDirectory(dest);ensureDirectory(backup);const saved=[],added=[];
+ try{for(const n of names){if(n!==path.basename(n)||n==='.'||n==='..')throw Error('Invalid managed entry');const dst=path.join(dest,n),src=path.join(stage,n);if(!exists(src))throw Error('Staged entry missing: '+n);if(exists(dst)){move(dst,path.join(backup,n));saved.push(n);}move(src,dst);added.push(n);}}
+ catch(e){const failures=[];for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){failures.push(String(x));}for(const n of saved.reverse())try{move(path.join(backup,n),path.join(dest,n));}catch(x){failures.push(String(x));}if(failures.length)throw Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`);throw e;}
+}
+let logFile='';
+function log(s){const line=`${new Date().toISOString()} ${s}`;console.log(line);if(logFile)fs.appendFileSync(logFile,line+'\n');}
+function run(cmd,args,{cwd=source,env={},quiet=false}={}){return new Promise((resolve,reject)=>{
+ log(`Running ${cmd} ${args.join(' ')}`);const child=spawn(cmd,args,{cwd,env:{...process.env,...env},windowsHide:true,stdio:['ignore','pipe','pipe']});
+ for(const stream of [child.stdout,child.stderr])stream.on('data',d=>{if(!quiet)process.stdout.write(d);if(logFile)fs.appendFileSync(logFile,d);});child.on('error',reject);child.on('close',code=>code===0?resolve():reject(Error(`${cmd} failed (exit ${code})`)));});}
+// Use npm's JavaScript CLI to avoid Windows .cmd quoting and ExecutionPolicy issues.
+function npmCli(){const candidates=[path.join(path.dirname(process.execPath),'node_modules','npm','bin','npm-cli.js'),path.join(path.dirname(process.execPath),'..','lib','node_modules','npm','bin','npm-cli.js'),'/usr/share/nodejs/npm/bin/npm-cli.js','/usr/lib/node_modules/npm/bin/npm-cli.js'];const found=candidates.find(exists);if(found)return found;const p=win?null:probe('which',['npm']);if(p){const real=fs.realpathSync(p);if(real.endsWith('.js'))return real;}throw Error('npm is missing from this Node installation.');}
+const npm=(args,cwd)=>run(process.execPath,[npmCli(),...args],{cwd});
+function electronPath(p){return path.join(p,'node_modules','electron','dist',win?'electron.exe':mac?'Electron.app/Contents/MacOS/Electron':'electron');}
+async function download(url,file){const r=await fetch(url,{signal:AbortSignal.timeout(600000)});if(!r.ok||!r.body)throw Error(`Download failed (${r.status}) ${url}`);await pipeline(Readable.fromWeb(r.body),fs.createWriteStream(file));}
+async function sha(file){const hash=createHash('sha256');for await(const chunk of fs.createReadStream(file))hash.update(chunk);return hash.digest('hex');}
+async function fixElectron(stage){
+ const ep=electronPath(stage);const root=path.join(stage,'node_modules','electron');const dist=path.join(root,'dist');const version=json(path.join(root,'package.json'))?.version;if(!version)throw Error('Electron npm package missing');
+ if(!exists(ep)){try{await run(process.execPath,[path.join(root,'install.js')],{cwd:stage});}catch(e){log(`Electron installer failed; using verified release archive: ${e}`);}}
+ if(!exists(ep)){
+  const name=`electron-v${version}-${process.platform}-${process.arch}.zip`;const base=`https://github.com/electron/electron/releases/download/v${version}`;const tmp=fs.mkdtempSync(path.join(stage,'.electron-download-'));
+  try{const checks=path.join(tmp,'SHASUMS256.txt'),zip=path.join(tmp,name);await download(base+'/SHASUMS256.txt',checks);const expected=fs.readFileSync(checks,'utf8').split(/\r?\n/).map(x=>x.trim().split(/\s+/)).find(x=>x[1]?.replace(/^\*/,'')===name)?.[0];if(!expected||!/^\w{64}$/.test(expected))throw Error('Electron checksum missing');await download(base+'/'+name,zip);if(await sha(zip)!==expected.toLowerCase())throw Error('Electron archive checksum mismatch');fs.mkdirSync(dist,{recursive:true});if(win)await run('powershell.exe',['-NoProfile','-NonInteractive','-Command','Expand-Archive -LiteralPath $env:OB_ZIP -DestinationPath $env:OB_DIST -Force -ErrorAction Stop'],{env:{OB_ZIP:zip,OB_DIST:dist}});else if(mac)await run('ditto',['-x','-k',zip,dist]);else await run('unzip',['-oq',zip,'-d',dist]);}
+  finally{fs.rmSync(tmp,{recursive:true,force:true});}
+ }
+ if(!exists(ep))throw Error('Electron runtime missing after repair');fs.writeFileSync(path.join(root,'path.txt'),win?'electron.exe':mac?'Electron.app/Contents/MacOS/Electron':'electron','ascii');
+ const actual=probe(ep,['-e','console.log(process.versions.electron)'],{ELECTRON_RUN_AS_NODE:'1'});if(!actual||actual.trim()!==version)throw Error('Electron runtime version check failed: '+actual+' expected '+version);
+}
+async function sqlite(stage){const check=()=>run(electronPath(stage),['-e',"const db=new (require('better-sqlite3'))(':memory:');db.prepare('SELECT 1').get();db.close();console.log('SQLite ABI OK')"],{cwd:stage,env:{ELECTRON_RUN_AS_NODE:'1'}});try{await check();}catch{const rebuild=path.join(stage,'node_modules','@electron','rebuild','lib','cli.js');if(exists(rebuild))await run(process.execPath,[rebuild,'-f','-w','better-sqlite3'],{cwd:stage});else await run(process.execPath,[npmCli(),'exec','--offline','--','electron-rebuild','-f','-w','better-sqlite3'],{cwd:stage});await check();}}
+function runningAt(dest){if(win){const out=ps('Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | Select-Object ExecutablePath,CommandLine | ConvertTo-Json -Compress');if(out===null)throw Error('Unable to verify that OpenBuddy is closed.');try{const a=JSON.parse(out||'[]');return (Array.isArray(a)?a:[a]).some(p=>[p?.ExecutablePath,p?.CommandLine].some(v=>typeof v==='string'&&v.toLowerCase().includes(dest.toLowerCase())));}catch{throw Error('Could not inspect running OpenBuddy processes');}}
+ if(mac){const result=probe('ps',['-axo','command']);if(result===null)throw Error('Cannot inspect macOS processes');return result.split('\n').some(line=>line.includes(dest+path.sep)&&line.includes('Electron.app'));}
+ for(const pid of fs.readdirSync('/proc').filter(x=>/^\d+$/.test(x))){try{const exe=fs.readlinkSync('/proc/'+pid+'/exe');if(exe.startsWith(dest+path.sep)&&exe.includes('electron'))return true;}catch{}}return false;}
+// The app must cooperate: never forcibly terminate a live agent or guess that
+// the user has no active work. Older releases lack this maintenance handshake.
+export async function requestIdleShutdown(dest,existing,{isRunning=runningAt,timeoutMs=15000,delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
+ if(!isRunning(dest))return;
+ if(olderThan(existing,'0.2.54'))throw Error('This older OpenBuddy version cannot accept a safe maintenance shutdown. Quit it from its tray icon once, then rerun this installer.');
+ const dir=path.join(dest,'.openbuddy-maintenance');ensureDirectory(dir);const file=path.join(dir,'quit-request.json');const nonce=randomUUID();
+ const request={nonce,pid:process.pid,createdAt:now()};
+ // Never overwrite a request belonging to another installer.
+ fs.writeFileSync(file,JSON.stringify(request),{flag:'wx',mode:0o600});
+ try{const end=now()+timeoutMs;while(now()<end){if(!isRunning(dest))return;await delay(250);}if(isRunning(dest))throw Error('OpenBuddy has a visible window or work in progress. Finish the work and close the window; the installer will never force-stop it.');}
+ finally{if(json(file)?.nonce===nonce)fs.rmSync(file,{force:true});}
+}
+const base='http://127.0.0.1:11434';
+// Compatibility floor is a conservative OpenBuddy tested-baseline policy,
+// not Ollama's official minimum. Avoid upgrading compatible working services.
+export const OLLAMA_BASELINE='0.13.5';
+export function olderThan(a,b){const x=String(a||'').match(/^v?(\d+)\.(\d+)\.(\d+)/),y=String(b||'').match(/^v?(\d+)\.(\d+)\.(\d+)/);if(!x||!y)return false;for(let i=1;i<=3;i++){if(+x[i]!==+y[i])return +x[i]<+y[i];}return false;}
+async function api(endpoint,body,ms=10000){const r=await fetch(base+endpoint,{redirect:'error',signal:AbortSignal.timeout(ms),...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(`Ollama ${endpoint}: HTTP ${r.status}`);return r.json();}
+async function status(){try{return {version:(await api('/api/version')).version,models:(await api('/api/tags')).models||[]};}catch{return null;}}
+function ollamaExe(){const registered=json(path.join(config,'ollama-runtime.json'));const c=[...(registered?.exe?[registered.exe]:[]),...(win?[path.join(process.env.LOCALAPPDATA||os.homedir(),'Programs','Ollama','ollama.exe'),path.join(process.env.LOCALAPPDATA||os.homedir(),'Ollama','ollama.exe')]:['/opt/homebrew/bin/ollama','/usr/local/bin/ollama','/usr/bin/ollama',...(mac?['/Applications/Ollama.app/Contents/Resources/ollama']:[])])];return c.find(exists)||(win?probe('where.exe',['ollama.exe'])?.split(/\r?\n/)[0]:probe('which',['ollama']));}
+async function waitOllama(){for(let i=0;i<60;i++){const s=await status();if(s)return s;await new Promise(r=>setTimeout(r,2000));}throw Error('Ollama is installed but its local server did not start.');}
+function startOllama(exe){const c=spawn(exe,['serve'],{env:{...process.env,OLLAMA_HOST:'127.0.0.1:11434'},detached:true,stdio:'ignore',windowsHide:true});c.on('error',e=>log(`Ollama launch error: ${e.message}`));c.unref();}
+function winEnvModelDir(){return ps("[Environment]::GetEnvironmentVariable('OLLAMA_MODELS','User')")||null;}
+function existingModelDir(){const own=json(path.join(config,'ollama-runtime.json'));if(own?.exe&&own?.modelDir&&exists(own.exe))return own.modelDir;if(win)return winEnvModelDir()||process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');if(mac)return process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');const service=probe('systemctl',['show','ollama','-p','Environment','-p','User','--value']);if(service){const m=service.match(/OLLAMA_MODELS=(?:"([^"]+)"|([^\s]+))/);if(m)return m[1]||m[2];const u=probe('systemctl',['show','ollama','-p','User','--value']);if(u){const user=probe('getent',['passwd',u]);if(user)return path.join(user.split(':')[5],'.ollama','models');}}return json(path.join(config,'ollama-runtime.json'))?.modelDir||process.env.OLLAMA_MODELS||null;}
+async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
+ let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
+ if(skip)return {ready:false,reason:'Model provisioning skipped',...s};
+ if(hw.ramBytes<6*G)return {ready:false,reason:'Less than 6 GiB RAM; no model download attempted'};
+ if(win&&fresh){modelDir=winEnvModelDir()||(exists(path.join(os.homedir(),'.ollama','models'))?path.join(os.homedir(),'.ollama','models'):path.join(path.dirname(dest),'OpenBuddy Models'));if(free(modelDir)<12*G)throw Error('Insufficient model storage; 12 GiB recommended for first setup.');fs.mkdirSync(modelDir,{recursive:true});await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:OB_MODELS,'User')"],{env:{OB_MODELS:modelDir}});process.env.OLLAMA_MODELS=modelDir;}
+ if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the OpenBuddy baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'OpenBuddy Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'OpenBuddy Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
+ if(!s){if(!exe)throw Error('Ollama executable not found');const managed=json(path.join(config,'ollama-runtime.json'));if(managed?.exe===exe&&managed.modelDir){process.env.OLLAMA_MODELS=managed.modelDir;modelDir=managed.modelDir;}startOllama(exe);s=await waitOllama();}
+ if(olderThan(s.version,OLLAMA_BASELINE))throw Error(`Ollama ${s.version} is older than the supported project baseline ${OLLAMA_BASELINE}. The existing service was preserved.`);
+ const installed=s.models.map(m=>m.name||m.model),p=modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
+ if(missing.length){if(!modelDir)throw Error('Cannot determine existing Ollama model storage. No download attempted; existing models preserved.');const available=free(modelDir);const needed=missing.reduce((n,t)=>n+(p.estimatedBytes[t]||7*G),0)+3*G;if(available===null||available<needed)throw Error(`Model disk has insufficient verified free storage. Need ${Math.ceil(needed/G)} GiB.`);if(!exe)throw Error('Ollama CLI missing; cannot download required model');for(const t of missing)await run(exe,['pull',t],{env:{OLLAMA_HOST:'127.0.0.1:11434'}});}
+ s=await status();if(!s||!p.required.every(t=>s.models.some(m=>(m.name||m.model)===t)))throw Error('Required model tags were not verified');
+ const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!r.message?.content?.trim())throw Error('Resident model smoke test failed');
+ const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!other.message?.content?.trim())throw Error('Everyday model smoke test failed');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true}))};
+}
+async function provisionLinuxOllama(dest){
+ // Install an official, digest-verified upstream release into a user-writable
+ // directory. Do not pipe a downloaded script into a privileged shell.
+ const arch=process.arch==='x64'?'amd64':process.arch==='arm64'?'arm64':null;if(!arch)throw Error('Unsupported Linux CPU architecture');
+ const r=await fetch('https://api.github.com/repos/ollama/ollama/releases/latest',{headers:{'User-Agent':'OpenBuddy-Installer'},signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Official Ollama release metadata unavailable');const release=await r.json();const asset=(release.assets||[]).find(a=>a.name===`ollama-linux-${arch}.tar.zst`||a.name===`ollama-linux-${arch}.tgz`);if(!asset||!/^sha256:[a-f0-9]{64}$/i.test(asset.digest||'')||!asset.browser_download_url?.startsWith('https://github.com/ollama/ollama/releases/download/'))throw Error('No digest-verified compatible Ollama release asset');
+ const root=path.join(path.dirname(dest),'OpenBuddy Ollama');const modelDir=path.join(path.dirname(dest),'OpenBuddy Models');if(free(root)<(Number(asset.size)||0)*3+12*G)throw Error('Insufficient space for Ollama and models');fs.mkdirSync(root,{recursive:true});fs.mkdirSync(modelDir,{recursive:true});const local=fs.mkdtempSync(path.join(root,'runtime-'));const archive=path.join(local,asset.name);
+ await download(asset.browser_download_url,archive);if(await sha(archive)!==asset.digest.slice(7).toLowerCase())throw Error('Ollama release archive checksum mismatch');await run('tar',['-xf',archive,'-C',local]);fs.rmSync(archive,{force:true});const exe=path.join(local,'bin','ollama');if(!exists(exe))throw Error('Ollama binary missing after extraction');
+ fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir,version:release.tag_name}));
+ // Persistent user service; no elevation, no change to global services.
+ const dir=path.join(os.homedir(),'.config','systemd','user');fs.mkdirSync(dir,{recursive:true});const quote=x=>'"'+x.replace(/[\\"%]/g,c=>c==='%'?'%%':'\\'+c)+'"';const unit=`[Unit]\nDescription=OpenBuddy local Ollama\n[Service]\nExecStart=${quote(exe)} serve\nEnvironment=${quote('OLLAMA_MODELS='+modelDir)}\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\nEnvironment=OLLAMA_NO_CLOUD=1\nRestart=on-failure\n[Install]\nWantedBy=default.target\n`;const unitPath=path.join(dir,'openbuddy-ollama.service');if(exists(unitPath))throw Error('Existing OpenBuddy Ollama user service found; refusing to overwrite it');fs.writeFileSync(unitPath,unit);
+ try{await run('systemctl',['--user','daemon-reload']);await run('systemctl',['--user','enable','--now','openbuddy-ollama.service']);}catch(e){log('Persistent user service could not be enabled: '+e+'; will try starting Ollama for this session.');}return {exe,modelDir};
+}
+function shortcut(dest){const exe=electronPath(dest);if(win)return run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenBuddy.lnk')); $s.TargetPath=$env:OB_ELECTRON; $s.Arguments='.'; $s.WorkingDirectory=$env:OB_DEST; $s.Save()"],{env:{OB_ELECTRON:exe,OB_DEST:dest}});if(mac){const file=path.join(os.homedir(),'Desktop','OpenBuddy.command');const quote=x=>"'"+x.replace(/'/g,"'\"'\"'")+"'";fs.writeFileSync(file,'#!/bin/sh\nexec '+quote(exe)+' '+quote(dest)+'\n',{mode:0o700});fs.chmodSync(file,0o700);return;}const dir=path.join(os.homedir(),'.local','share','applications');fs.mkdirSync(dir,{recursive:true});const q=x=>'"'+x.replace(/[\\"`$]/g,'\\$&')+'"';fs.writeFileSync(path.join(dir,'openbuddy.desktop'),`[Desktop Entry]\nType=Application\nName=OpenBuddy\nExec=${q(exe)} ${q(dest)}\nTerminal=false\nCategories=Utility;\n`);}
+// A source compilation failure is not a runtime dependency failure. Do not
+// discard working dependencies or repeat npm ci after a TypeScript error.
+export async function prepareAndBuild({compatible,checkRuntime,repairDependencies,build}) {
+ try { await checkRuntime(); }
+ catch (error) { if (!compatible) throw error; await repairDependencies(error); await checkRuntime(); }
+ await build();
+}
+async function main(){
+ const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const hw=hardware();const registry=json(path.join(config,'installation.json'));const homeTarget=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'OpenBuddy'):mac?path.join(os.homedir(),'Library','Application Support','OpenBuddyApp'):path.join(os.homedir(),'.local','opt','OpenBuddy');
+ const legacy=win?['D:\\NewOpenBuddy',homeTarget,...hw.roots.map(r=>path.join(r,'OpenBuddy'))]:['/opt/OpenBuddy',homeTarget];
+ if(!['win32','linux','darwin'].includes(hw.platform))throw Error('Unsupported platform.');
+ const target=chooseDestination({explicit:arg('--destination'),registered:registry?.path,legacy,candidates:[homeTarget,...hw.roots.map(r=>path.join(r,'OpenBuddy'))],sourcePath:source});const dest=target.path;
+ if(canonical(dest)===canonical(source))throw Error('Run the installer from an extracted release outside the existing installation.');
+ if(exists(dest)&&!emptyDir(dest)&&!isInstall(dest))throw Error('Target is not an existing OpenBuddy installation. Refusing to overwrite an unrelated folder.');
+ const version=pkgAt(source).version;const existing=isInstall(dest)?pkgAt(dest).version:null;const lockVersion=json(path.join(source,'package-lock.json'))?.packages?.['']?.version;if(lockVersion!==version)throw Error('Release package and dependency lock versions disagree');const report={version,existing,destination:dest,reason:target.reason,hardware:hw,freeBytes:free(dest),runtime:{node:process.version,npm:probe(process.execPath,[npmCli(),'--version']),electron:json(path.join(source,'package-lock.json'))?.packages?.['node_modules/electron']?.version},modelRecommendation:modelPlan(hw)};
+ if(args.includes('--plan')){console.log(JSON.stringify(report,null,2));return;}
+ if(existing&&existing!==version&&!args.includes('--allow-downgrade')&&version.localeCompare(existing,undefined,{numeric:true})<0)throw Error('Refusing to overwrite a newer installation with an older release.');
+ if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-OPENBUDDY) to allow downloads and installation.');
+ if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
+ fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
+ const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false;
+ try{
+  if(existing)await requestIdleShutdown(dest,existing);
+  workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
+  const names=managedEntries(source);for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
+  const compatible=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
+  if(compatible){log('Reusing installed dependencies without reinstalling.');try{fs.cpSync(path.join(dest,'node_modules'),path.join(stage,'node_modules'),{recursive:true,verbatimSymlinks:true});}catch(e){log(`Dependency reuse failed: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});}}
+  if(!exists(path.join(stage,'node_modules')))await npm(['ci','--no-audit','--no-fund'],stage);
+  await prepareAndBuild({compatible,checkRuntime:async()=>{await fixElectron(stage);await sqlite(stage);},repairDependencies:async(e)=>{log(`Existing dependencies need repair: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});await npm(['ci','--no-audit','--no-fund'],stage);},build:()=>npm(['run','build'],stage)});
+  if(!exists(path.join(stage,'dist','renderer','index.html'))||pkgAt(stage).version!==version)throw Error('Build/version verification failed');log('Checking cross-platform acceptance test loader.');await run(process.execPath,acceptanceLoaderArgs(),{cwd:stage});log('Running release acceptance tests.');await run(process.execPath,acceptanceTestArgs(),{cwd:stage});await run(process.execPath,runtimeAcceptanceArgs(),{cwd:stage});
+  let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
+  const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
+  if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.openbuddy-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'OpenBuddy Data')}));names.push('.openbuddy-install.json');}
+  if(existing)await requestIdleShutdown(dest,existing);
+  const entries=[...names,'node_modules','dist','install-report.json'];commitStage(stage,dest,backup,entries);committed=true;fs.writeFileSync(path.join(backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,previousVersion:existing,installedVersion:version,entries,createdAt:new Date().toISOString()},null,2));
+  fs.writeFileSync(path.join(config,'installation.json'),JSON.stringify({path:dest,version,backup,log:logFile}));
+  try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
+  log(`OpenBuddy ${version} installed. Previous version backup: ${backup}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
+  if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
+ }finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});if(committed&&stage){for(const dir of [stage,workspace?.cache])if(dir)try{fs.rmSync(dir,{recursive:true,force:true});}catch(e){log(`Temporary cleanup failed: ${e}`);}}else if(stage)log(`Upgrade not committed. Staging kept for diagnosis: ${stage}`);}
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{log(`Installation stopped: ${e.stack||e}`);process.exitCode=1;});

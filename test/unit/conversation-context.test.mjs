@@ -1,0 +1,11 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {imageTaskKey,readImageTask,imageFollowup} from '../../dist/main/conversation-context.js';
+const task={original:'sky, clouds, airplane, person waving flag',prompt:'sky, clouds, airplane, person waving flag',revisions:[],versions:[{messageId:'u1',path:'D:/one.png',prompt:'sky'}],lastUserId:'u1'};
+test('missing objects are positive correction, preserving original',()=>{const r=imageFollowup('there is no air plane, there is no person',task,true);assert.equal(r.kind,'draw');assert.match(r.prompt,/sky, clouds/);assert.match(r.prompt,/include air plane, include person/)});
+test('incremental revision survives JSON persistence',()=>{const r=imageFollowup('Make the flag red',task,true);const next=readImageTask(JSON.stringify({...task,prompt:r.prompt,revisions:[r.revision]}));assert.match(imageFollowup('Add a person',next,true).prompt,/Make the flag red; Add a person/)});
+test('retrieve actual prior artifact without regeneration',()=>{assert.equal(imageFollowup('where is the new picture after correction?',task,true).version.path,'D:/one.png');assert.equal(imageFollowup('restore first picture',task,true).kind,'show')});
+test('separate chat keys and no context without task',()=>{assert.notEqual(imageTaskKey('a'),imageTaskKey('b'));assert.equal(imageFollowup('draw again',null,true),null);assert.equal(readImageTask('bad'),null)});
+test('unrelated and new tasks are not revisions',()=>{for(const t of ['send an email','make a calendar event','draw a picture of a dog','what is a triangle?'])assert.equal(imageFollowup(t,task,true),null);assert.equal(imageFollowup('make the flag red',task,false),null)});
+test('retry uses full prompt',()=>assert.equal(imageFollowup('draw again',task,true).prompt,task.prompt));
+test('Chinese correction',()=>assert.match(imageFollowup('把旗帜改成红色',task,true).prompt,/把旗帜改成红色/));

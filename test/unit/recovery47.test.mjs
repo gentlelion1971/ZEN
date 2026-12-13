@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {translateTextChunked,splitTextIntoChunks} from '../../dist/main/translation.js';
+import {planWithRecovery} from '../../dist/main/semantic-planner.js';
+test('unbroken CJK source is bounded',()=>{const s='中'.repeat(3000);const c=splitTextIntoChunks(s,600);assert.ok(c.every(x=>x.text.length<=600));assert.equal(c.map(x=>x.text).join('').replaceAll(' ',''),s);});
+test('planning retries actual errors without a second reviewer',async()=>{let n=0;const p=await planWithRecovery(['small','large'],async()=>{if(++n===1)throw Error('invalid JSON');return {kind:'chat',effort:'normal'};},new AbortController().signal,()=>{});assert.equal(p.kind,'chat');assert.equal(n,2);});
+test('empty translation retries before display without semantic verification',async()=>{let n=0;const shown=[];const r=await translateTextChunked({model:'mock',text:'Hello',targetLanguage:'Chinese',chat:async()=>++n===1?'':'你好 /no_think',onChunk:a=>shown.push(a)});assert.equal(r.translation,'你好');assert.deepEqual(shown,['你好']);});
+test('long translation streams all chunks in order and final response equals concatenated stream',async()=>{const source=Array.from({length:100},(_,i)=>`Paragraph ${i}. This is a long document for the translation regression test.`).join('\n\n');const shown=[];let calls=0;const r=await translateTextChunked({model:'mock',text:source,targetLanguage:'Chinese',maxChunkTokens:100,chat:async()=>`第${++calls}段译文`,onChunk:(p,i,t,sep)=>shown.push(sep+p)});assert.ok(calls>1);assert.equal(r.chunks,calls);assert.equal(r.translation,shown.join(''));});

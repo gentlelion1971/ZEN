@@ -1,0 +1,229 @@
+// Unit tests for the read-aloud voice resolution and the voice-install
+// diagnostics (src/main/setup.ts).
+// Run: npm run build && npm run test:unit
+// All code, comments, log messages and docs in this project are English only.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  DEFAULT_TTS_VOICE,
+  PIPER_VOICES,
+  VOICE_INSTALL_STEPS,
+  VOICE_INSTALL_TOTAL_STEPS,
+  VOICE_PIP_PACKAGES,
+  findSidecarScript,
+  formatMissingVoice,
+  isCompatibleAvVersion,
+  logSetup,
+  missingPiperModelFiles,
+  parseVoiceCheckOutput,
+  piperModelFileNames,
+  resolveTtsVoice,
+  setupLogPath,
+  sidecarScriptCandidates,
+} from '../../dist/main/setup.js';
+import { describeTranscribeError } from '../../dist/main/voice.js';
+
+test('resolveTtsVoice: explicit voice wins over the saved setting', () => {
+  assert.equal(resolveTtsVoice('en_US-lessac-medium', 'zh_CN-huayan-medium'), 'en_US-lessac-medium');
+});
+
+test('resolveTtsVoice: saved setting is used when nothing is requested', () => {
+  assert.equal(resolveTtsVoice(undefined, 'en_US-lessac-medium'), 'en_US-lessac-medium');
+  assert.equal(resolveTtsVoice(null, 'zh_CN-huayan-medium'), 'zh_CN-huayan-medium');
+});
+
+test('resolveTtsVoice: unknown ids fall through to the default, never to the sidecar', () => {
+  assert.equal(resolveTtsVoice('en_US-unknown-medium', 'en_US-lessac-medium'), 'en_US-lessac-medium');
+  assert.equal(resolveTtsVoice('bogus', 'also-bogus'), DEFAULT_TTS_VOICE);
+  assert.equal(resolveTtsVoice(undefined, undefined), DEFAULT_TTS_VOICE);
+  assert.equal(resolveTtsVoice('', ''), DEFAULT_TTS_VOICE);
+});
+
+test('PIPER_VOICES: exactly the two voices the Settings picker offers', () => {
+  assert.deepEqual(
+    PIPER_VOICES.map((v) => v.id),
+    ['zh_CN-huayan-medium', 'en_US-lessac-medium'],
+  );
+  assert.equal(DEFAULT_TTS_VOICE, 'zh_CN-huayan-medium');
+});
+
+test('VOICE_INSTALL_STEPS: four numbered steps, matching the UI step indicator', () => {
+  assert.equal(VOICE_INSTALL_TOTAL_STEPS, 4);
+  assert.deepEqual([...VOICE_INSTALL_STEPS], [
+    'Portable Python',
+    'pip',
+    'Voice packages (faster-whisper, Piper)',
+    'Piper voice models',
+  ]);
+});
+
+test('piperModelFileNames: each voice needs its .onnx model and .onnx.json config', () => {
+  assert.deepEqual(piperModelFileNames(), [
+    'zh_CN-huayan-medium.onnx',
+    'zh_CN-huayan-medium.onnx.json',
+    'en_US-lessac-medium.onnx',
+    'en_US-lessac-medium.onnx.json',
+  ]);
+});
+
+test('missingPiperModelFiles: empty dir reports all four files; full dir reports none', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-voice-test-'));
+  try {
+    assert.deepEqual(missingPiperModelFiles(dir), piperModelFileNames());
+    for (const name of piperModelFileNames()) fs.writeFileSync(path.join(dir, name), 'x');
+    assert.deepEqual(missingPiperModelFiles(dir), []);
+    // One file removed is named exactly, so the user knows what to re-fetch.
+    fs.rmSync(path.join(dir, 'zh_CN-huayan-medium.onnx'));
+    assert.deepEqual(missingPiperModelFiles(dir), ['zh_CN-huayan-medium.onnx']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('formatMissingVoice: names every missing piece and tells the user to re-run Install', () => {
+  const text = formatMissingVoice(['portable Python (python.exe)', 'Piper voice model file zh_CN-huayan-medium.onnx']);
+  assert.match(text, /portable Python \(python\.exe\)/);
+  assert.match(text, /zh_CN-huayan-medium\.onnx/);
+  assert.match(text, /Run Install again/);
+  assert.match(text, /already-downloaded parts are skipped/);
+});
+
+test('logSetup: appends a timestamped line to setup-log.txt in the app data dir', () => {
+  const file = setupLogPath();
+  assert.ok(file.endsWith('setup-log.txt'), file);
+  const marker = `unit-test-marker-${Date.now()}`;
+  logSetup(marker);
+  const content = fs.readFileSync(file, 'utf8');
+  assert.ok(content.includes(marker), 'log line was written');
+  assert.match(content, /\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, 'log line carries an ISO timestamp');
+});
+
+// The sidecar path bug: the packaged app ships python/ as an extraResource
+// (<resources>/python/sidecar/voice.py), while app.getAppPath() is
+// <resources>/app.asar. Looking only inside app.asar made voice "not
+// installed" in every packaged build even though the install had succeeded.
+// These tests pin the resourcesPath-first order with fake layouts.
+function makeSidecarLayout({ inResources, inAppPath }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-test-'));
+  const resourcesPath = path.join(dir, 'resources');
+  const appPath = path.join(dir, 'app.asar');
+  if (inResources) {
+    fs.mkdirSync(path.join(resourcesPath, 'python', 'sidecar'), { recursive: true });
+    fs.writeFileSync(path.join(resourcesPath, 'python', 'sidecar', 'voice.py'), '# sidecar');
+  }
+  if (inAppPath) {
+    fs.mkdirSync(path.join(appPath, 'python', 'sidecar'), { recursive: true });
+    fs.writeFileSync(path.join(appPath, 'python', 'sidecar', 'voice.py'), '# sidecar');
+  }
+  return { dir, resourcesPath, appPath };
+}
+
+test('sidecarScriptCandidates: resourcesPath (packaged) is checked before appPath (dev)', () => {
+  const candidates = sidecarScriptCandidates('/res', '/app');
+  assert.deepEqual(candidates, [
+    path.join('/res', 'python', 'sidecar', 'voice.py'),
+    path.join('/app', 'python', 'sidecar', 'voice.py'),
+  ]);
+});
+
+test('findSidecarScript: packaged layout resolves to resourcesPath, never inside app.asar', () => {
+  const { dir, resourcesPath, appPath } = makeSidecarLayout({ inResources: true, inAppPath: false });
+  try {
+    assert.equal(findSidecarScript(resourcesPath, appPath), path.join(resourcesPath, 'python', 'sidecar', 'voice.py'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('findSidecarScript: resourcesPath wins when the script exists in both places', () => {
+  const { dir, resourcesPath, appPath } = makeSidecarLayout({ inResources: true, inAppPath: true });
+  try {
+    assert.equal(findSidecarScript(resourcesPath, appPath), path.join(resourcesPath, 'python', 'sidecar', 'voice.py'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('findSidecarScript: falls back to appPath (dev layout) when resourcesPath has no script', () => {
+  const { dir, resourcesPath, appPath } = makeSidecarLayout({ inResources: false, inAppPath: true });
+  try {
+    assert.equal(findSidecarScript(resourcesPath, appPath), path.join(appPath, 'python', 'sidecar', 'voice.py'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('findSidecarScript: returns null when the script is in neither place', () => {
+  const { dir, resourcesPath, appPath } = makeSidecarLayout({ inResources: false, inAppPath: false });
+  try {
+    assert.equal(findSidecarScript(resourcesPath, appPath), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// v0.2.16 PyAV pin: faster-whisper 1.2.1 calls av.open(...,
+// metadata_errors="ignore") but PyAV 19 removed that keyword, so av 19
+// breaks every transcription. The install must pin av<19 (and downgrade
+// an already-installed av 19), and checkVoice must flag av 19 by name.
+// ---------------------------------------------------------------------------
+
+test('voice pip packages pin av below 19 (faster-whisper 1.2.1 breaks on PyAV 19)', () => {
+  assert.ok(VOICE_PIP_PACKAGES.includes('faster-whisper'));
+  assert.ok(VOICE_PIP_PACKAGES.includes('piper-tts'));
+  assert.ok(VOICE_PIP_PACKAGES.includes('av<19'));
+});
+
+test('isCompatibleAvVersion: av 19+ is incompatible, 18.x is fine', () => {
+  assert.equal(isCompatibleAvVersion('19.0.2'), false);
+  assert.equal(isCompatibleAvVersion('19.0.0'), false);
+  assert.equal(isCompatibleAvVersion('20.1.0'), false);
+  assert.equal(isCompatibleAvVersion('18.1.0'), true);
+  assert.equal(isCompatibleAvVersion('18.0.0'), true);
+  assert.equal(isCompatibleAvVersion(undefined), true);
+  assert.equal(isCompatibleAvVersion('unknown'), true);
+});
+
+test('parseVoiceCheckOutput: an av 19 install is flagged by name, not reported ready', () => {
+  const bad = parseVoiceCheckOutput(JSON.stringify({ ok: true, av_version: '19.0.2' }), 0, '');
+  assert.equal(bad.ok, false);
+  assert.match(bad.missing[0], /PyAV 19\.0\.2 is too new/);
+  assert.match(bad.missing[0], /below 19/);
+  assert.equal(bad.avVersion, '19.0.2');
+  const good = parseVoiceCheckOutput(JSON.stringify({ ok: true, av_version: '18.1.0' }), 0, '');
+  assert.equal(good.ok, true);
+  assert.equal(good.avVersion, '18.1.0');
+});
+
+test('parseVoiceCheckOutput: the sidecar error field is preserved (not dropped)', () => {
+  const failed = parseVoiceCheckOutput(
+    JSON.stringify({ ok: false, error: 'Missing or broken packages: faster-whisper (STT): No module named faster_whisper', av_version: '18.1.0' }),
+    1,
+    '',
+  );
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail, /No module named faster_whisper/);
+  assert.equal(failed.avVersion, '18.1.0');
+});
+
+test('parseVoiceCheckOutput: unusable output stays a plain failure', () => {
+  const broken = parseVoiceCheckOutput('not json', 1, 'traceback...');
+  assert.equal(broken.ok, false);
+  assert.match(broken.detail, /no usable output/);
+});
+
+test('describeTranscribeError: the PyAV 19 metadata_errors TypeError becomes plain language', () => {
+  const raw = new Error(
+    "Could not transcribe C:\\Users\\example-user\\AppData\\Roaming\\local-agent-app\\voice\\rec-1.webm (is it a wav/webm/mp3 file?): open() got an unexpected keyword argument 'metadata_errors'",
+  );
+  const msg = describeTranscribeError(raw);
+  assert.match(msg, /audio library \(PyAV 19\) is too new/);
+  assert.match(msg, /Reinstall the voice engine/);
+  assert.doesNotMatch(msg, /metadata_errors|TypeError|rec-1\.webm/);
+  assert.equal(describeTranscribeError(new Error('Audio file not found: x.webm')), 'Audio file not found: x.webm');
+});

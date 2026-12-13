@@ -1,0 +1,457 @@
+/* OpenBuddy — desktop UI styles. English UI only.
+ *
+ * Two themes, dark (default) and light, driven by data-theme on <html>.
+ * Every color in the app goes through the variables below so a theme flip
+ * restyles the whole UI — no hard-coded colors in this file, and components
+ * must use the variables too (never a hex literal for a UI surface).
+ * The KaTeX math in assistant messages inherits the text color, so it
+ * follows the theme as well. */
+
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #17181c;
+  --bg-sidebar: #1e1f25;
+  --bg-surface: #222329;
+  --bg-hover: #2a2b32;
+  --bg-input: #26272d;
+  --bg-active: #26344f;
+  --text: #e9e9ec;
+  --text-muted: #9d9da8;
+  --text-faint: #6f6f7a;
+  --border: #2e2f37;
+  --border-strong: #3d3e48;
+  --accent: #5b8def;
+  --accent-hover: #7aa5f4;
+  --accent-soft: rgba(91, 141, 239, 0.18);
+  --accent-text: #8db2f5;
+  --user-bubble: #22314d;
+  --code-bg: #1b1c21;
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --success-bg: #12351f;
+  --success-text: #86efac;
+  /* Avatar activity glow (v0.2.23): speaking ring in the accent color,
+   * listening ring in the success color. */
+  --avatar-glow-speaking: rgba(91, 141, 239, 0.45);
+  --avatar-glow-listening: rgba(134, 239, 172, 0.5);
+  --info-bg: #1b2c4e;
+  --info-text: #93c5fd;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  --overlay: rgba(0, 0, 0, 0.55);
+  --scrollbar: #3a3b44;
+  --scrollbar-hover: #4a4b55;
+  /* Aliases used by older inline styles (VoiceInstallProgress). */
+  --hatch-widget-surface-muted: var(--bg-hover);
+  --hatch-widget-muted: var(--text-muted);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f4f4f5;
+  --bg-surface: #ffffff;
+  --bg-hover: #ececee;
+  --bg-input: #ffffff;
+  --bg-active: #dbeafe;
+  --text: #1a1a1a;
+  --text-muted: #71717a;
+  --text-faint: #a1a1aa;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #dbeafe;
+  --accent-text: #1d4ed8;
+  --user-bubble: #eff6ff;
+  --code-bg: #f4f4f5;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --success-bg: #dcfce7;
+  --success-text: #166534;
+  /* Avatar activity glow (v0.2.23). */
+  --avatar-glow-speaking: rgba(37, 99, 235, 0.4);
+  --avatar-glow-listening: rgba(22, 101, 52, 0.35);
+  --info-bg: #dbeafe;
+  --info-text: #1e40af;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  --overlay: rgba(0, 0, 0, 0.45);
+  --scrollbar: #c9c9cf;
+  --scrollbar-hover: #a8a8b0;
+  --hatch-widget-surface-muted: var(--bg-hover);
+  --hatch-widget-muted: var(--text-muted);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+}
+button { font: inherit; cursor: pointer; color: var(--text); }
+input, textarea, select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+}
+input::placeholder, textarea::placeholder { color: var(--text-faint); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--scrollbar); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+.app { display: flex; height: 100vh; overflow: hidden; background: var(--bg); }
+.sidebar {
+  width: 272px; flex-shrink: 0; background: var(--bg-sidebar); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 12px 10px; gap: 4px; overflow-y: auto;
+}
+.sidebar h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+.sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 10px; }
+.sidebar-brand .brand-text { min-width: 0; }
+/** Selected chat model under the avatar (v0.2.24): the model tag plus
+ *  "Runs fully offline" for a local model, "Remote model" for an API
+ *  one. Plain and quiet — one or two short lines. Never mentions the
+ *  local engine by name. */
+.sidebar-model { padding: 0 8px 10px; }
+.sidebar-model-name { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-model-note { font-size: 11px; color: var(--text-muted); }
+.sidebar-search {
+  width: 100%; border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+  background: var(--bg-input); margin-bottom: 6px;
+}
+.sidebar .section { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin: 12px 8px 4px; font-weight: 600; }
+.view .section { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); margin: 18px 0 6px; font-weight: 600; }
+.nav-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text);
+}
+.nav-item:hover { background: var(--bg-hover); }
+.nav-item.active { background: var(--bg-active); color: var(--accent-text); }
+.nav-item .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); flex-shrink: 0; }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+
+/* One chat row: title button + "…" menu button. The menu button is always
+ * visible (muted) so the Rename / Archive / Delete actions are
+ * discoverable — not hidden behind a hover that touch users never find. */
+.chat-row { position: relative; display: flex; align-items: center; gap: 2px; border-radius: 8px; }
+.chat-row:hover { background: var(--bg-hover); }
+.chat-row.active { background: var(--bg-active); }
+.chat-row .nav-item { flex: 1; min-width: 0; }
+/* Title + search snippet stack vertically (v0.2.35): the snippet is
+ * the matching message, shown under the title so the user can see
+ * WHY the chat matched the search. */
+.chat-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-search-snippet {
+  font-size: 11px; color: var(--text-muted); padding: 0 10px 5px 26px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Trace panel: answer source + app version line (v0.2.35) and model
+ * lifecycle events (v0.2.35). The model rows reuse the tool/download
+ * row styles; only the small line under the status is new. */
+.trace-answer-source { font-size: 12px; color: var(--text-muted); margin: 2px 0 8px; }
+.chat-row:hover .nav-item, .chat-row.active .nav-item { background: transparent; }
+.chat-row .nav-item.active { background: transparent; }
+.chat-menu-btn {
+  flex-shrink: 0; border: 0; background: transparent; color: var(--text-muted);
+  border-radius: 6px; padding: 4px 7px; font-size: 14px; line-height: 1;
+}
+.chat-menu-btn:hover { background: var(--bg-hover); color: var(--text); }
+.chat-menu {
+  position: absolute; right: 0; top: calc(100% + 2px); z-index: 40; min-width: 150px;
+  background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 10px;
+  box-shadow: var(--shadow); padding: 4px;
+}
+.chat-menu button {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 7px 10px; border-radius: 6px; color: var(--text);
+}
+.chat-menu button:hover { background: var(--bg-hover); }
+.chat-menu button.danger-item { color: var(--danger); }
+.chat-menu button.danger-item:hover { background: var(--danger-soft); }
+.chat-menu .menu-confirm { padding: 6px 10px; font-size: 13px; color: var(--text-muted); }
+.chat-rename-input {
+  flex: 1; min-width: 0; border: 1px solid var(--accent); border-radius: 6px;
+  padding: 5px 8px; margin: 2px 0; background: var(--bg-input);
+}
+
+/* Assistant avatar (v0.2.23, motion strengthened v0.2.24, living face
+ * v0.2.36, mesh warp v0.2.41): shown once, in the sidebar header (64 px),
+ * and large (280 px) when clicked. The photo face is a canvas mesh warp
+ * (Avatar.tsx) — the photo itself blinks, talks, smiles and tilts, with
+ * NO shapes pasted on top of it: the v0.2.36 eyelid / mouth overlays
+ * were deleted at the user's request ("it is fake using image
+ * overlapping"). The idle bounce is deleted too: the avatar sits still
+ * when nothing is happening, and states stay visible at 64 px through
+ * the warp itself (tilt, mouth, eyes) plus the speaking / listening
+ * glow rings on the wrapper. The robot gets no warp — it answers the
+ * same states with CSS expressions (blink dim, tilt, droop), so the
+ * head-move rules below are scoped to .avatar--robot only. Honest
+ * limit: fully offline, no video model — photo deformation, not video. */
+.avatar { display: inline-block; overflow: hidden; flex-shrink: 0; position: relative; }
+.avatar-btn { background: none; border: 0; padding: 0; line-height: 0; }
+/* Idle and greeting have NO wrapper animation any more (v0.2.41): the
+ * idle bounce was removed entirely, and the greeting smile + tilt live
+ * in the warp — the wrapper never moves on its own. */
+.avatar--speaking { animation: avatar-speak 0.9s ease-in-out infinite; }
+.avatar--listening { animation: avatar-listen 1.4s ease-out infinite; }
+@keyframes avatar-speak {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--avatar-glow-speaking); }
+  50% { transform: scale(1.12); box-shadow: 0 0 0 10px transparent; }
+}
+@keyframes avatar-listen {
+  0% { box-shadow: 0 0 0 0 var(--avatar-glow-listening); transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+  100% { box-shadow: 0 0 0 10px transparent; transform: translateY(0); }
+}
+/* The living face: the warped photo canvas (or the robot image). Head
+ * moves (tilt / nod) live in the warp for a photo, so the rules below
+ * are robot-only — a photo face must never be rotated by CSS on top of
+ * its own warp. The face is an in-flow block with its own size (not
+ * absolute): it sits inside the 64 px sidebar wrapper exactly the same
+ * way as inside the 280 px expanded panel — absolute positioning here
+ * once put the expanded face at the top-left of the screen instead of
+ * inside its panel. */
+.avatar-face { position: relative; display: block; overflow: hidden; transition: transform 0.6s ease; }
+.avatar-face canvas { display: block; }
+.avatar--robot.avatar--thinking .avatar-face { transform: rotate(-4deg) translateY(1px); }
+.avatar--robot.avatar--listening .avatar-face { transform: scale(1.04); }
+.avatar--robot.avatar--greeting .avatar-face { transform: rotate(2deg) translateY(-1px); }
+.avatar--robot.avatar--working .avatar-face { animation: avatar-work-nod 1.8s ease-in-out infinite; }
+@keyframes avatar-work-nod {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  25% { transform: rotate(1.5deg) translateY(1px); }
+  50% { transform: rotate(0deg) translateY(2px); }
+  75% { transform: rotate(-1deg) translateY(1px); }
+}
+/* Robot fallback: no warp — the robot blinks by dimming, thinks by
+ * tilting, and yawns by drooping. */
+.avatar--robot .avatar-face img { animation: avatar-robot-blink 5.2s ease-in-out infinite; }
+@keyframes avatar-robot-blink { 0%, 93%, 100% { filter: brightness(1); } 95%, 96.5% { filter: brightness(0.55); } }
+.avatar--robot.avatar--thinking .avatar-face img { animation-duration: 7s; }
+.avatar--robot.avatar--yawning .avatar-face { animation: avatar-robot-yawn 4s ease-in-out 1; }
+.avatar--robot.avatar--yawning .avatar-face img { animation: none; }
+@keyframes avatar-robot-yawn {
+  0%, 100% { transform: translateY(0) scale(1); }
+  40%, 65% { transform: translateY(3px) scale(0.97); }
+}
+/* Expanded avatar: click the sidebar avatar to see the living face
+ * large (280 px) with its current state. */
+.avatar-expanded-backdrop {
+  position: fixed; inset: 0; z-index: 1000;
+  background: var(--overlay); display: flex; align-items: center; justify-content: center;
+}
+.avatar-expanded {
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: var(--shadow); padding: 24px;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+}
+.avatar-expanded-label { font-size: 16px; font-weight: 600; }
+.avatar-expanded-hint { font-size: 12px; color: var(--text-muted); }
+.avatar-expanded-close {
+  background: var(--bg-hover); border: 1px solid var(--border-strong);
+  border-radius: 8px; padding: 6px 16px;
+}
+
+.messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+.msg { max-width: 780px; white-space: pre-wrap; line-height: 1.55; }
+.msg.user { align-self: flex-end; background: var(--user-bubble); border-radius: 12px; padding: 10px 14px; }
+.msg.assistant { align-self: flex-start; }
+.msg .role { font-size: 11px; color: var(--text-muted); margin-bottom: 4px; }
+.msg .actions { margin-top: 6px; display: flex; gap: 6px; }
+/* Files attached to a message: the bubble shows the thumbnail / file card;
+ * clicking opens the ORIGINAL. */
+.msg-attachments { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.attachment-thumb { border: 0; background: transparent; padding: 0; cursor: zoom-in; align-self: flex-start; }
+.attachment-thumb img { max-width: 320px; max-height: 200px; border-radius: 10px; display: block; }
+.file-card {
+  display: flex; gap: 10px; align-items: center; text-align: left;
+  border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px;
+  background: var(--bg-surface); color: var(--text); max-width: 420px; cursor: pointer;
+}
+.file-card:hover { background: var(--bg-hover); }
+.file-card .file-body { display: flex; flex-direction: column; min-width: 0; }
+.file-card .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-card .file-meta { color: var(--text-muted); font-size: 12px; }
+/* A file OpenBuddy created (v0.2.23): not a single click target — it has
+ * Open and Open-folder buttons, and shows the real absolute path. */
+.created-file-card { cursor: default; max-width: 560px; }
+.created-file-card .file-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.created-file-card .file-actions { display: flex; gap: 6px; flex-shrink: 0; margin-left: auto; }
+/* Rendered assistant messages (Markdown + KaTeX math). The parent .msg
+ * uses pre-wrap for plain text; rendered Markdown must use normal
+ * wrapping or soft line breaks in the source show up as line breaks. */
+.message-content { white-space: normal; overflow-wrap: break-word; }
+.message-content p { margin: 0 0 8px; }
+.message-content p:last-child { margin-bottom: 0; }
+.message-content ul, .message-content ol { margin: 0 0 8px; padding-left: 22px; }
+.message-content pre { background: var(--code-bg); padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; margin: 0 0 8px; }
+.message-content code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.message-content pre code { font-size: 12px; }
+.message-content table { border-collapse: collapse; margin: 0 0 8px; }
+.message-content th, .message-content td { border: 1px solid var(--border-strong); padding: 4px 8px; text-align: left; }
+.message-content blockquote { border-left: 3px solid var(--border-strong); margin: 0 0 8px; padding-left: 10px; color: var(--text-muted); }
+.message-content a { color: var(--accent-text); }
+/* Charts (v0.2.22): fixed height so Chart.js has a sized canvas;
+ * the chart itself is rebuilt when the theme flips. */
+.chart-block { position: relative; height: 280px; margin: 0 0 8px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.mermaid-block { margin: 0 0 8px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto; }
+.mermaid-block svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.composer { border-top: 1px solid var(--border); padding: 12px 20px; display: flex; gap: 8px; align-items: flex-end; }
+.composer textarea { flex: 1; resize: none; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; min-height: 44px; max-height: 160px; }
+/* Composer icon buttons: the "+" menu, microphone and camera. Round,
+ * like the reference UI; the v0.2.20 Call button joins this row. */
+.composer-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+.composer-menu-wrap { position: relative; }
+.composer-menu { position: absolute; left: 0; right: auto; top: auto; bottom: calc(100% + 6px); min-width: 200px; }
+.icon-btn {
+  width: 36px; height: 36px; border: 1px solid var(--border-strong); background: var(--bg-surface);
+  border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--text); flex-shrink: 0; padding: 0;
+}
+.icon-btn:hover { background: var(--bg-hover); }
+.icon-btn:disabled { opacity: .5; cursor: default; }
+.icon-btn.recording { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+.icon-btn.in-call { background: var(--success-bg); border-color: var(--success-text); color: var(--success-text); }
+.icon-btn.active { background: var(--bg-active); border-color: var(--accent); color: var(--accent-text); }
+
+/* Thinking toggle in the composer (v0.2.24): a small quiet text button,
+ * not an icon — its on/off state must be readable at a glance. Same
+ * persisted setting as the Settings switch; both always show the same
+ * state. */
+.composer-thinking {
+  height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); background: var(--bg-surface);
+  border-radius: 18px; color: var(--text-muted); font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0;
+}
+.composer-thinking:hover { background: var(--bg-hover); color: var(--text); }
+.composer-thinking:disabled { opacity: .5; cursor: default; }
+.composer-thinking.active { background: var(--bg-active); border-color: var(--accent); color: var(--accent-text); }
+
+/* Q&A outline + activity trace panel (v0.2.24). The chat view is three
+ * columns when both panels are open: outline | messages + composer |
+ * trace. The center column keeps the old .messages / .composer layout
+ * untouched; the side panels are fixed-width and scroll on their own,
+ * so opening one never squeezes the message area away — hiding a panel
+ * gives its width straight back to the center. */
+.chat-layout { display: flex; flex: 1; min-height: 0; }
+.chat-center { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.chat-outline, .chat-trace {
+  width: 260px; flex-shrink: 0; display: flex; flex-direction: column;
+  background: var(--bg-sidebar); border-right: 1px solid var(--border); min-height: 0;
+}
+.chat-trace { border-right: 0; border-left: 1px solid var(--border); width: 300px; }
+.panel-header { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; }
+.panel-title { font-size: 13px; font-weight: 600; }
+.panel-count { font-size: 12px; color: var(--text-muted); }
+.panel-header .icon-btn { margin-left: auto; }
+.panel-empty { color: var(--text-muted); font-size: 13px; padding: 8px 12px; line-height: 1.5; }
+.outline-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow-y: auto; }
+.outline-item {
+  display: flex; gap: 8px; width: 100%; text-align: left; align-items: flex-start;
+  padding: 7px 8px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); font-size: 13px; line-height: 1.4; cursor: pointer;
+}
+.outline-item:hover { background: var(--bg-hover); }
+.outline-item.active { background: var(--bg-active); color: var(--accent-text); }
+.outline-item.selected { box-shadow: inset 0 0 0 1px var(--accent); }
+.outline-index { color: var(--text-faint); flex-shrink: 0; font-size: 12px; padding-top: 1px; }
+.outline-question { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* Brief highlight when an outline item is clicked (v0.2.24). */
+.msg-highlight { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 12px; }
+.trace-body { overflow-y: auto; padding: 0 12px 16px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.5; }
+.trace-question { font-weight: 600; }
+.trace-status { font-size: 12px; color: var(--text-muted); }
+.trace-status-running { color: var(--info-text); }
+.trace-status-error { color: var(--danger); }
+.trace-plan { display: flex; flex-direction: column; gap: 2px; color: var(--text-muted); font-size: 12px; }
+.trace-label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; color: var(--text-faint); }
+.trace-reason, .trace-model { overflow-wrap: anywhere; }
+.trace-section h3 { font-size: 12px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
+.trace-thinking { white-space: pre-wrap; margin: 0; }
+.trace-toggle { background: transparent; border: 0; color: var(--accent-text); cursor: pointer; padding: 4px 0 0; font-size: 12px; }
+.trace-note { color: var(--text-muted); margin: 0; }
+.trace-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.trace-tool, .trace-download, .trace-file, .trace-model {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+}
+.trace-tool.ok .trace-tool-mark { color: var(--success-text); }
+.trace-tool.failed .trace-tool-mark { color: var(--danger); }
+.trace-tool-mark { font-weight: 700; }
+.trace-tool-name { font-weight: 600; }
+.trace-tool-time, .trace-tool-clock, .trace-download-label, .trace-file-path, .trace-download-message { color: var(--text-muted); font-size: 12px; }
+.trace-tool-error { color: var(--danger); font-size: 12px; flex-basis: 100%; overflow-wrap: anywhere; }
+.trace-file-path, .trace-download-message { flex-basis: 100%; overflow-wrap: anywhere; }
+.trace-pill { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); }
+.trace-pill-ready { background: var(--success-bg); color: var(--success-text); }
+.trace-pill-failed { background: var(--danger-soft); color: var(--danger); }
+.trace-pill-downloading, .trace-pill-started { background: var(--info-bg); color: var(--info-text); }
+/* Call panel (v0.2.20): sits above the composer while a voice call is
+ * open — phase, elapsed time, turn count, plain-language notice, and
+ * the Speak / Done speaking / Stop speaking / End call controls. */
+.call-panel { border-top: 1px solid var(--border); padding: 10px 20px; display: flex; gap: 12px; align-items: center; background: var(--bg-surface); }
+.call-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--success-text); flex-shrink: 0; animation: call-pulse 1.6s ease-in-out infinite; }
+@keyframes call-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.call-info { flex: 1; min-width: 0; font-size: 13px; }
+.call-notice { color: var(--text-muted); margin-top: 2px; }
+.call-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.btn { border: 1px solid var(--border-strong); background: var(--bg-surface); border-radius: 8px; padding: 8px 14px; }
+.btn:hover { background: var(--bg-hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.danger { color: var(--danger); border-color: var(--danger); }
+.view { flex: 1; overflow-y: auto; padding: 20px; }
+.view h2 { margin-top: 0; }
+.card { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; background: var(--bg-surface); }
+.card h3 { margin: 0 0 6px; font-size: 14px; }
+.muted { color: var(--text-muted); }
+.row { display: flex; gap: 8px; align-items: center; }
+.field { margin-bottom: 12px; }
+.field label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
+.field input, .field select, .field textarea { width: 100%; border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px 10px; }
+.modal-backdrop { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.modal { background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 12px; padding: 20px; width: 480px; max-width: 90vw; max-height: 80vh; overflow-y: auto; box-shadow: var(--shadow); }
+.modal h3 { margin-top: 0; }
+.modal pre { background: var(--code-bg); padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+.progress { height: 8px; background: var(--bg-hover); border-radius: 4px; overflow: hidden; }
+.progress > div { height: 100%; background: var(--accent); transition: width .2s; }
+.wizard { max-width: 560px; margin: 40px auto; padding: 0 20px; }
+.wizard h1 { font-size: 22px; }
+.wizard .step { color: var(--accent-text); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: var(--bg-surface); color: var(--text); border: 1px solid var(--border-strong); padding: 10px 16px; border-radius: 8px; z-index: 60; box-shadow: var(--shadow); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+th { color: var(--text-muted); font-weight: 600; }
+.empty { color: var(--text-muted); padding: 24px; text-align: center; }
+
+/* Today view rows: time on the left, title + kind on the right. The whole
+ * row is a button that navigates to the view that owns the item. */
+.today-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 14px; margin-bottom: 8px;
+}
+.today-row:hover { background: var(--bg-hover); }
+.today-time { flex-shrink: 0; width: 74px; font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 13px; }
+.today-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.today-title { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-detail { font-size: 12px; }
+.today-badge-overdue {
+  flex-shrink: 0; font-size: 11px; font-weight: 600; color: var(--danger);
+  background: var(--danger-soft); border-radius: 10px; padding: 2px 8px;
+}
+
+/* Keep long extracted text and Markdown within the conversation column. */
+.chat-center,.messages { min-width:0; }
+.messages { overflow-x:hidden; }
+.msg { min-width:0; max-width:min(780px,100%); box-sizing:border-box; overflow-wrap:anywhere; }
+.message-content { min-width:0; max-width:100%; overflow-wrap:anywhere; word-break:normal; }
+.message-content p,.message-content li,.message-content blockquote { white-space:pre-wrap; }
+.message-content pre,.message-content .katex-display,.message-content table { max-width:100%; overflow-x:auto; }
+.message-content table { display:block; }
+.message-content img { max-width:100%; height:auto; }
