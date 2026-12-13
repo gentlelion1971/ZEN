@@ -1,3 +1,4 @@
+import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
@@ -3452,7 +3453,15 @@ void app.whenReady().then(async () => {
   }
   if (!store.getSetting('model')) store.setSetting('model', DEFAULT_MODEL);
   registerIpc();
-  startResident();
+  const managed = installedRuntime(defaultDir);
+  if (managed && ['http://127.0.0.1:11434','http://localhost:11434'].includes(ollamaBaseUrl())) {
+    void listOllamaModels().then(() => startResident()).catch(async () => {
+      try {
+        await startRuntime(managed);
+        if (await waitForOllama(30000)) startResident();
+      } catch { logSetup('Managed Ollama startup failed'); }
+    });
+  } else startResident();
   try {
     createWindow();
   } catch (e) {

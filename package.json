@@ -22,6 +22,7 @@
   },
   "description": "Local-first personal agent for Windows, Linux and macOS. Electron desktop app with an offline Ollama LLM (Qwen3), voice, email, calendar, browser automation, projects and long-term memory.",
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.19.2",
     "@types/nodemailer": "^6.4.24",
@@ -37,6 +38,7 @@
   "license": "Apache-2.0",
   "main": "dist/main/main.js",
   "name": "zen-desktop",
+  "productName": "ZEN",
   "optionalDependencies": {
     "@napi-rs/canvas-win32-x64-msvc": "^0.1.80"
   },
@@ -45,6 +47,7 @@
     "build": "npm run typecheck && npm run build:main && vite build",
     "build:main": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && node scripts/rename-preload.cjs",
     "dist:linux": "electron-builder --linux",
+    "fetch:ollama": "node scripts/fetch-ollama-installer.mjs",
     "dist:win": "electron-builder --win portable",
     "dist:win:installer": "electron-builder --win nsis",
     "start": "electron .",

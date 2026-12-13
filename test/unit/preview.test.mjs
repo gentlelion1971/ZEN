@@ -51,3 +51,23 @@ test('unverified input, failed steps and no tools cannot establish completion',(
   evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
   assert.match(evidence.issue(false),/computer_keyboard_text/);
 });
+
+import {runtimeAsset,verifyRuntime} from '../../dist/main/ollama-runtime.js';
+test('setup selects the pinned binary for each supported platform',()=>{
+  assert.equal(runtimeAsset('win32','x64').name,'OllamaSetup.exe');
+  assert.equal(runtimeAsset('linux','arm64').name,'ollama-linux-arm64.tar.zst');
+  assert.equal(runtimeAsset('linux','x64').name,'ollama-linux-amd64.tar.zst');
+  assert.equal(runtimeAsset('darwin','arm64').name,'ollama-darwin.tgz');
+  assert.throws(()=>runtimeAsset('linux','ia32'),/Unsupported/);
+});
+test('setup rejects truncated or corrupted runtime archives before executing',async t=>{
+  const {root}=fixture(t);
+  const file=path.join(root,'archive');
+  const expected={size:3,sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'};
+  fs.writeFileSync(file,'ab');
+  await assert.rejects(verifyRuntime(file,expected),/Incomplete/);
+  fs.writeFileSync(file,'abd');
+  await assert.rejects(verifyRuntime(file,expected),/checksum/);
+  fs.writeFileSync(file,'abc');
+  await verifyRuntime(file,expected);
+});

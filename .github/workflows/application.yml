@@ -47,3 +47,30 @@ jobs:
           bash scripts/test-desktop-x11.sh
           npm run dist:linux -- --publish never
           npm run test:smoke
+      - name: Build Windows NSIS preview
+        if: runner.os == 'Windows'
+        run: npm run dist:win:installer -- --publish never
+      - name: Build macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:mac -- --publish never
+      - name: Archive the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          tar -C dist-packaged -czf "dist-packaged/ZEN-v$version-x64.tar.gz" linux-unpacked
+      - name: Check candidate identity, structure and checksum
+        run: node scripts/verify-package.mjs
+      - name: Retain manually requested preview packages for one day
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZEN-preview-${{ runner.os }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist-packaged/ZEN*.exe
+            dist-packaged/ZEN*.dmg
+            dist-packaged/ZEN*.tar.gz
+            dist-packaged/SHA256SUMS

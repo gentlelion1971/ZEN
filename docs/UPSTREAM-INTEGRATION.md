@@ -30,3 +30,9 @@ The following are source and manifest findings. Dependency counts do not measure
 - [Job pump](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/jobs/jobs-local/src/pump.ts) drains offset-based sources, marks gaps and drains again at settlement. ZEN's GUI readiness and Ollama streams push bytes directly. Polling would add a timer and a separate cursor abstraction without supplying the durable scheduler or recovery semantics.
 
 Neither host was run for comparative benchmarks. Subagents, teams, skill discovery and provider parity require separate functional evaluation. No code or model weights from those subsystems were imported.
+
+## Local inference runtime
+
+The desktop wizard selects a platform archive from [Ollama v0.40.22](https://github.com/ollama/ollama/releases/tag/v0.40.22). The [manifest](../src/main/ollama-release.json) records upstream GitHub asset sizes and SHA-256 digests. [Runtime setup](../src/main/ollama-runtime.ts) checks both before extraction or launch. Refresh all platforms together after checking the upstream license, native dependencies and asset layouts. Ordinary preview packages download the runtime separately. The optional Windows offline bundle must pass the same verification. Keep upstream license files with extracted runtimes.
+
+The [package verifier](../scripts/verify-package.mjs) uses @electron/asar 3.4.1, already part of the locked Electron build graph. It runs at build time only. See package-lock.json for its transitive dependency versions.

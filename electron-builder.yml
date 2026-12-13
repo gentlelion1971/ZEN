@@ -75,12 +75,12 @@ win:
   # this repo or in the app. See BUILD_STATUS.md v0.2.24.
   # Primary deliverable: a single EXE installer (NSIS). Double-click to install.
   # The unpacked "dir" target is only for local testing; use dist:win:dir for it.
-  # The bundled Ollama installer (~2 GB, fetched by `npm run fetch:ollama`
-  # into build-resources/) ships inside the Windows package so the app can
-  # install/update Ollama silently without a download. Linux builds skip it.
+  # A verified offline installer is optional. Ordinary preview packages use
+  # the digest-checked setup download to stay below the NSIS size limit.
   extraResources:
-    - from: build-resources/OllamaSetup.exe
-      to: OllamaSetup.exe
+    - from: build-resources
+      to: .
+      filter: ["OllamaSetup.exe"]
   target:
     - nsis
   artifactName: ${productName}-Setup-v${version}.${ext}
@@ -102,6 +102,7 @@ linux:
     - dir
   category: Utility
 mac:
+  artifactName: ${productName}-v${version}-${arch}.${ext}
   target:
     - dmg
   category: public.app-category.productivity

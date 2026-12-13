@@ -8,6 +8,7 @@
 // All code, comments, log messages and docs in this project are English only.
 
 import { app } from 'electron';
+import { installedRuntime, runtimeAsset, startRuntime, unpackRuntime, verifyRuntime } from './ollama-runtime.js';
 import { spawn } from './background-process.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +27,7 @@ import {
   shouldTryAlternateRegistry,
 } from './ollama-registry.js';
 
-export const OLLAMA_INSTALLER_URL = 'https://ollama.com/download/OllamaSetup.exe';
+export const OLLAMA_INSTALLER_URL = runtimeAsset('win32', 'x64').url;
 /** Inno Setup silent-install flags for OllamaSetup.exe (no GUI, no restart
  *  prompt). The official install.ps1 uses the same switches. */
 export const OLLAMA_SILENT_ARGS = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'];
@@ -205,31 +206,48 @@ export function bundledOllamaInstallerPath(): string | null {
   }
 }
 
-/** Run an Ollama installer silently (no GUI, no restart prompt) and return
- *  its path. The caller polls waitForOllama() until Ollama answers. */
-function runOllamaInstallerSilently(installerPath: string): string {
-  const child = spawn(installerPath, OLLAMA_SILENT_ARGS, { detached: true, stdio: 'ignore' });
-  child.unref();
-  return installerPath;
+let installing: Promise<string> | undefined;
+export function installOllama(onProgress: (p: SetupProgress) => void): Promise<string> {
+  installing ??= installLocalRuntime(onProgress).finally(() => { installing = undefined; });
+  return installing;
 }
 
-/** Install or update Ollama with one click. Prefers the installer bundled
- *  inside the app package (no download, works offline); falls back to
- *  downloading the latest installer when the package has none bundled.
- *  Either way the installer runs silently — the user never sees the Ollama
- *  installer window and never touches a command line. Afterwards the wizard
- *  polls until Ollama answers. */
-export async function installOllama(onProgress: (p: SetupProgress) => void): Promise<string> {
-  const bundled = bundledOllamaInstallerPath();
-  if (bundled) {
-    onProgress({ stage: 'ollama', detail: 'Installing Ollama (included with ZEN — no download needed)…', progress: null });
-    return runOllamaInstallerSilently(bundled);
+async function installLocalRuntime(onProgress: (p: SetupProgress) => void): Promise<string> {
+  if (!['http://localhost:11434','http://127.0.0.1:11434'].includes(ollamaBaseUrl()))
+    throw Error('The configured Ollama server is managed separately. Its settings were preserved.');
+  const root = app.getPath('userData');
+  const asset = runtimeAsset();
+  const existing = installedRuntime(root);
+  if (existing) {
+    await startRuntime(existing);
+    return existing;
   }
-  const dest = path.join(os.tmpdir(), 'OllamaSetup.exe');
-  onProgress({ stage: 'ollama', detail: 'Downloading Ollama installer…', progress: null });
-  await downloadFile(OLLAMA_INSTALLER_URL, dest, onProgress, 'ollama');
-  onProgress({ stage: 'ollama', detail: 'Installing Ollama…', progress: 1 });
-  return runOllamaInstallerSilently(dest);
+  const bundled = process.platform === 'win32' ? bundledOllamaInstallerPath() : null;
+  const stage = await fs.promises.mkdtemp(path.join(root, 'runtime-download-'));
+  const cleanup = () => fs.promises.rm(stage, {recursive:true,force:true}).catch(() => {});
+  try {
+    const archive = bundled ?? path.join(stage, asset.name);
+    if (!bundled) {
+      const space = await fs.promises.statfs(root);
+      if (space.bavail * space.bsize < asset.size * 3)
+        throw Error('Free up space for the Ollama download and extraction, then try again.');
+      onProgress({stage:'ollama',detail:'Downloading the local Ollama runtime…',progress:null});
+      await downloadFile(asset.url, archive, onProgress, 'ollama');
+    }
+    onProgress({stage:'ollama',detail:'Verifying and installing Ollama…',progress:null});
+    if (process.platform === 'win32') {
+      await verifyRuntime(archive, asset);
+      await new Promise<void>((resolve,reject) => {
+        const child = spawn(archive, OLLAMA_SILENT_ARGS, {stdio:'ignore', windowsHide:true});
+        child.once('error',reject);
+        child.once('exit',code => code === 0 ? resolve() : reject(Error('Ollama setup exited with code ' + code)));
+      });
+      return archive;
+    }
+    const exe = await unpackRuntime(root, archive);
+    await startRuntime(exe);
+    return exe;
+  } finally { await cleanup(); }
 }
 
 /** Poll until Ollama answers or the timeout expires. The default allows
