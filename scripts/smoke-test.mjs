@@ -148,7 +148,7 @@ try {
   check('OCR worker script loads from the unpacked location (no missing module)', ocrWorkerResult.ok, ocrWorkerResult.detail);
 
   await sleep(12000);
-  check('app process still running', child.exitCode === null);
+  check('app process still running', child.exitCode === null && child.signalCode === null);
 
   let statusOk = false;
   try {
@@ -188,9 +188,15 @@ try {
     }
   }
 } finally {
-  if (child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
+  // A signal exit leaves exitCode null. Descendants can still own the group.
+  function stopGroup(signal) {
+    if (!child.pid) return;
+    try { process.kill(-child.pid, signal); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  }
+  stopGroup('SIGTERM');
   await sleep(2000);
-  if (child.exitCode === null) process.kill(-child.pid, 'SIGKILL');
+  stopGroup('SIGKILL');
   fs.closeSync(logFd);
   const log = fs.readFileSync(logFile, 'utf8');
   if (/__dirname is not defined|Cannot use import statement outside a module|UnhandledPromiseRejection|unhandled rejection|ERR_DLOPEN_FAILED/.test(log)) {
