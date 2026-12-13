@@ -13,7 +13,7 @@ import {computerTools} from './tools/computer.js';
 import {createSelfManagementTools} from './tools/self-management.js';
 import {readDocument, type DocumentRead} from './document-reader.js';
 import {createHash} from 'node:crypto';
-import {plannerCandidates,workingHistory,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
+import {plannerCandidates,workingHistory,linkedChat,recentDiscussion,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
 import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask} from './content-registry.js';
 import {partitionText} from './document-coverage.js';
 import { readSkills, draftSkill, chooseSkill, type Skill } from './skills.js';
@@ -2325,7 +2325,7 @@ async function handleChatSend(
       text,language:conversationLanguage,signal:controller.signal,
       search:allPriorMessages.length>4 ? query=>searchExchanges(allPriorMessages,query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
-        ? ()=>workingHistory(priorMessages,'recent') : undefined,
+        ? ()=>recentDiscussion(allPriorMessages,previousTask) : undefined,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct?.picture){
@@ -2343,7 +2343,9 @@ async function handleChatSend(
         trace=traceFinish(traceSetAnswerSource(trace,direct.math || direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
         const saved=store.addMessage(chatId,'assistant',direct.answer);
-        const directTask={...taskForPlan(undefined,{kind:'chat'},userMessage,[]),status:'done',lastResultId:saved.id};
+        const priorChat=direct.recent && !direct.searched && !direct.denied
+          ? linkedChat(allPriorMessages,previousTask)?.task : undefined;
+        const directTask={...taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]),status:'done',lastResultId:saved.id};
         store.setSetting(taskKey,JSON.stringify(directTask));
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
@@ -2384,7 +2386,10 @@ async function handleChatSend(
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     executionSources = resolveExecutionSources(semantic,{...registry,offered:registry.entries});
     planningLog.push(`Context scope: ${semantic.contextScope}; planner model: ${semantic.plannerModel}`);
-    activeTask = taskForPlan(previousTask,semantic,userMessage,executionSources);
+    const linkedQuestion=source==='local' && !remote && semantic.kind==='chat' && semantic.intent==='question' &&
+      semantic.contextScope==='recent' && !executionSources.length && !savedAttachments.length &&
+      !!linkedChat(allPriorMessages,previousTask);
+    activeTask = taskForPlan(previousTask,linkedQuestion?{...semantic,continuation:true}:semantic,userMessage,executionSources);
     store.setSetting(taskKey,JSON.stringify(activeTask));
     planningLog.push('Selected content: '+(executionSources.map(e=>`${e.ref} (${e.role}, ${e.attachment?.filename??'text'}, message ${e.messageId})`).join('; ')||'none'));
     if (semantic.preference) { conversationLanguage = semantic.preference; store.setSetting(languageKey, conversationLanguage); }
@@ -3232,7 +3237,7 @@ async function handleChatSend(
   const searchQuery = semantic.contextScope==='search' && !remote && source==='local' && kind==='chat'
     ? semantic.historyQuery : undefined;
   const followUp = semantic.intent==='question' && (semantic.contextScope==='recent'||searchQuery) && !savedAttachments.length
-    ? followUpPayload(searchQuery?searchExchanges(allPriorMessages,searchQuery):history.slice(0,-1),text,conversationLanguage,4800) : undefined;
+    ? followUpPayload(searchQuery?searchExchanges(allPriorMessages,searchQuery):recentDiscussion(allPriorMessages,source==='local' && !remote ? previousTask : undefined),text,conversationLanguage,4800) : undefined;
   if(followUp){
     const running=runningTraces.get(chatId);
     if(running) runningTraces.set(chatId,traceAddThinking(running,searchQuery?'\nRetrieved older same-chat exchanges.\n':'\nIncluded same-chat history with the current question.\n'));

@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — linked chat continuity
+
+Local text follow-ups now preserve the first request in a continuing chat task alongside recent context. The stored result must still be the latest assistant message. Fresh replies and older-topic searches start separate tasks. Build, 82 unit checks and 19 runtime checks passed. A 26-message example preserved the original cities and excluded the anchor with a stale result ID. Live model selection and Windows verification remain pending.
+
 ## Windows preview — older conversation retrieval
 
 Local quick answers can search this chat by topic. Local search-scoped chat questions can now carry up to two matching exchanges into a tool-free answer. Ranking weights uncommon terms and supports Chinese character pairs. Build, 82 selected unit checks and 19 runtime checks passed locally. Model selection, paraphrases without shared terms, long-term summarization and live Windows inference remain open. Next evaluate model choices and improve continuity across task changes.
