@@ -71,7 +71,9 @@ test('one local proposal binds pointer coordinates to this request or stops',asy
     const result=await localTurn({...input,text,fetcher:async(url,opts)=>{
       if(url.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
       calls++;
-      assert.deepEqual(JSON.parse(opts.body).format.properties.call.properties.name.enum,['computer_mouse_move']);
+      const schema=JSON.parse(opts.body).format.properties.call;
+      if(text==='proof 1+1=3')assert.equal(schema,undefined);
+      else assert.deepEqual(schema.properties.name.enum,['computer_mouse_move']);
       return reply({mode:'call',call:{name:'computer_mouse_move',x:123,y:212,request:text,...extra}});
     }});
     assert.equal(calls,1);
@@ -150,4 +152,29 @@ test('standalone answers never access optional history',async()=>{
     fetcher:async url=>url.endsWith('/ps')?Response.json({models:[{name:'mock',context_length:2048}]}):reply({mode:'respond',answer:'1+1=2'})});
   assert.equal(reads,0);
   assert.equal(result.answer,'1+1=2');
+});
+
+test('picture requests reach the scoped image gate and math stays local',async()=>{
+  const run=async(text,decision,recent)=>localTurn({...input,text,recent,fetcher:async(url,opts)=>{
+    if(url.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
+    const format=JSON.parse(opts.body).format;
+    assert.equal(format.properties.call,undefined);
+    assert.ok(format.properties.mode.enum.includes('image_generate'));
+    return reply(decision);
+  }});
+  const cat='can you draw a picture of a cat?';
+  assert.equal((await run(cat,{mode:'image_generate'})).picture,true);
+  assert.equal(await imageToolRequest({...input,text:cat,fetcher:async()=>reply({tool:'image_generate',instruction:cat})},false),cat);
+  const feedback=await run('the display is not good',{mode:'respond',answer:'I can reformat it.',call:{}});
+  assert.equal(feedback.answer,'I can reformat it.');
+  const question='what is root of x^3=1';
+  const result=await run(question,{mode:'unity_roots'});
+  assert.ok(result.answer.includes(String.raw`\frac{-1+i\sqrt{3}}{2}`));
+  assert.equal(result.picture,undefined);
+  for(const text of ['draw a diagram explaining the root of x^3=1','can you draw a diagram to explain this?']){
+    const diagram=await run(text,{mode:'unity_diagram'},()=>[{role:'user',content:question}]);
+    assert.match(diagram.answer,/unity-circle\n3/);
+    assert.equal(diagram.picture,undefined);
+  }
+  assert.equal(await run('proof 1+1=3',{mode:'unity_roots'}),null);
 });

@@ -44,7 +44,7 @@ export async function warmFastModel(base:string, resident:string|undefined, sele
   }catch{/* Do not cold-start a second model on a failed probe. */}
   return null;
 }
-export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema:object; instruction:string; recent?:()=>void; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
+export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema?:object; visual?:(mode:string)=>void; instruction:string; recent?:()=>void; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
   if(!eligible(request, language)||!model||signal.aborted)return null;
   const local=localBase(base);if(!local)return null;
   const started=performance.now();
@@ -53,9 +53,9 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format:capability ? {
-        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,'call',...(capability.recent?['recent']:[])]},call:capability.schema}
+        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,...(capability.schema?['call']:[]),...(capability.visual?['image_generate','unity_roots','unity_diagram']:[]),...(capability.recent?['recent']:[])]},...(capability.schema?{call:capability.schema}:{})}
       }:format,messages:[
-        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use mode recent alone for a text-only follow-up question requiring the last few messages. Never use recent for actions, files or external data.':'')},
+        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Typeset equations with $ delimiters and JSON-escaped LaTeX. Preserve exponents. Never use code spans for math. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use mode recent alone for a text-only follow-up question requiring the last few messages. Never use recent for actions, files or external data.':'')},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user',runtime:identity?{application:'ZEN',version:identity.appVersion,answeringModel:model,selectedModel:identity.selectedModel}:undefined})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
@@ -63,7 +63,11 @@ export async function fastResponse(base:string,model:string,request:string,langu
     if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
     const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
-    if(capability && (decision?.mode==='call' || (decision && Object.hasOwn(decision,'call')))){
+    if(capability?.visual && decision?.mode && ['image_generate','unity_roots','unity_diagram'].includes(decision.mode)){
+      capability.visual(decision.mode);
+      return null;
+    }
+    if(capability && decision?.mode==='call'){
       capability.propose(decision);
       return null;
     }
@@ -78,7 +82,7 @@ export async function fastResponse(base:string,model:string,request:string,langu
       return {answer,model,elapsedMs,identity:true};
     }
     if(decision?.mode!=='respond'||typeof decision.answer!=='string')return null;
-    const answer=decision.answer.trim();
+    const answer=decision.answer.replace(/\frac(?=\{)/g,'\\frac').replace(/\text(?=\{)/g,'\\text').trim();
     if(!answer||answer.length>700||/<\/?think>/i.test(answer)||signal.aborted)return null;
     return {answer,model,elapsedMs};
   }catch{return null;}

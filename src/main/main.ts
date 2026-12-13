@@ -722,6 +722,18 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
   if (imageDrawnThisTurn) {
     return { ok: true, ...imageDrawnThisTurn };
   }
+  // No eager setup on startup. Verify the installed engine on the first
+  // authorized draw so an already provisioned PC can draw on this turn.
+  if (imagePackagesOk === null && !imageSetupPromise && imageModelReady()) {
+    const entry=imageSidecarEntryPoint();
+    if(entry){
+      try {
+        const pkg=checkImagePackages(entry.pythonExe,entry.script);
+        imagePackagesOk=pkg.engineOk;
+        logImageDiagnostics(pkg);
+      } catch { imagePackagesOk=false; }
+    }
+  }
   if (imageSetupState === 'failed') {
     // A failed setup is not "still setting up": the caller prints the
     // real error. Retry in the background anyway, so fixing the cause
@@ -2297,7 +2309,9 @@ async function handleChatSend(
         ? ()=>workingHistory(priorMessages,'recent') : undefined,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
-    if(direct?.move || direct?.navigate){
+    if(direct?.picture){
+      directPlan={kind:'image',intent:'action',effort:'small',contextScope:'standalone',plannerModel:direct.model};
+    } else if(direct?.move || direct?.navigate){
       directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',requiredEffects:direct.navigate?['navigate']:['move'],
         nativeAction:direct.navigate ?? direct.move,plannerModel:direct.model};
     } else if(direct){
@@ -2307,7 +2321,7 @@ async function handleChatSend(
         trace.appVersion=app.getVersion();
         if (direct.recent) trace=traceAddTool(trace,{name:'conversation_recent',ok:!direct.denied,ts:Date.now(),durationMs:direct.elapsedMs});
         if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
-        trace=traceFinish(traceSetAnswerSource(trace,direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
+        trace=traceFinish(traceSetAnswerSource(trace,direct.math || direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
         const saved=store.addMessage(chatId,'assistant',direct.answer);
         const directTask={...taskForPlan(undefined,{kind:'chat'},userMessage,[]),status:'done',lastResultId:saved.id};
@@ -2354,7 +2368,7 @@ async function handleChatSend(
     abortControllers.delete(chatId); sendToRenderer('agent:error',chatId,message); return;
   }
   let selectedSkill: Skill | undefined;
-  try { if(!semantic.nativeAction)selectedSkill=await chooseSkill(ollamaBaseUrl(),skillModel,readSkills(store.getSetting('personal-skills','[]')),text.slice(0,3000)+'\n'+text.slice(-1500),AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])); } catch(e) { planningLog.push(`Skill selection unavailable: ${String(e)}`); }
+  try { if(!directPlan && !semantic.nativeAction)selectedSkill=await chooseSkill(ollamaBaseUrl(),skillModel,readSkills(store.getSetting('personal-skills','[]')),text.slice(0,3000)+'\n'+text.slice(-1500),AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])); } catch(e) { planningLog.push(`Skill selection unavailable: ${String(e)}`); }
   if(selectedSkill) planningLog.push(`Skill selected: ${selectedSkill.name} v${selectedSkill.version}`);
   const selectedFiles = executionSources.flatMap(e=>e.attachment?[e.attachment]:[]);
   const selectedTextEntries = executionSources.filter(e=>e.type==='text');

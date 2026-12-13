@@ -39,6 +39,7 @@ import rehypeKatex from 'rehype-katex';
 import ChartBlock from './ChartBlock';
 import MermaidBlock from './MermaidBlock';
 import { classifyFencedBlock, parseChartSpec } from './chart-spec';
+import { UnityCircle } from './UnityCircle';
 import { normalizeMathDelimiters } from './math-delimiters';
 
 type CodeElementProps = { className?: string; children?: ReactNode };
@@ -63,6 +64,8 @@ function FencedBlock({ children }: { children?: ReactNode }) {
     const className = codeEl.props.className ?? '';
     const language = /language-([\w-]+)/.exec(className)?.[1] ?? '';
     const text = codeText(codeEl.props.children);
+    if (language==='unity-circle' && /^(?:[2-9]|1[0-9]|2[0-4])$/.test(text.trim()))
+      return <UnityCircle degree={Number(text)} />;
     const kind = classifyFencedBlock(language, text);
     if (kind === 'chart') {
       const parsed = parseChartSpec(text);
