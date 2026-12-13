@@ -97,3 +97,35 @@ test('parameter generation cannot add an unauthorized native action', async () =
     {kind:'chat',effort:'normal',continuation:false,sourceRefs:[],nativeAction:{name:'computer_open',target:'https://example.org'}}]),
     /Unexpected native action/);
 });
+
+test('inline Portuguese article preserves all text and target without a parameter retry',async()=>{
+ const article='📍 🇺🇸 Local: Estrada em uma região rural da Pensilvânia, Estados Unidos\n'+
+   'Em 1979, um menino de apenas 9 anos teria vivido uma experiência extraordinária.\n'.repeat(40)+
+   'O relato termina em 1979.';
+ const query='translate the following to chinese: '+article;
+ const {p,r,n}=await mockPlan(query,[intent('translate','standalone')]);
+ assert.equal(n,1);
+ assert.equal(p.language,'Chinese');
+ assert.deepEqual(p.sourceRefs,['current-message']);
+ assert.equal(selectedText(resolveExecutionSources(p,r),p.instruction),article);
+});
+
+test('spoken Traditional Chinese target survives an omitted language without escalation',async()=>{
+ const query='那不能把我說的這句話 歡迎成英文';
+ const {p,n}=await mockPlan(query,[intent('translate','recent'),r=>({
+  kind:'translate',effort:'normal',sourceRefs:[alias(r,'last')],continuation:false,
+ })],(req,index)=>{if(index===1)assert.ok(req.format.required.includes('language'));});
+ assert.equal(n,2);
+ assert.equal(p.language,'English');
+});
+
+test('missing destination asks for clarification without starting another model',async()=>{
+ const attempts=[];
+ await assert.rejects(planWithRecovery(['qwen3:8b','qwen3:14b'],async tag=>{
+  attempts.push(tag);
+  return (await mockPlan('Translate this passage',[intent('translate','recent'),{
+   kind:'translate',effort:'normal',sourceRefs:[],language:'',continuation:false,
+  }])).p;
+ },signal,()=>{}),/Which language/);
+ assert.deepEqual(attempts,['qwen3:8b']);
+});

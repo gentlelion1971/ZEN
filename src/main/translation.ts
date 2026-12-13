@@ -68,8 +68,8 @@ export interface TextChunk {
 
 /** Target languages the detector names (English + Chinese names). */
 const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
-  { label: 'Chinese', pattern: /chinese|mandarin|中文|汉语|简体中文|繁体中文/i },
-  { label: 'English', pattern: /english|英文|英语/i },
+  { label: 'Chinese', pattern: /chinese|mandarin|中文|汉语|漢語|简体中文|繁体中文|繁體中文|簡體中文/i },
+  { label: 'English', pattern: /english|英文|英语|英語/i },
   { label: 'French', pattern: /french|法语/i },
   { label: 'German', pattern: /german|德语/i },
   { label: 'Japanese', pattern: /japanese|日语|日文/i },
@@ -81,6 +81,19 @@ const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Dutch', pattern: /dutch|荷兰语/i },
   { label: 'Arabic', pattern: /arabic|阿拉伯语/i },
 ];
+
+// Parameter extraction only after the model selects translation. Never
+// scan the article or chat history for language names.
+export function translationArguments(request:string):{language?:string;instruction?:string}{
+  const text=request.trim();
+  const header=/^[^:：\n]{1,160}[:：]/u.exec(text)?.[0];
+  const edge=(header?header.slice(0,-1):text.slice(-160)).trim();
+  const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！]*$/iu.exec(edge)?.[1];
+  if(!target)return {};
+  const language=TARGET_LANGUAGES.find(({pattern})=>new RegExp('^(?:'+pattern.source+')$','iu').test(target))?.label;
+  if(!language)return {};
+  return {language,instruction:header && text.slice(header.length).trim()?header:undefined};
+}
 
 /** The instruction part of a translate request, in English or
  *  Chinese. Matches the instruction wherever it sits — first line

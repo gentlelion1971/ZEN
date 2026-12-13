@@ -2197,7 +2197,7 @@ async function fetchEmailContent(
   }
 }
 
-import { semanticPlan, planWithRecovery, type SemanticPlan } from './semantic-planner.js';
+import { semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 let startupProbe: AbortController | undefined;
@@ -2387,7 +2387,19 @@ async function handleChatSend(
     planningLog.push('Selected content: '+(executionSources.map(e=>`${e.ref} (${e.role}, ${e.attachment?.filename??'text'}, message ${e.messageId})`).join('; ')||'none'));
     if (semantic.preference) { conversationLanguage = semantic.preference; store.setSetting(languageKey, conversationLanguage); }
   } catch(e) {
-    const message = String(e);
+    if(e instanceof TranslationClarification && !controller.signal.aborted){
+      try {
+        store.addMessage(chatId,'assistant',e.message);
+        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'translate',thinking:false,model:skillModel,reason:'Translation needs clarification'},turnStartedAt);
+        trace.appVersion=app.getVersion();
+        trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');
+        getTraceStore().recordTurn(trace);emitTrace(trace);
+        sendToRenderer('agent:token',chatId,e.message);
+        sendToRenderer('agent:done',chatId);
+      } finally { abortControllers.delete(chatId); }
+      return;
+    }
+    const message = e instanceof Error?e.message:String(e);
     const failedUser = userMessage;
     let failedTrace = newTurnTrace(failedUser.id, chatId, text, {kind:'chat',thinking:false,model:modelLabel,reason:'Semantic planning failed'}, turnStartedAt);
     failedTrace.appVersion = app.getVersion();
