@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fastResponse} from '../../src/main/fast-response.ts';
+const signal=()=>new AbortController().signal;
+const reply=(decision,extra={})=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(decision)},...extra}));
+test('simple semantic reply uses one compact local model request and no tools',async()=>{
+  let n=0;
+  const result=await fastResponse('http://127.0.0.1:11434','qwen3:1.7b','Greetings!','English',signal(),async(url,opts)=>{
+    n++; assert.equal(url,'http://127.0.0.1:11434/api/chat'); assert.equal(opts.redirect,'error');
+    const body=JSON.parse(opts.body);assert.equal(body.think,false);assert.equal(body.tools,undefined);assert.equal(body.options.num_ctx,2048);assert.equal(body.messages.length,2);
+    return reply({mode:'respond',answer:'Hello!'});
+  });assert.equal(n,1);assert.equal(result.answer,'Hello!');assert.equal(result.model,'qwen3:1.7b');
+});
+test('delegates model-classified action, even without matching keywords',async()=>{
+  assert.equal(await fastResponse('http://localhost:11434','mock','Could you take care of it?','',signal(),async()=>reply({mode:'delegate'})),null);
+});
+test('rejects malformed, truncated, empty and hidden reasoning outputs',async()=>{
+  for(const response of [new Response('not-json'),reply({mode:'respond',answer:''}),reply({mode:'respond',answer:'<think>hidden</think>hi'}),reply({mode:'respond',answer:'hi'},{done_reason:'length'}),reply({mode:'respond',answer:'hi'},{done:false})]){
+    assert.equal(await fastResponse('http://localhost','mock','Hi','',signal(),async()=>response),null);
+  }
+});
+test('never sends to external servers, credentials or already cancelled requests',async()=>{
+  const controller=new AbortController();controller.abort();
+  const never=async()=>{assert.fail('unexpected network request');};
+  for(const base of ['https://example.com','http://user@localhost','http://localhost?key=secret'])assert.equal(await fastResponse(base,'mock','Hi','',signal(),never),null);
+  assert.equal(await fastResponse('http://localhost','mock','Hi','',controller.signal,never),null);
+});
+test('failure or long input delegates without claiming success',async()=>{
+  assert.equal(await fastResponse('http://localhost','mock','Hi','',signal(),async()=>new Response('',{status:500})),null);
+  assert.equal(await fastResponse('http://localhost','mock','a'.repeat(1201),'',signal(),async()=>{assert.fail('not admitted');}),null);
+});
