@@ -100,3 +100,9 @@ Windows first. Pause Linux and macOS work until owner satisfaction with Windows,
 Windows-only application run 49131901714 and runtime run 49131901824 passed. NSIS x64 per-user silent install, installed archive comparison, first launch, restart and checksum succeeded on a hosted Windows VM. Fresh setup recorded three GPU probe attempts (nvidia-smi, nvidia-smi.exe, wmic), all with windowsHide. Configured restart recorded zero direct starts. This does not identify the reported six per-message flashes. SQLite packaging recovered from the ABI mismatch and reported SQLite ABI OK.
 
 Unsigned preview artifact 16683995675 expires 2026-12-14 16:09 UTC. Installer SHA256 67ceca2230474a50d7e8599a2f9cb2cdfa5cb7270f3c316ccab8cee6fdf9cbbe. 95294d3 adds installed UI Enter submissions with mock Ollama, syntax checked. Inspect the next Windows startup test log for actual results. Continue Windows focus. No stable release or verified physical desktop claim.
+
+### Windows drawing and math regression
+
+036c3d0 adds a first-turn image proposal, retains the independent current-request check and prevents unrelated cursor proposals when no coordinate pair is present. Added bounded roots-of-unity calculation and SVG diagrams, and repair of JSON control escapes in saved LaTeX. The installed engine is checked on the first authorized picture request. Approved setup can prepare shared Python without voice models.
+
+Typecheck passed. 147 targeted tests passed with fixture providers. The Windows installed-app regression now covers rendered fractions, a diagram follow-up and the cat request through setup denial. Inspect application CI for that step. Actual Ollama tool selection, GPU inference, model downloads and physical Windows visibility are unverified. No Linux/macOS development resumed.
