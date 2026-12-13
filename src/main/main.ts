@@ -2,6 +2,7 @@ import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
+import {CameraTurn} from './camera-turn.js';
 import { localTurn, imageToolRequest } from './local-turn.js';
 import {setProcessDiagnosticsSink} from './background-process.js';
 import {desktopTools} from './tools/desktop.js';
@@ -401,6 +402,7 @@ function getImageDownloadManager(): BackgroundDownloadManager {
 }
 
 const imageSidecar = new ImageSidecar();
+const cameraTurn=new CameraTurn();
 
 /** First-run picture setup, in the background: engine packages (pip)
  *  then the model files. Started lazily by the first picture request
@@ -1622,8 +1624,8 @@ function registerIpc(): void {
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
     abortControllers.get(chatId)?.abort();
   });
-  ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = []) => {
-    await handleChatSend(chatId, text, 'local', attachments);
+  ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string) => {
+    await handleChatSend(chatId, text, 'local', attachments,captureId);
   });
 
   // Chat attachments: read one stored file back as a data URL for display.
@@ -2122,7 +2124,9 @@ function registerIpc(): void {
         throw new Error(visionNotReadyMessage(manager.status));
       }
       try {
-        return await describePhoto(photoPath, prompt);
+        const started=Date.now();
+        const result=await describePhoto(photoPath,prompt);
+        return {...result,captureId:cameraTurn.remember(input.base64,result,Date.now()-started)};
       } catch (e) {
         if (e instanceof VisionNotReadyError) {
           throw new Error(visionNotReadyMessage(manager.status));
@@ -2210,6 +2214,7 @@ async function handleChatSend(
   text: string,
   source: 'local' | 'remote' | 'wechat' = 'local',
   attachmentInputs: NewAttachmentInput[] = [],
+  captureId?:string,
 ): Promise<void> {
   // Legacy media callbacks are process-wide. Serialize chat turns until all
   // execution resources are scoped; never mix two chat execution contexts.
@@ -2287,6 +2292,27 @@ async function handleChatSend(
       }
     }
     if (savedAttachments.length > 0) store.updateMessageAttachments(userMessage.id, savedAttachments);
+  }
+  if(captureId && source==='local'){
+    try {
+      const capture=cameraTurn.take(captureId,savedAttachments);
+      if(!capture||attachmentInputs.length!==1)throw Error('The photo could not be matched to this capture. Please take it again.');
+      const question=text.split('\n\n',1)[0];
+      if(chat.title==='New chat')store.renameChat(chatId,question.slice(0,48));
+      const saved=store.addMessage(chatId,'assistant',capture.answer);
+      const registry=buildContentRegistry([],{...userMessage,attachments:savedAttachments},question);
+      const task=taskForPlan(undefined,{kind:'vision',goal:question},userMessage,registry.entries.filter(e=>e.type==='attachment'));
+      store.setSetting(taskKey,JSON.stringify({...task,status:'done',lastResultId:saved.id}));
+      let trace=newTurnTrace(userMessage.id,chatId,question,{kind:'vision',thinking:false,model:capture.model,reason:'Current camera capture'},turnStartedAt);
+      trace.appVersion=app.getVersion();
+      trace=traceAddTool(trace,{name:capture.ocr?'camera_ocr':'camera_vision',ok:capture.readable,ts:Date.now(),durationMs:capture.durationMs});
+      trace=traceFinish(traceSetAnswerSource(trace,capture.ocr?'deterministic':'model'),capture.readable?'done':'error');
+      getTraceStore().recordTurn(trace);emitTrace(trace);
+      sendToRenderer('agent:token',chatId,capture.answer);
+      sendToRenderer('agent:done',chatId);
+    } catch(e){sendToRenderer('agent:error',chatId,e instanceof Error?e.message:String(e));}
+    finally{abortControllers.delete(chatId);}
+    return;
   }
   let directPlan: SemanticPlan | undefined;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {

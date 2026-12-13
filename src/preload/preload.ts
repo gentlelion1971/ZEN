@@ -355,7 +355,8 @@ const api = {
       chatId: string,
       text: string,
       attachments?: { filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
-    ): Promise<void> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? []),
+      captureId?:string,
+    ): Promise<void> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId),
     stop: (chatId: string): Promise<void> => ipcRenderer.invoke('chat:stop', chatId),
     /** A chat was created or updated outside the UI (v0.2.38: an
      *  inbound WeChat message) — the sidebar reloads its list. */
@@ -599,6 +600,7 @@ const api = {
       ocrText: string;
       model: string;
       photoPath: string;
+      captureId:string;
       /** True when the vision model refused the photo on both attempts —
        *  the chat model must answer from the OCR text only. */
       visionRefused: boolean;

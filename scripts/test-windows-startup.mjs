@@ -30,11 +30,19 @@ const inferences=[];
 const server=createServer(async(req,res)=>{
   requests.push(req.url);
   res.setHeader('Content-Type','application/json');
+  if(req.url==='/api/show'){
+    res.end(JSON.stringify({capabilities:['completion','vision']}));
+    return;
+  }
   if(req.url==='/api/chat'){
     let raw='';
     for await(const part of req) raw+=part;
     const input=JSON.parse(raw);
     inferences.push(input);
+    if(input.messages.at(-1).images?.length){
+      res.end(JSON.stringify({done:true,message:{content:'A worksheet showing hexagonal numbers.'}}));
+      return;
+    }
     const question=JSON.parse(input.messages.at(-1).content).request;
     const reply=question==='can you draw a picture of a cat?'
       ? (input.format.properties.tool ? {tool:'image_generate',instruction:question} : {mode:'image_generate'})
@@ -46,7 +54,7 @@ const server=createServer(async(req,res)=>{
     res.end(JSON.stringify({done:true,message:{content:JSON.stringify(reply)}}));
     return;
   }
-  res.end(JSON.stringify({models:[{name:'qwen3:1.7b',size:1024**3,context_length:2048}]}));
+  res.end(JSON.stringify({models:[{name:'qwen3:1.7b',size:1024**3,context_length:2048},...(req.url==='/api/tags'?[{name:'qwen2.5vl:3b',size:1024**3}]:[])]}));
 });
 async function checkWindowsChat(page,log){
   const before=readFileSync(log,'utf8');
@@ -94,6 +102,21 @@ async function checkWindowsChat(page,log){
   assert.equal(inferences.at(-1).format.properties.tool.enum.includes('image_generate'),true);
   assert.doesNotMatch(readFileSync(log,'utf8').slice(before.length),/\] Process \{/);
   console.log('PASS Windows KaTeX fractions, follow-up SVG and picture approval cancellation');
+  const initial=inferences.length;
+  const camera=await page.evaluate(async()=>{
+    const {chats,vision,trace}=window.agent;
+    const canvas=document.createElement('canvas');
+    const file={filename:'photo.jpg',mimeType:'image/jpeg',base64:canvas.toDataURL('image/jpeg').split(',')[1]};
+    const chat=await chats.create('Camera fixture',null);
+    const result=await vision.describePhoto(file);
+    await chats.send(chat.id,'What do you see in this photo?',[file],result.captureId);
+    return {messages:await chats.messages(chat.id),traces:await trace.list(chat.id)};
+  });
+  assert.equal(inferences.length,initial+1);
+  assert.equal(camera.messages[0].attachments.length,1);
+  assert.equal(camera.messages[1].content,'A worksheet showing hexagonal numbers.');
+  assert.equal(camera.traces[0].tools[0].name,'camera_vision');
+  console.log('PASS attached camera photo reused vision result without history planning');
 }
 
 try {

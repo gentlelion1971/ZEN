@@ -746,7 +746,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }
   };
 
-  const send = async (text: string, extraContext = '', extraAttachments: PendingAttachment[] = []) => {
+  const send = async (text: string, extraContext = '', extraAttachments: PendingAttachment[] = [], captureId?:string) => {
     const trimmed = text.trim();
     const fullText = `${trimmed || (uploads.length ? "Please read and describe the attached files." : "")}${extraContext}`.trim();
     if (!fullText || busy || uploading || uploadLock.current) return;
@@ -762,7 +762,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     // so the thumbnail shows at once; the reload brings the stored ones.
     const pending: PendingAttachment[] = [
       ...extraAttachments,
-      ...uploads.flatMap(u=>u.attachment?[u.attachment]:[]),
+      ...(captureId?[]:uploads.flatMap(u=>u.attachment?[u.attachment]:[])),
     ];
     setMessages((m) => [
       ...m,
@@ -775,8 +775,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         attachments: pending.map(toMessageAttachment),
       },
     ]);
-    setInput('');
-    setUploads([]);
+    if(!captureId){setInput('');setUploads([]);}
     // A new question takes over the trace panel (v0.2.24): the panel
     // follows the running turn until the user picks another one.
     setSelectedTurnId(null);
@@ -791,6 +790,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         base64: p.base64,
         thumbnailBase64: p.thumbnailBase64,
       })),
+      captureId,
     );
   };
 
@@ -881,7 +881,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       // The ORIGINAL capture goes with the question (thumbnail derived
       // for the bubble); the vision description above is only model context.
       const photo = await makePendingAttachment('photo.jpg', 'image/jpeg', base64).catch(() => null);
-      await send(CAMERA_AUTO_QUESTION, context, photo ? [photo] : []);
+      if(!photo)throw Error('The camera photo could not be attached.');
+      await send(CAMERA_AUTO_QUESTION, context, [photo],result.captureId);
     } catch (e) {
       // The main process only ever throws plain-language messages for the
       // camera (e.g. "still downloading in the background"), so show the

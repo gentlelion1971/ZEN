@@ -33,7 +33,7 @@ jobs:
         run: node --test test/unit/preview.test.mjs
       - name: Exercise Windows local turns and startup policy
         if: runner.os == 'Windows'
-        run: node --test --import=./test/unit/register.mjs test/unit/local-turn.test.mjs test/unit/resident-orchestrator.test.mjs test/unit/conversation-context.test.mjs
+        run: node --test --import=./test/unit/register.mjs test/unit/local-turn.test.mjs test/unit/camera-turn.test.mjs test/unit/resident-orchestrator.test.mjs test/unit/conversation-context.test.mjs
       - name: Compile the desktop observer
         if: runner.os == 'Windows'
         shell: powershell
