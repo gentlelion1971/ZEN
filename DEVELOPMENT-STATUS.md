@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — same-chat follow-ups
+
+Quick replies and recent question execution now bind bounded prior chat to the current request. Older turns yield space before the most recent exchange. Main build and 82 existing checks passed. Live Ollama and Windows behavior unverified. Next address missed context selection and retrieval across longer threads, preserving chat isolation.
+
 ## Windows preview — capability questions
 
 Blocked model-supplied browser destinations absent from the current request in native planning and agent dispatch. Guide general capability questions to text examples. Main build, 91 selected unit checks and 19 runtime checks passed locally. No new tests added. Windows desktop behavior with live Ollama remains unverified. Next check Windows CI and desktop launch behavior.
