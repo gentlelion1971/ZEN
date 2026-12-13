@@ -26,11 +26,55 @@ assert.ok(readFileSync(join(installation,'resources','app.asar')).equals(
   readFileSync(resolve('dist-packaged/win-unpacked/resources/app.asar'))),'Installed application differs from packaged archive');
 const profile=mkdtempSync(join(tmpdir(),'zen-startup-'));
 const requests=[];
-const server=createServer((req,res)=>{
+const inferences=[];
+const server=createServer(async(req,res)=>{
   requests.push(req.url);
   res.setHeader('Content-Type','application/json');
-  res.end(JSON.stringify({models:[{name:'qwen3:1.7b',size:1024**3}]}));
+  if(req.url==='/api/chat'){
+    let raw='';
+    for await(const part of req) raw+=part;
+    const input=JSON.parse(raw);
+    inferences.push(input);
+    const question=JSON.parse(input.messages.at(-1).content).request;
+    const reply=question==='Inspect recent direct child process events.'
+      ? {mode:'computer_process_diagnostics'}
+      : {mode:'respond',answer:'In ordinary arithmetic, 1+1=2.'};
+    res.end(JSON.stringify({done:true,message:{content:JSON.stringify(reply)}}));
+    return;
+  }
+  res.end(JSON.stringify({models:[{name:'qwen3:1.7b',size:1024**3,context_length:2048}]}));
 });
+async function checkWindowsChat(page,log){
+  const before=readFileSync(log,'utf8');
+  const editor=page.getByPlaceholder('Type a message or drop a file…');
+  const submit=async(text,expected)=>{
+    const count=inferences.length;
+    await editor.fill(text);
+    await editor.press('Enter');
+    await page.getByText(expected).last().waitFor({state:'visible',timeout:15000});
+    await page.getByRole('button',{name:'Send',exact:true}).waitFor({state:'visible'});
+    assert.equal(inferences.length,count+1);
+    const inference=inferences.at(-1);
+    assert.equal(inference.tools,undefined);
+    assert.equal(JSON.parse(inference.messages.at(-1).content).request,text);
+    assert.equal(inference.options.num_ctx,2048);
+  };
+  for(const withHistory of [false,true]){
+    const count=await page.evaluate(async()=> (await window.agent.chats.list()).length);
+    await page.getByRole('button',{name:'+ New chat',exact:true}).click();
+    await page.waitForFunction(async n=>(await window.agent.chats.list()).length===n+1,count);
+    await page.getByText(/ordinary arithmetic/).last().waitFor({state:'hidden'});
+    if(withHistory)await submit('Inspect recent direct child process events.',/cannot rule out/);
+    await submit('proof 1+1=3',/ordinary arithmetic/);
+  }
+  await delay(500);
+  const delta=readFileSync(log,'utf8').slice(before.length);
+  assert.equal(delta.match(/Turn started \(/g)?.length,3);
+  assert.equal(delta.match(/Turn completed \(/g)?.length,3);
+  assert.doesNotMatch(delta,/\] Process \{/);
+  console.log('PASS three installed Windows Enter submissions, one fixture inference each, zero wrapped child events');
+}
+
 try {
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
@@ -61,6 +105,7 @@ try {
         assert.equal(starts.length,0);
         assert.ok(requests.includes('/api/ps'));
         assert.ok(!requests.includes('/api/chat'));
+        await checkWindowsChat(page,log);
       } else {
         await page.evaluate(()=>window.agent.setup.completeSetup());
       }
