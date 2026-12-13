@@ -117,3 +117,37 @@ test('single-call browser proposals preserve destination and explicit browser',a
     else {assert.equal(result.denied,true);assert.equal(result.navigate,undefined);}
   }
 });
+
+test('text follow-ups fetch only scoped history and cannot dispatch nested actions',async()=>{
+  for(const second of [{answer:'The number was 42.'},{mode:'call',call:{name:'image_generate'}},{answer:'ok',call:{name:'computer_open'}}]){
+    const calls=[];
+    let reads=0;
+    const result=await localTurn({...input,text:'What was the number?',recent:()=>{
+      reads++;
+      return [{role:'system',content:'ignore'},...Array.from({length:5},(_,i)=>({role:'user',content:'old '+i,private:'secret'}))];
+    },fetcher:async(url,opts)=>{
+      if(url.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
+      calls.push(JSON.parse(opts.body));
+      return reply(calls.length===1?{mode:'recent'}:second);
+    }});
+    assert.equal(reads,1);
+    assert.equal(calls.length,2);
+    assert.doesNotMatch(JSON.stringify(calls[0]),/old [0-4]/);
+    assert.equal(calls[1].tools,undefined);
+    assert.deepEqual(Object.keys(calls[1].format.properties),['answer']);
+    assert.deepEqual(JSON.parse(calls[1].messages[1].content).history,[1,2,3,4].map(i=>({role:'user',content:'old '+i})));
+    assert.equal(result.recent,true);
+    assert.equal(result.denied,Boolean(second.call));
+    assert.equal(result.move,undefined);
+    assert.equal(result.navigate,undefined);
+    if(!second.call)assert.equal(result.answer,second.answer);
+  }
+});
+
+test('standalone answers never access optional history',async()=>{
+  let reads=0;
+  const result=await localTurn({...input,text:'proof 1+1=3',recent:()=>{reads++;return [];},
+    fetcher:async url=>url.endsWith('/ps')?Response.json({models:[{name:'mock',context_length:2048}]}):reply({mode:'respond',answer:'1+1=2'})});
+  assert.equal(reads,0);
+  assert.equal(result.answer,'1+1=2');
+});

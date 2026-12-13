@@ -44,7 +44,7 @@ export async function warmFastModel(base:string, resident:string|undefined, sele
   }catch{/* Do not cold-start a second model on a failed probe. */}
   return null;
 }
-export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema:object; instruction:string; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
+export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema:object; instruction:string; recent?:()=>void; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
   if(!eligible(request, language)||!model||signal.aborted)return null;
   const local=localBase(base);if(!local)return null;
   const started=performance.now();
@@ -53,9 +53,9 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format:capability ? {
-        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,'call']},call:capability.schema}
+        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,'call',...(capability.recent?['recent']:[])]},call:capability.schema}
       }:format,messages:[
-        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')},
+        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use mode recent alone for a text-only follow-up question requiring the last few messages. Never use recent for actions, files or external data.':'')},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user',runtime:identity?{application:'ZEN',version:identity.appVersion,answeringModel:model,selectedModel:identity.selectedModel}:undefined})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
@@ -65,6 +65,10 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const elapsedMs=Math.round(performance.now()-started);
     if(capability && (decision?.mode==='call' || (decision && Object.hasOwn(decision,'call')))){
       capability.propose(decision);
+      return null;
+    }
+    if(capability?.recent && decision?.mode==='recent' && Object.keys(decision).length===1){
+      capability.recent();
       return null;
     }
     if(decision?.mode==='computer_process_diagnostics') return {answer:'',model,elapsedMs,diagnostics:true};

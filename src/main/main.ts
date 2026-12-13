@@ -2293,6 +2293,8 @@ async function handleChatSend(
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
       text,language:conversationLanguage,signal:controller.signal,
+      recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
+        ? ()=>workingHistory(priorMessages,'recent') : undefined,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct?.move || direct?.navigate){
@@ -2303,6 +2305,7 @@ async function handleChatSend(
         if(chat.title==='New chat')store.renameChat(chatId,text.slice(0,48));
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'chat',thinking:false,model:direct.model,reason:`Semantic front desk (${direct.elapsedMs} ms)`},turnStartedAt);
         trace.appVersion=app.getVersion();
+        if (direct.recent) trace=traceAddTool(trace,{name:'conversation_recent',ok:!direct.denied,ts:Date.now(),durationMs:direct.elapsedMs});
         if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
         trace=traceFinish(traceSetAnswerSource(trace,direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
