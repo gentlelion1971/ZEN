@@ -37,6 +37,7 @@ import {
   installOcrData,
   installOllama,
   installVoice,
+  ensurePortablePython,
   logSetup,
   pullModel,
   setupLogPath,
@@ -512,12 +513,11 @@ function ensureImageSetup(): Promise<void> {
     // a missing model never looks like a broken engine).
     startImageDownloadManager();
     try {
-      const entry = imageSidecarEntryPoint();
-      if (!entry) {
-        throw new Error(
-          'The picture engine is not installed yet. Install the voice engine from Settings first, then ask for a picture again.',
-        );
+      if(process.platform==='win32' && imageModelDownloadApproved){
+        await ensurePortablePython(p=>sendToRenderer('setup:progress',{...p,stage:'image',state:'downloading'}));
       }
+      const entry = imageSidecarEntryPoint();
+      if (!entry) throw new Error('The local picture engine or its Python runtime is unavailable.');
       // Engine phase. The check now reports the engine and the model
       // separately: a missing model is a downloading state, never an
       // engine failure — setup must not run pip install / repair for
@@ -584,7 +584,7 @@ function ensureImageSetup(): Promise<void> {
       // be asked to check it by hand. An unreachable site is reported
       // plainly (and the manager below keeps retrying on its own),
       // never as a setup failure and never as a manual step.
-      const hf = await checkHuggingFaceReachable();
+      const hf = imageModelReady() ? {reachable:true,detail:''} : await checkHuggingFaceReachable();
       if (!hf.reachable) {
         logSetup(`Picture model download: Hugging Face not reachable — ${hf.detail}`);
         lastImageSetupProgress = {
@@ -721,18 +721,6 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
 
   if (imageDrawnThisTurn) {
     return { ok: true, ...imageDrawnThisTurn };
-  }
-  // No eager setup on startup. Verify the installed engine on the first
-  // authorized draw so an already provisioned PC can draw on this turn.
-  if (imagePackagesOk === null && !imageSetupPromise && imageModelReady()) {
-    const entry=imageSidecarEntryPoint();
-    if(entry){
-      try {
-        const pkg=checkImagePackages(entry.pythonExe,entry.script);
-        imagePackagesOk=pkg.engineOk;
-        logImageDiagnostics(pkg);
-      } catch { imagePackagesOk=false; }
-    }
   }
   if (imageSetupState === 'failed') {
     // A failed setup is not "still setting up": the caller prints the
@@ -2301,7 +2289,7 @@ async function handleChatSend(
     if (savedAttachments.length > 0) store.updateMessageAttachments(userMessage.id, savedAttachments);
   }
   let directPlan: SemanticPlan | undefined;
-  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
+  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
       text,language:conversationLanguage,signal:controller.signal,
@@ -2705,10 +2693,25 @@ async function handleChatSend(
       sendToRenderer('agent:done',chatId);
       return;
     }
-    if (follow?.kind !== 'show' && !imageModelReady() && !imageSetupPromise && !imageModelDownloadApproved) {
+    if (follow?.kind !== 'show') {
+      ensureImageModelPreprocessorMirror();
+      // No eager setup on startup. Verify the installed engine on the first
+      // authorized draw so an already provisioned PC can draw on this turn.
+      if (imagePackagesOk === null && !imageSetupPromise && imageModelReady()) {
+        const entry=imageSidecarEntryPoint();
+        if(entry){
+          try {
+            const pkg=checkImagePackages(entry.pythonExe,entry.script);
+            imagePackagesOk=pkg.engineOk;
+            logImageDiagnostics(pkg);
+          } catch { imagePackagesOk=false; }
+        }
+      }
+    }
+    if (follow?.kind !== 'show' && (!imageModelReady() || imagePackagesOk!==true) && !imageSetupPromise && !imageModelDownloadApproved) {
       const approved = await requestConfirmation({
         id:'image-setup-'+userMessage.id, toolName:'image_generate',
-        summary:'Download and install the local picture model and engine (several GB) for this request?',
+        summary:'Install missing local picture components (Python, engine or model, up to several GB) for this request?',
         details:{operation:'install local picture components'},
       });
       if (!approved || controller.signal.aborted) {

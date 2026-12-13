@@ -36,7 +36,11 @@ const server=createServer(async(req,res)=>{
     const input=JSON.parse(raw);
     inferences.push(input);
     const question=JSON.parse(input.messages.at(-1).content).request;
-    const reply=question==='Inspect recent direct child process events.'
+    const reply=question==='can you draw a picture of a cat?'
+      ? (input.format.properties.tool ? {tool:'image_generate',instruction:question} : {mode:'image_generate'})
+      : question==='what is root of x^3=1' ? {mode:'unity_roots'}
+      : question==='can you draw a diagram to explain this?' ? {mode:'unity_diagram'}
+      : question==='Inspect recent direct child process events.'
       ? {mode:'computer_process_diagnostics'}
       : {mode:'respond',answer:'In ordinary arithmetic, 1+1=2.'};
     res.end(JSON.stringify({done:true,message:{content:JSON.stringify(reply)}}));
@@ -73,6 +77,23 @@ async function checkWindowsChat(page,log){
   assert.equal(delta.match(/Turn completed \(/g)?.length,3);
   assert.doesNotMatch(delta,/\] Process \{/);
   console.log('PASS three installed Windows Enter submissions, one fixture inference each, zero wrapped child events');
+  await submit('what is root of x^3=1',/The complex roots/);
+  await page.locator('.message-content .katex .mfrac').first().waitFor({state:'visible'});
+  assert.equal(await page.locator('.katex-error').count(),0);
+  await editor.fill('can you draw a diagram to explain this?');
+  await editor.press('Enter');
+  await page.getByRole('img',{name:'The 3 roots of unity in the complex plane'}).waitFor();
+  await page.getByRole('button',{name:'Send',exact:true}).waitFor();
+  const count=inferences.length;
+  await editor.fill('can you draw a picture of a cat?');
+  await editor.press('Enter');
+  await page.getByText(/Install missing local picture components/).waitFor();
+  await page.getByRole('button',{name:'Deny',exact:true}).click();
+  await page.getByText(/Picture setup cancelled/).last().waitFor();
+  assert.equal(inferences.length,count+2);
+  assert.equal(inferences.at(-1).format.properties.tool.enum.includes('image_generate'),true);
+  assert.doesNotMatch(readFileSync(log,'utf8').slice(before.length),/\] Process \{/);
+  console.log('PASS Windows KaTeX fractions, follow-up SVG and picture approval cancellation');
 }
 
 try {

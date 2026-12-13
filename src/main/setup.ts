@@ -757,32 +757,27 @@ export function runCommand(
  *  unit tests. */
 export const VOICE_PIP_PACKAGES = ['faster-whisper', 'piper-tts', 'av<19'] as const;
 
-/** One-click voice install: embeddable Python + pip + faster-whisper + Piper,
- *  plus the two Piper voice models. Runs entirely in the app data folder.
- *  Resumable/idempotent: every step is skipped explicitly when its output
- *  already exists (a re-run after a killed or partial install picks up
- *  where it left off), the pip install always re-runs (pip itself skips
- *  satisfied packages), and the install is only reported as done after a
- *  final verification — a failed step throws with the exact error and the
- *  log path, never a silent "success". Every step is logged to setup-log.txt
- *  with its number (1/4 .. 4/4) so the UI can show real progress. */
-export async function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
-  const step = (n: number, detail: string, progress: number | null = null) =>
-    onProgress({ stage: 'voice', detail: `Step ${n}/${VOICE_INSTALL_TOTAL_STEPS} — ${VOICE_INSTALL_STEPS[n - 1]}: ${detail}`, progress, step: n, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
-  const dataDir = voiceDataDir();
-  const pyDir = voicePythonDir();
-  const modelsDir = path.join(dataDir, 'models');
-  fs.mkdirSync(modelsDir, { recursive: true });
-  logSetup('=== Voice install started ===');
+// Picture generation and speech share the interpreter, not their model assets.
+let pythonInstall:Promise<void>|undefined;
+export function ensurePortablePython(onProgress:(p:SetupProgress)=>void):Promise<void>{
+  return pythonInstall ??= preparePython(onProgress).finally(()=>{pythonInstall=undefined;});
+}
+async function preparePython(onProgress:(p:SetupProgress)=>void){
+  const step = (n:number,detail:string,progress:number|null=null) =>
+    onProgress({stage:'voice',detail,progress,step:n,totalSteps:VOICE_INSTALL_TOTAL_STEPS});
+  const dataDir=voiceDataDir();
+  const pyDir=voicePythonDir();
+  fs.mkdirSync(dataDir,{recursive:true});
+  const stage=await fs.promises.mkdtemp(path.join(os.tmpdir(),'zen-python-'));
   try {
     // 1. Embeddable Python.
-    const zipPath = path.join(os.tmpdir(), 'python-embed.zip');
+    const zipPath = path.join(stage, 'python-embed.zip');
     if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
       step(1, 'Downloading portable Python…');
       await downloadFile(PYTHON_EMBED_URL, zipPath, onProgress, 'voice', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'portable Python (python-3.12.10-embed-amd64.zip)' });
       step(1, 'Extracting portable Python…');
       fs.mkdirSync(pyDir, { recursive: true });
-      await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${pyDir}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+      await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g,"''")}' -DestinationPath '${pyDir.replace(/'/g,"''")}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
       logSetup('Step 1/4 done: portable Python downloaded and extracted.');
     } else {
       step(1, 'Portable Python already downloaded — skipping.', 1);
@@ -813,6 +808,31 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
       step(2, 'pip already installed — skipping.', 1);
       logSetup('Step 2/4 skipped: pip already installed.');
     }
+  } finally {
+    await fs.promises.rm(stage,{recursive:true,force:true}).catch(()=>undefined);
+  }
+}
+
+/** One-click voice install: embeddable Python + pip + faster-whisper + Piper,
+ *  plus the two Piper voice models. Runs entirely in the app data folder.
+ *  Resumable/idempotent: every step is skipped explicitly when its output
+ *  already exists (a re-run after a killed or partial install picks up
+ *  where it left off), the pip install always re-runs (pip itself skips
+ *  satisfied packages), and the install is only reported as done after a
+ *  final verification — a failed step throws with the exact error and the
+ *  log path, never a silent "success". Every step is logged to setup-log.txt
+ *  with its number (1/4 .. 4/4) so the UI can show real progress. */
+export async function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
+  const step = (n: number, detail: string, progress: number | null = null) =>
+    onProgress({ stage: 'voice', detail: `Step ${n}/${VOICE_INSTALL_TOTAL_STEPS} — ${VOICE_INSTALL_STEPS[n - 1]}: ${detail}`, progress, step: n, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+  const dataDir = voiceDataDir();
+  const pyDir = voicePythonDir();
+  const modelsDir = path.join(dataDir, 'models');
+  fs.mkdirSync(modelsDir, { recursive: true });
+  logSetup('=== Voice install started ===');
+  try {
+    await ensurePortablePython(onProgress);
+    const pythonExe = path.join(pyDir, 'python.exe');
     // 3. Voice packages. Always re-run: pip skips already-satisfied
     // packages quickly, and a partial first run is repaired this way.
     // The av<19 pin matters on re-runs too: pip downgrades an
