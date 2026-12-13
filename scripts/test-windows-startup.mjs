@@ -44,8 +44,10 @@ const server=createServer(async(req,res)=>{
       return;
     }
     const question=JSON.parse(input.messages.at(-1).content).request;
-    const reply=question==='can you draw a picture of a cat?'
-      ? (input.format.properties.tool ? {tool:'image_generate',instruction:question} : {mode:'image_generate'})
+    const reply=question==='can you draw a cat'
+      ? (input.format.properties.tool ? {tool:'none',source:'current-message'} : {mode:'image_generate'})
+      : question==='can you draw a picture of a cat?'
+      ? (input.format.properties.tool ? {tool:'image_generate',source:'current-message'} : {mode:'image_generate'})
       : question==='what is root of x^3=1' ? {mode:'unity_roots'}
       : question==='can you draw a diagram to explain this?' ? {mode:'unity_diagram'}
       : question==='Inspect recent direct child process events.'
@@ -116,6 +118,16 @@ async function checkWindowsChat(page,log){
   assert.equal(camera.messages[0].attachments.length,1);
   assert.equal(camera.messages[1].content,'A worksheet showing hexagonal numbers.');
   assert.equal(camera.traces[0].tools[0].name,'camera_vision');
+  // Reproduce a resident model proposing a picture then rejecting it.
+  await editor.fill('can you draw a cat');
+  await editor.press('Enter');
+  await page.getByText(/Create a new picture from this message/).waitFor();
+  await page.getByRole('button',{name:'Approve',exact:true}).click();
+  await page.getByText(/Install missing local picture components/).waitFor();
+  await page.getByRole('button',{name:'Deny',exact:true}).click();
+  await page.getByRole('button',{name:'Send',exact:true}).waitFor();
+  assert.equal(inferences.length,initial+3);
+  console.log('PASS Windows conflicting drawing decisions recovered without resubmission');
   console.log('PASS attached camera photo reused vision result without history planning');
 }
 

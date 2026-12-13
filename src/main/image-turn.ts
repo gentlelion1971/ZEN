@@ -411,3 +411,20 @@ export function appendCreatedFile(files: CreatedFile[], file: CreatedFile): Crea
   if (files.some((f) => f.path === file.path)) return files;
   return [...files, file];
 }
+
+// Keep the approved prompt alive while a first-time setup finishes. Stop
+// releases the chat turn immediately, without queuing a later draw.
+export async function waitForPictureSetup(setup:Promise<void>,signal:AbortSignal,limitMs=30*60_000) {
+  if(signal.aborted)return 'stopped';
+  return new Promise<'ready'|'failed'|'timeout'|'stopped'>(resolve=>{
+    const stop=()=>finish('stopped');
+    const timer=setTimeout(()=>finish('timeout'),limitMs);
+    function finish(state:'ready'|'failed'|'timeout'|'stopped'){
+      clearTimeout(timer);
+      signal.removeEventListener('abort',stop);
+      resolve(state);
+    }
+    signal.addEventListener('abort',stop,{once:true});
+    setup.then(()=>finish('ready'),()=>finish('failed'));
+  });
+}

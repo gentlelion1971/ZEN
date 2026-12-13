@@ -1519,3 +1519,15 @@ test('image: pictureTurnAnswer drops a caption that claims the picture is still 
     `${IMAGE_DRAWN_CAPTION}\n\nA professional office lady, front-facing portrait.`,
   );
 });
+
+test('picture setup preserves the active turn until ready, stopped, failed or timed out',async()=>{
+  const {waitForPictureSetup}=await import('../../dist/main/image-turn.js');
+  const controller=new AbortController();
+  const never=new Promise(()=>{});
+  assert.equal(await waitForPictureSetup(Promise.resolve(),controller.signal),'ready');
+  assert.equal(await waitForPictureSetup(Promise.reject(Error('offline')),controller.signal),'failed');
+  assert.equal(await waitForPictureSetup(never,controller.signal,1),'timeout');
+  const wait=waitForPictureSetup(never,controller.signal);
+  controller.abort();
+  assert.equal(await wait,'stopped');
+});

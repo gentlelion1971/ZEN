@@ -178,3 +178,15 @@ test('picture requests reach the scoped image gate and math stays local',async()
   }
   assert.equal(await run('proof 1+1=3',{mode:'unity_roots'}),null);
 });
+
+test('a scoped picture tool binds original words without asking the model to repeat them',async()=>{
+  for(const text of ['can you draw a cat','你能畫一隻貓嗎？']){
+    for(const [source,expected] of [['current-message',text],['previous-message',null]]){
+      const actual=await imageToolRequest({...input,text,fetcher:async(url,opts)=>{
+        assert.deepEqual(JSON.parse(opts.body).format.required,['tool','source']);
+        return reply({tool:'image_generate',source});
+      }},false);
+      assert.equal(actual,expected);
+    }
+  }
+});
