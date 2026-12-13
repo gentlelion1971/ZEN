@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Owner-requested Windows-first preview. Keep all release/develop checks.
+        os: ${{ fromJSON((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +31,9 @@ jobs:
       - run: python -m compileall -q python
       - name: Check migration and action evidence
         run: node --test test/unit/preview.test.mjs
+      - name: Exercise Windows local turns and startup policy
+        if: runner.os == 'Windows'
+        run: node --test --import=./test/unit/register.mjs test/unit/local-turn.test.mjs test/unit/resident-orchestrator.test.mjs test/unit/conversation-context.test.mjs
       - name: Compile the desktop observer
         if: runner.os == 'Windows'
         shell: powershell
@@ -67,8 +71,13 @@ jobs:
           tar -C dist-packaged -czf "dist-packaged/ZEN-v$version-x64.tar.gz" linux-unpacked
       - name: Check candidate identity, structure and checksum
         run: node scripts/verify-package.mjs
-      - name: Retain manually requested preview packages for one day
-        if: github.event_name == 'workflow_dispatch'
+      - name: Retain verified Windows PR preview or manually requested packages for one day
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (runner.os == 'Windows' && github.event_name == 'pull_request' &&
+           github.event.pull_request.number == 1 &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.head_ref == 'feature/zen-integrated-preview')
         uses: actions/upload-artifact@v4
         with:
           name: ZEN-preview-${{ runner.os }}

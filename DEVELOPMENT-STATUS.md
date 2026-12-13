@@ -88,3 +88,9 @@ Fast-forwarded PR #1, preserved the checkpoint, verified main compilation and 16
 - e3be529 requires an exact current-message quote and matching image operation for retrieval, generation, repeat and revision. Failed generations no longer replace successful history. 8b98f18 sends standalone URL proposals directly through existing browser permission checks with exact destination and browser validation.
 - Windows startup now checks residency without initiating cold model loads. This can increase first-response time. Added a disposable packaged Windows first-run and configured restart check in application CI. Counts instrumented children only. The reported six flashes still need native window evidence.
 - Node 22.16 Linux main/preload build and 143 affected tests passed. Windows script syntax passed. Model responses were fixtures. Next inspect the Windows CI startup step, isolate remaining planner fallback, test actual model routing and verify physical desktop outcomes. No release or installer distribution yet.
+
+### Owner sequencing update after cd2734f
+
+Windows first. Pause Linux and macOS work until owner satisfaction with Windows, then Linux, then macOS. Keep shared release requirements intact. The two PR workflows select only Windows on feature/zen-integrated-preview. Existing runs may finish with their original matrix.
+
+020173c added scoped, read-only recent conversation responses. Main/preload compiled and 25 affected tests passed with fixtures. New workflow checks install the per-user NSIS package on an ephemeral hosted Windows runner, compare installed app.asar, exercise first launch and restart, then verify and retain the PR #1 preview and checksum for one day. YAML parsing and script syntax passed. Inspect the Windows job and artifact before announcing availability. No physical Windows evidence yet.

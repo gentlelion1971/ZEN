@@ -1,6 +1,7 @@
 // Exercise the packaged Windows executable with a disposable profile and
 // loopback provider. This measures wrapped child starts, not window visibility.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {createServer} from 'node:http';
@@ -10,6 +11,19 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {_electron as electron} from 'playwright';
 
 assert.equal(process.platform,'win32');
+// The installer changes per-user registry entries and shortcuts. Run it only
+// on the disposable GitHub-hosted Windows VM, never a developer desktop.
+assert.equal(process.env.GITHUB_ACTIONS,'true');
+assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+const {version}=JSON.parse(readFileSync('package.json','utf8'));
+const installer=resolve('dist-packaged','ZEN-Setup-v'+version+'.exe');
+const installation=mkdtempSync(join(tmpdir(),'zen-install-'));
+execFileSync(installer,['/S','/currentuser','/D='+installation],{
+  windowsVerbatimArguments:true,timeout:90000,stdio:'inherit',
+});
+const executablePath=join(installation,'ZEN.exe');
+assert.ok(readFileSync(join(installation,'resources','app.asar')).equals(
+  readFileSync(resolve('dist-packaged/win-unpacked/resources/app.asar'))),'Installed application differs from packaged archive');
 const profile=mkdtempSync(join(tmpdir(),'zen-startup-'));
 const requests=[];
 const server=createServer((req,res)=>{
@@ -23,7 +37,7 @@ try {
   for (const configured of [false,true]) {
     requests.length=0;
     const app=await electron.launch({
-      executablePath:resolve('dist-packaged/win-unpacked/ZEN.exe'),
+      executablePath,
       args:['--user-data-dir='+profile],
       env:{...process.env,OLLAMA_HOST:'http://127.0.0.1:'+server.address().port},
       timeout:45000,

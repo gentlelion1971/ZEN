@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Owner-requested Windows-first preview. Keep all release/develop checks.
+        os: ${{ fromJSON((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
