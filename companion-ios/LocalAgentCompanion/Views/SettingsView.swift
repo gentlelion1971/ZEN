@@ -96,7 +96,7 @@ struct SettingsView: View {
                     Text("0.1.0 (build 1)")
                         .foregroundStyle(.secondary)
                 }
-                Text("OpenBuddy Companion — the phone remote for the OpenBuddy desktop app. Data stays on your computer; the phone connects over an encrypted Tailscale channel.")
+                Text("ZEN Companion — the phone remote for the ZEN desktop app. Data stays on your computer; the phone connects over an encrypted Tailscale channel.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

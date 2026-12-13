@@ -34,7 +34,7 @@ window.addEventListener('unhandledrejection', (event) => {
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ErrorBoundary section="OpenBuddy">
+    <ErrorBoundary section="ZEN">
       <App />
     </ErrorBoundary>
   </React.StrictMode>,

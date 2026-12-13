@@ -13,3 +13,22 @@ test('capability question uses intent stage only',async()=>{const old=fetch;let 
 test('recovery sends error back and escalates',async()=>{const calls=[];const p=await planWithRecovery(['small','large'],async(tag,feedback)=>{calls.push([tag,feedback]);if(tag==='small')throw Error('Invalid source range');return {kind:'chat',effort:'normal'};},signal,()=>{});assert.equal(p.kind,'chat');assert.equal(calls.length,3);assert.match(calls[2][1],/Invalid source range/);});
 test('exhausted planning fails explicitly',async()=>assert.rejects(planWithRecovery(['small'],async()=>{throw Error('bad');},signal,()=>{}),/execution plan/));
 test('valid plan is accepted without another semantic reviewer',async()=>{let calls=0;const p=await planWithRecovery(['small','large'],async()=>{calls++;return plan;},signal,()=>{});assert.equal(calls,1);assert.equal(p,plan);});
+
+test('a failing local service does not trigger repeated calls or load larger models', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const status of [429, 500, 503]) {
+      const models = [];
+      globalThis.fetch = async (_url, opts) => {
+        models.push(JSON.parse(opts.body).model);
+        return new Response('Service unavailable', { status });
+      };
+      await assert.rejects(planWithRecovery(['small','larger'],
+        tag => semanticPlan('http://localhost', tag, 'Hello', '', '', signal),
+        signal, () => {}), new RegExp('Planner HTTP ' + status));
+      assert.deepEqual(models, ['small']);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

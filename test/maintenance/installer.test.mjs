@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {chooseDestination,modelPlan,commitStage,olderThan,ensureDirectory,createInstallWorkspace,prepareAndBuild,cleanInstallWorkspace,retireRegisteredBackup} from '../../scripts/install-manager.mjs';
+import {chooseDestination,modelPlan,commitStage,olderThan,ensureDirectory,createInstallWorkspace,prepareAndBuild,cleanInstallWorkspace,retireRegisteredBackup,installStage,recoveryInventory} from '../../scripts/install-manager.mjs';
 const G=1024**3;
 const fixture=()=>fs.mkdtempSync(path.join(os.tmpdir(),'ob-installer-test-'));
 test('registered install wins, even with a larger new disk',()=>{assert.equal(chooseDestination({registered:'/existing',legacy:['/other'],candidates:['/larger'],sourcePath:'/release',existsInstall:p=>p==='/existing',available:()=>100*G,canWrite:()=>true}).path,'/existing');});
@@ -22,8 +22,8 @@ test("numeric runtime comparison does not confuse 0.9 with 0.13",()=>{assert.equ
 
 // Model Windows drive-root semantics without requiring administrator rights.
 test('existing drive root is never passed to mkdir',()=>{const calls=[];const io={statSync:p=>{assert.equal(p,'D:\\');return {isDirectory:()=>true};},mkdirSync:p=>{calls.push(p);throw Object.assign(Error('EPERM'),{code:'EPERM'});}};ensureDirectory('D:\\',io,path.win32);assert.deepEqual(calls,[]);});
-test('missing children are created without mkdir on an existing root',()=>{const dirs=new Set(['D:\\']);const io={statSync:p=>{if(!dirs.has(p))throw Object.assign(Error('missing'),{code:'ENOENT'});return {isDirectory:()=>true};},mkdirSync:p=>{assert.notEqual(p,'D:\\');dirs.add(p);}};ensureDirectory('D:\\NewOpenBuddy\\work',io,path.win32);assert.ok(dirs.has('D:\\NewOpenBuddy\\work'));});
-test('workspace falls back inside existing install when root is protected',()=>{const dirs=new Set(['D:\\','D:\\NewOpenBuddy']);const calls=[];const io={statSync:p=>{if(!dirs.has(p))throw Object.assign(Error('missing'),{code:'ENOENT'});return {isDirectory:()=>true};},mkdirSync:p=>{assert.notEqual(p,'D:\\');dirs.add(p);},mkdtempSync:p=>{calls.push(p);if(p==='D:\\.openbuddy-work-')throw Object.assign(Error('denied'),{code:'EPERM'});return p+'abc';}};const w=createInstallWorkspace('D:\\NewOpenBuddy',true,io,path.win32);assert.equal(w.root,'D:\\NewOpenBuddy\\.openbuddy-maintenance\\work-abc');assert.equal(calls.length,2);});
+test('missing children are created without mkdir on an existing root',()=>{const dirs=new Set(['D:\\']);const io={statSync:p=>{if(!dirs.has(p))throw Object.assign(Error('missing'),{code:'ENOENT'});return {isDirectory:()=>true};},mkdirSync:p=>{assert.notEqual(p,'D:\\');dirs.add(p);}};ensureDirectory('D:\\NewZEN\\work',io,path.win32);assert.ok(dirs.has('D:\\NewZEN\\work'));});
+test('workspace falls back inside existing install when root is protected',()=>{const dirs=new Set(['D:\\','D:\\NewZEN']);const calls=[];const io={statSync:p=>{if(!dirs.has(p))throw Object.assign(Error('missing'),{code:'ENOENT'});return {isDirectory:()=>true};},mkdirSync:p=>{assert.notEqual(p,'D:\\');dirs.add(p);},mkdtempSync:p=>{calls.push(p);if(p==='D:\\.zen-work-')throw Object.assign(Error('denied'),{code:'EPERM'});return p+'abc';}};const w=createInstallWorkspace('D:\\NewZEN',true,io,path.win32);assert.equal(w.root,'D:\\NewZEN\\.zen-maintenance\\work-abc');assert.equal(calls.length,2);});
 test('nested maintenance workspace commits without touching unrelated user data',()=>{const root=fixture();try{const dest=path.join(root,'app');fs.mkdirSync(dest);fs.writeFileSync(path.join(dest,'package.json'),'old');fs.writeFileSync(path.join(dest,'user-data'),'keep');const io={...fs,mkdtempSync:p=>{if(path.dirname(p)===root)throw Object.assign(Error('denied'),{code:'EACCES'});return fs.mkdtempSync(p);}};const w=createInstallWorkspace(dest,true,io);ensureDirectory(w.stage);fs.writeFileSync(path.join(w.stage,'package.json'),'new');commitStage(w.stage,dest,w.backup,['package.json']);assert.equal(fs.readFileSync(path.join(dest,'package.json'),'utf8'),'new');assert.equal(fs.readFileSync(path.join(w.backup,'package.json'),'utf8'),'old');assert.equal(fs.readFileSync(path.join(dest,'user-data'),'utf8'),'keep');}finally{fs.rmSync(root,{recursive:true,force:true});}});
 
 
@@ -38,8 +38,8 @@ test('failed fresh runtime does not attempt dependency reuse repair',async()=>{
 });
 
 import {requestIdleShutdown} from '../../scripts/install-manager.mjs';
-test('idle maintenance request is cleaned after the application exits',async()=>{const dest=fixture();try{let running=true;await requestIdleShutdown(dest,'0.2.54',{isRunning:()=>running,delay:async()=>{const request=JSON.parse(fs.readFileSync(path.join(dest,'.openbuddy-maintenance','quit-request.json'),'utf8'));assert.equal(request.pid,process.pid);running=false;}});assert.equal(fs.existsSync(path.join(dest,'.openbuddy-maintenance','quit-request.json')),false);}finally{fs.rmSync(dest,{recursive:true,force:true});}});
-test('legacy or busy application is not force-terminated',async()=>{const dest=fixture();try{await assert.rejects(requestIdleShutdown(dest,'0.2.53',{isRunning:()=>true}),/older/);let t=0;await assert.rejects(requestIdleShutdown(dest,'0.2.54',{isRunning:()=>true,timeoutMs:500,now:()=>t,delay:async()=>{t+=250;}}),/never force-stop/);assert.equal(fs.existsSync(path.join(dest,'.openbuddy-maintenance','quit-request.json')),false);}finally{fs.rmSync(dest,{recursive:true,force:true});}});
+test('idle maintenance request is cleaned after the application exits',async()=>{const dest=fixture();try{let running=true;await requestIdleShutdown(dest,'0.2.54',{isRunning:()=>running,delay:async()=>{const request=JSON.parse(fs.readFileSync(path.join(dest,'.zen-maintenance','quit-request.json'),'utf8'));assert.equal(request.pid,process.pid);running=false;}});assert.equal(fs.existsSync(path.join(dest,'.zen-maintenance','quit-request.json')),false);}finally{fs.rmSync(dest,{recursive:true,force:true});}});
+test('legacy or busy application is not force-terminated',async()=>{const dest=fixture();try{await assert.rejects(requestIdleShutdown(dest,'0.2.53',{isRunning:()=>true}),/older/);let t=0;await assert.rejects(requestIdleShutdown(dest,'0.2.54',{isRunning:()=>true,timeoutMs:500,now:()=>t,delay:async()=>{t+=250;}}),/never force-stop/);assert.equal(fs.existsSync(path.join(dest,'.zen-maintenance','quit-request.json')),false);}finally{fs.rmSync(dest,{recursive:true,force:true});}});
 
 import {acceptanceTestArgs,acceptanceLoaderArgs,acceptanceTestFiles} from '../../scripts/acceptance-tests.mjs';
 import {spawnSync} from 'node:child_process';
@@ -47,7 +47,7 @@ test('acceptance tests use portable ESM specifiers, never drive-letter paths',()
  const args=acceptanceTestArgs();assert.ok(args.includes('--import=./test/unit/register.mjs'));assert.ok(args.includes('--test-reporter=tap'));assert.ok(acceptanceTestFiles.includes('test/unit/open-target57.test.mjs'));assert.deepEqual(args.slice(3),acceptanceTestFiles);assert.ok(args.slice(3).every(p=>!path.win32.isAbsolute(p)&&!path.posix.isAbsolute(p)));assert.equal(acceptanceLoaderArgs()[0],'--import=./test/unit/register.mjs');
 });
 test('real Node preloads acceptance loader from a workspace with spaces and Unicode',()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'OpenBuddy staging 中文 '));try{const dir=path.join(root,'test','unit');fs.mkdirSync(dir,{recursive:true});for(const name of ['register.mjs','loader.mjs'])fs.copyFileSync(new URL('../../test/unit/'+name,import.meta.url),path.join(dir,name));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ZEN staging 中文 '));try{const dir=path.join(root,'test','unit');fs.mkdirSync(dir,{recursive:true});for(const name of ['register.mjs','loader.mjs'])fs.copyFileSync(new URL('../../test/unit/'+name,import.meta.url),path.join(dir,name));
  const r=spawnSync(process.execPath,acceptanceLoaderArgs(),{cwd:root,encoding:'utf8',timeout:30000,windowsHide:true});assert.equal(r.status,0,r.stderr||String(r.error));assert.match(r.stdout,/Acceptance test module loader OK/);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -58,7 +58,84 @@ test('failed pre-commit workspace removes staging/cache and leaves live data unt
 test('uncertain rollback retains every recovery file',()=>{
  const root=fixture();try{const dest=path.join(root,'ZEN');fs.mkdirSync(dest);const w=createInstallWorkspace(dest,true);for(const x of [w.stage,w.cache,w.backup])fs.mkdirSync(x);assert.equal(cleanInstallWorkspace(w,{commitStarted:true}).preserved,true);assert.ok(fs.existsSync(w.stage)&&fs.existsSync(w.cache)&&fs.existsSync(w.backup));}finally{fs.rmSync(root,{recursive:true,force:true});}
 });
-test('successful cleanup retains latest backup; prior registered backup can be retired only with matching manifest',()=>{
- const root=fixture();try{const dest=path.join(root,'ZEN');fs.mkdirSync(dest);const a=createInstallWorkspace(dest,true),b=createInstallWorkspace(dest,true);for(const w of [a,b]){for(const x of [w.stage,w.cache,w.backup])fs.mkdirSync(x);fs.writeFileSync(path.join(w.backup,'package.json'),'old');fs.writeFileSync(path.join(w.backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,installedVersion:'0.3.0',entries:['package.json']}));cleanInstallWorkspace(w,{committed:true});assert.ok(fs.existsSync(w.backup));}
- const prior={path:dest,backup:a.backup,version:'0.3.0'};assert.equal(retireRegisteredBackup({...prior,version:'wrong'},dest,b.backup),false);assert.equal(retireRegisteredBackup(prior,dest,b.backup),true);assert.equal(fs.existsSync(a.root),false);assert.ok(fs.existsSync(b.backup));}finally{fs.rmSync(root,{recursive:true,force:true});}
+function stageFixture(root,version) {
+ const dest=path.join(root,'ZEN');
+ const w=createInstallWorkspace(dest,fs.existsSync(dest));
+ fs.mkdirSync(path.join(w.stage,'dist','renderer'),{recursive:true});
+ fs.writeFileSync(path.join(w.stage,'dist','renderer','index.html'),version);
+ fs.writeFileSync(path.join(w.stage,'package.json'),JSON.stringify({version}));
+ fs.mkdirSync(w.cache);
+ fs.writeFileSync(path.join(w.cache,'temporary'),Buffer.alloc(16384));
+ return {...w,dest,version,entries:['package.json','dist'],registryFile:path.join(root,'installation.json')};
+}
+
+test('fresh install and four verified upgrades keep only the latest registered rollback',t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let previous=null;
+ for(const version of ['1','2','3','4','5']){
+  const w=stageFixture(root,version);
+  installStage({...w,existing:previous?.version});
+  const current=JSON.parse(fs.readFileSync(w.registryFile,'utf8'));
+  if(previous?.backup){
+   assert.equal(retireRegisteredBackup({...previous,version:'wrong'},w.dest,w.backup),false);
+   assert.equal(retireRegisteredBackup(previous,w.dest,path.join(root,'missing')),false);
+   assert.ok(fs.existsSync(previous.backup));
+   assert.equal(retireRegisteredBackup(previous,w.dest,w.backup),true);
+   assert.equal(fs.existsSync(path.dirname(previous.backup)),false);
+  }
+  cleanInstallWorkspace(w,{committed:true});
+  assert.equal(fs.readdirSync(root).filter(n=>n.startsWith('.zen-work-')).length,previous?1:0);
+  assert.equal(current.backup,previous?w.backup:null);
+  if(previous){
+   assert.deepEqual(fs.readdirSync(w.root),['backup']);
+   assert.equal(fs.readFileSync(path.join(w.backup,'dist','renderer','index.html'),'utf8'),previous.version);
+   assert.equal(fs.readFileSync(path.join(w.dest,'personal'),'utf8'),'preserve');
+  }else fs.writeFileSync(path.join(w.dest,'personal'),'preserve');
+  previous=current;
+ }
+});
+
+test('registry write failure restores the prior build and registration',t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');
+ installStage(a);
+ cleanInstallWorkspace(a,{committed:true});
+ const b=stageFixture(root,'2');
+ assert.throws(()=>installStage({...b,existing:'1',registryFile:path.join(root,'missing','registration')}),e=>e.rollbackComplete===true);
+ assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'1');
+ assert.equal(JSON.parse(fs.readFileSync(a.registryFile,'utf8')).version,'1');
+ cleanInstallWorkspace(b,{commitStarted:true,rollbackComplete:true});
+ assert.equal(fs.existsSync(b.root),false);
+});
+
+test('recovery inventory only reports matching unregistered backups and leaves all files alone',t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dest=path.join(root,'ZEN');
+ const a=createInstallWorkspace(dest,false), b=createInstallWorkspace(dest,false), c=createInstallWorkspace(dest,false);
+ for(const w of [a,b,c]){
+  fs.mkdirSync(w.backup);
+  fs.writeFileSync(path.join(w.backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:w===c?root:dest}));
+ }
+ assert.deepEqual(recoveryInventory(dest,b.backup).map(x=>x.root),[a.root]);
+ for(const w of [a,b,c])assert.ok(fs.existsSync(w.backup));
+});
+
+test('preferred drive must meet free space requirements before it wins',()=>{
+ const choose=bytes=>chooseDestination({preferred:'/preferred',candidates:['/preferred','/other'],sourcePath:'/src',canWrite:()=>true,available:p=>p==='/preferred'?bytes:100*G});
+ assert.equal(choose(15*G).path,'/preferred');
+ assert.equal(choose(G).path,'/other');
+});
+
+test('a fresh destination populated during staging remains untouched',t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const w=stageFixture(root,'1');
+ fs.mkdirSync(w.dest);
+ fs.writeFileSync(path.join(w.dest,'package.json'),'unrelated data');
+ assert.throws(()=>installStage(w),/changed during staging/);
+ assert.equal(fs.readFileSync(path.join(w.dest,'package.json'),'utf8'),'unrelated data');
+ assert.equal(fs.existsSync(w.registryFile),false);
 });

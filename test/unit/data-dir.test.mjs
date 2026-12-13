@@ -24,7 +24,7 @@ import {
   verifyDirCopy,
 } from '../../dist/main/data-dir.js';
 
-function makeTempDir(prefix = 'openbuddy-data-dir-test-') {
+function makeTempDir(prefix = 'zen-data-dir-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

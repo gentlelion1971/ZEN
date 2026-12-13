@@ -141,7 +141,7 @@ async function getWorker(): Promise<Worker> {
     throw new Error(
       'OCR worker files are missing from this install (the app folder was ' +
         'probably extracted incompletely). Delete the app folder, extract ' +
-        'the downloaded ZIP again, and relaunch OpenBuddy.',
+        'the downloaded ZIP again, and relaunch ZEN.',
     );
   }
   options.workerPath = workerPath;

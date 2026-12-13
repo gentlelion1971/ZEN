@@ -1,3 +1,6 @@
+import Database from 'better-sqlite3';
+import { previousProfiles, importProfile } from './profile-migration.js';
+import { ActionEvidence } from './action-evidence.js';
 import { tryWarmResponse } from './fast-response.js';
 import {setProcessDiagnosticsSink} from './background-process.js';
 import {desktopTools} from './tools/desktop.js';
@@ -222,7 +225,7 @@ import { createChannelTools } from './tools/channels.js';
 
 let mainWindow: BrowserWindow | null = null;
 let scheduler: Scheduler | null = null;
-/** Set while the app is really quitting (tray "Quit OpenBuddy", or
+/** Set while the app is really quitting (tray "Quit ZEN", or
  *  before-quit): the window-close handler must not hide to the tray
  *  then, or the app could never quit. */
 let appQuitting = false;
@@ -730,7 +733,7 @@ function imageSetupStatusSnapshot(): {
  *  yet it starts the background setup and reports "setting up" at
  *  once with the live progress (never blocks a turn on a multi-GB
  *  download). When ready it unloads the Ollama models first (VRAM),
- *  draws with the sidecar, and saves the PNG to OpenBuddy Files. */
+ *  draws with the sidecar, and saves the PNG to ZEN Files. */
 async function requestImageGeneration(prompt: string): Promise<ImageGenerationOutcome> {
   // v0.2.35: remember the prompt for "draw again" — set on every
   // attempt, even a not-ready one, so a retry draws the same picture.
@@ -907,11 +910,11 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
 }
 
 const legacyComputerTools = computerTools.map(tool => {
-  if (!['openbuddy_setting','openbuddy_model_preference'].includes(tool.name)) return tool;
+  if (!['zen_setting','zen_model_preference'].includes(tool.name)) return tool;
   return {...tool, handler: async (args: Record<string, unknown>, ctx: import('./tools/types.js').ToolContext) => {
     const result = await tool.handler(args,ctx);
     if (result.ok && args.operation !== 'read') {
-      if (tool.name === 'openbuddy_setting' && args.key === 'tray-enabled') setBackgroundRunning(store.getSetting('tray-enabled','false') === 'true');
+      if (tool.name === 'zen_setting' && args.key === 'tray-enabled') setBackgroundRunning(store.getSetting('tray-enabled','false') === 'true');
       sendToRenderer('settings:changed');
     }
     return result;
@@ -1001,7 +1004,7 @@ function getWeChatChatId(senderId: string, senderName: string): string {
 
 /** Route one inbound WeChat message: allowlist first, then the agent.
  *  A stranger never gets a reply — the user approves them in Settings
- *  → WeChat first, so OpenBuddy never answers someone as the user. */
+ *  → WeChat first, so ZEN never answers someone as the user. */
 const routeWeChatMessage = createChannelRouter({
   getAccount: () => {
     const row = store.getChannelAccount('wechat');
@@ -1015,12 +1018,12 @@ const routeWeChatMessage = createChannelRouter({
     store.addNotification(
       'wechat-pending',
       'New WeChat sender',
-      `${label} messaged OpenBuddy on WeChat — approve them in Settings → WeChat to let OpenBuddy reply.`,
+      `${label} messaged ZEN on WeChat — approve them in Settings → WeChat to let ZEN reply.`,
       null,
     );
     sendToRenderer('wechat:pending-sender', { fromId: senderId, fromName: senderName });
     if (Notification.isSupported()) {
-      new Notification({ title: 'New WeChat sender', body: `${label} messaged OpenBuddy — approve them in Settings → WeChat.` }).show();
+      new Notification({ title: 'New WeChat sender', body: `${label} messaged ZEN — approve them in Settings → WeChat.` }).show();
     }
   },
   getOrCreateChatId: getWeChatChatId,
@@ -1091,11 +1094,11 @@ function ensureTray(): void {
     return;
   }
   tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 32, height: 32 }));
-  tray.setToolTip('OpenBuddy — running in the background');
+  tray.setToolTip('ZEN — running in the background');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       {
-        label: 'Open OpenBuddy',
+        label: 'Open ZEN',
         click: () => {
           if (!mainWindow) createWindow();
           mainWindow?.show();
@@ -1104,7 +1107,7 @@ function ensureTray(): void {
       },
       { type: 'separator' },
       {
-        label: 'Quit OpenBuddy',
+        label: 'Quit ZEN',
         click: () => {
           appQuitting = true;
           app.quit();
@@ -1179,7 +1182,7 @@ async function runScheduledJob(job: ScheduledJobRow, opts: { markRun?: boolean }
   const lateMs = scheduledAt ? startedAt.getTime() - scheduledAt.getTime() : 0;
   const lateNote =
     lateMs > 30 * 60_000 && scheduledAt
-      ? `This was scheduled for ${scheduledAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} but ran at ${startedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} because OpenBuddy was not running at the scheduled time.`
+      ? `This was scheduled for ${scheduledAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} but ran at ${startedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} because ZEN was not running at the scheduled time.`
       : undefined;
   let title = job.name;
   let body: string;
@@ -1236,7 +1239,7 @@ async function runScheduledJob(job: ScheduledJobRow, opts: { markRun?: boolean }
   }
 }
 
-// Activity traces (v0.2.24): per-turn record of how OpenBuddy solved a
+// Activity traces (v0.2.24): per-turn record of how ZEN solved a
 // problem — plan, thinking, tools, downloads, created files, outcome.
 // Persisted to turn-traces.jsonl so past turns survive a chat switch and
 // an app restart; the running turn lives in memory until it finishes.
@@ -1369,7 +1372,7 @@ function createWindow(): void {
 // the default folder) is written LAST, so a failed or interrupted
 // move never loses data — the app keeps using the old folder. The
 // move needs an app restart (honest limit): every path re-resolves
-// from the pointer on the next launch. The "OpenBuddy Files" output
+// from the pointer on the next launch. The "ZEN Files" output
 // folder is NOT moved — it already lives on the most-free disk, and
 // its pointer moves with the data.
 
@@ -1474,7 +1477,7 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
     // and the pointer when the old folder IS the default folder.
     fs.writeFileSync(
       path.join(current, MOVED_NOTE_FILE),
-      `OpenBuddy's data was moved to:\n${dest}\n\nThis folder is no longer used. You can delete it to free the space.\n`,
+      `ZEN's data was moved to:\n${dest}\n\nThis folder is no longer used. You can delete it to free the space.\n`,
     );
     for (const entry of fs.readdirSync(current)) {
       if (entry === MOVED_NOTE_FILE || entry === DATA_LOCATION_FILE) continue;
@@ -1519,7 +1522,7 @@ function registerIpc(): void {
   ipcMain.handle('app:open-data-folder', async () => {
     await shell.openPath(dataDir());
   });
-  // Data folder (v0.2.31 Part C): where OpenBuddy keeps its data,
+  // Data folder (v0.2.31 Part C): where ZEN keeps its data,
   // and moving it to another disk.
   ipcMain.handle('data:info', async () => getDataFolderInfo());
   ipcMain.handle('data:suggest', () => suggestDataDir());
@@ -1653,7 +1656,7 @@ function registerIpc(): void {
     if (error) throw new Error(error);
   });
 
-  // Files OpenBuddy created (v0.2.23): open one with the system's
+  // Files ZEN created (v0.2.23): open one with the system's
   // default application, or reveal it in the file manager. The path
   // must resolve inside the dedicated output folder; anything else is
   // refused — the renderer can only ever name a file the agent just
@@ -2233,7 +2236,7 @@ async function handleChatSend(
 ): Promise<void> {
   // Legacy media callbacks are process-wide. Serialize chat turns until all
   // execution resources are scoped; never mix two chat execution contexts.
-  if (abortControllers.size) {sendToRenderer('agent:error',chatId,'OpenBuddy is finishing another request. Stop it or try again when it completes.');return;}
+  if (abortControllers.size) {sendToRenderer('agent:error',chatId,'ZEN is finishing another request. Stop it or try again when it completes.');return;}
   const turnStartedAt=Date.now();
   const chats = store.listChats(undefined, true);
   const chat = chats.find((c) => c.id === chatId);
@@ -2358,7 +2361,7 @@ async function handleChatSend(
   } catch(e) {
     const message = String(e);
     const failedUser = userMessage;
-    let failedTrace = newTurnTrace(failedUser.id, chatId, text, {kind:'chat',thinking:false,model:modelLabel,reason:'Semantic planning failed'});
+    let failedTrace = newTurnTrace(failedUser.id, chatId, text, {kind:'chat',thinking:false,model:modelLabel,reason:'Semantic planning failed'}, turnStartedAt);
     failedTrace.appVersion = app.getVersion();
     failedTrace = traceAddThinking(failedTrace, planningLog.join('\n'));
     failedTrace = traceFinish(failedTrace, controller.signal.aborted?'stopped':'error',message);
@@ -2415,7 +2418,7 @@ async function handleChatSend(
     thinking: plan.thinking,
     model: modelLabel,
     reason: plan.reason + (selectedSkill ? `; Skill: ${selectedSkill.name}` : ''),
-  });
+  }, turnStartedAt);
   // v0.2.35 (G): the trace says which build ran this turn, so a
   // screenshot can no longer leave "which version answered this?"
   // unanswerable.
@@ -2525,7 +2528,7 @@ async function handleChatSend(
     for (const f of createdFiles) {
       // A generated picture is shown INLINE as well as filed: the copy
       // in chat-attachments renders as an image (click opens the
-      // lightbox); the card below it carries the real OpenBuddy Files
+      // lightbox); the card below it carries the real ZEN Files
       // path with Open / Open-folder buttons. The renderer branches on
       // createdFile first, so the inline copy must NOT carry that flag.
       if (f.mimeType.startsWith('image/')) {
@@ -2589,10 +2592,18 @@ async function handleChatSend(
       try{controller.signal.throwIfAborted();result=await def.handler(args,{projectId:null,permissions,createdFiles,signal:controller.signal});}catch(e){result={ok:false,error:String(e)};}
       const running=runningTraces.get(chatId);if(running){const updated=traceAddTool(running,{name,ok:result.ok,error:result.error,ts:Date.now(),durationMs:Date.now()-started});runningTraces.set(chatId,updated);emitTrace(updated);}
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
-      const data=result.data as {application?:string;matches?:string[];stdout?:string}|undefined;
-      const answer=result.ok?(name==='computer_launch_app'?(chinese?'已请求系统启动 ':'Requested Windows or the desktop to launch ')+(data?.application||String(semantic.nativeAction.application))+(chinese?'。':'.'):name==='computer_mouse_move'?(chinese?'鼠标已移动到指定位置。':'Moved the mouse to the requested position.'):(chinese?'已请求系统打开指定内容。':'Requested the operating system to open the specified item.')):(chinese?'操作未完成：':'The operation could not be completed: ')+(result.error||'Unknown error');
+      const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
+      const application = data?.application || semantic.nativeAction.application || '';
+      let answer: string;
+      if (!result.ok) answer = (chinese ? '操作未完成：' : 'The operation could not be completed: ') + (result.error || 'Unknown error');
+      else if (data?.navigationVerified === false) answer = chinese
+        ? `已请求 ${application} 打开指定网址，尚未验证页面是否加载。`
+        : `Asked ${application} to open the requested URL. I could not verify that the page loaded.`;
+      else if (name === 'computer_launch_app') answer = chinese ? `已请求系统启动 ${application}。` : `Asked the operating system to launch ${application}.`;
+      else if (name === 'computer_mouse_move' && data?.verified) answer = chinese ? '已验证鼠标位置。' : 'Verified the cursor at the requested position.';
+      else answer = chinese ? '已发送操作请求，尚未验证结果。' : 'Sent the request to the operating system. The result is unverified.';
       const final=answer+(data?.matches?.length?'\n\n'+(chinese?'可能的应用：':'Possible applications:')+'\n'+data.matches.map(n=>'- '+n).join('\n'):'');
-      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);const saved=store.addMessage(chatId,'assistant',final);attachCreatedFiles(saved.id);finishTrace(result.ok?'done':'error',result.error,'model');}else finishTrace('stopped');
+      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);const saved=store.addMessage(chatId,'assistant',final);attachCreatedFiles(saved.id);finishTrace(result.ok?'done':'error',result.error,'deterministic');}else finishTrace('stopped');
       sendToRenderer('agent:done',chatId);abortControllers.delete(chatId);return;
     }
   }
@@ -3045,7 +3056,7 @@ async function handleChatSend(
   // v0.2.41: the list covers RECENT turns too, not just this one — a
   // follow-up ("solve the math question on the paper") needs the real
   // path of the photo from the earlier turn, or the model invents one
-  // (2026-12-01: 'D:\OpenBuddy\path\to\the\math\question\image.png').
+  // (2026-12-01: 'D:\ZEN\path\to\the\math\question\image.png').
   const history = [...workingHistory(allPriorMessages,semantic.contextScope??'standalone',previousTask),userMessage];
   let attachmentContext: string | null = null;
   if (selectedFiles.length > 0) {
@@ -3138,6 +3149,8 @@ async function handleChatSend(
    *  arrive many times a second; the trace panel only needs ~1/sec). */
   let lastTraceEmit = 0;
   try {
+    const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
+    const evidence = new ActionEvidence();
     const answer = await runAgentTurn({
       model,
       think,
@@ -3148,6 +3161,7 @@ async function handleChatSend(
       messages,
       tools: (source === 'local' && !remote ? ALL_TOOLS : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||kind==='computer'||kind==='web'),
       onToken: (token) => {
+        if (checkAction) return;
         streamed += token;
         // v0.2.35 (I): never stream a picture turn's caption draft
         // live. The caption call runs AFTER the picture was drawn, and
@@ -3198,9 +3212,11 @@ async function handleChatSend(
         }
       },
       onToolResult: (name,args,result) => {
+        evidence.record(name, result);
         if(name==='computer_search_files'){try{activeTask=noteFileSearch(activeTask,args,result);store.setSetting(taskKey,JSON.stringify(activeTask));}catch(e){logSetup('Search state could not be saved: '+String(e));}}
       },
       onTraceEvent: (event) => {
+        if (!event.ok) evidence.fail();
         const running = runningTraces.get(chatId);
         if (running) {
           const updated = traceAddTool(running, event);
@@ -3211,7 +3227,9 @@ async function handleChatSend(
       requestConfirmation,
       signal: controller.signal,
     });
-    let finalText = answer || streamed;
+    const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage)) : undefined;
+    let finalText = issue || answer || streamed;
+    if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the
     // app-built chart + table go on the answer no matter what the
     // model did — a chart the model emitted itself is removed first,
@@ -3265,7 +3283,7 @@ async function handleChatSend(
     if (source === 'remote') {
       store.addNotification('chat_done', chat.title, finalText.slice(0, 200), chatId);
     }
-    finishTrace('done', undefined, 'model');
+    finishTrace(issue ? 'error' : 'done', issue, issue ? 'deterministic' : 'model');
     sendToRenderer('agent:done', chatId);
   } catch (e) {
     // A user-pressed Stop aborts the Ollama stream, which rejects here.
@@ -3339,7 +3357,7 @@ async function handleChatSend(
 // Never move existing user data or override saved configuration on an upgrade.
 function installationBootstrap(): {preferred:string;resident:string;dataDirectory?:string}|null {
   try {
-    const info = JSON.parse(fs.readFileSync(path.join(app.getAppPath(),'.openbuddy-install.json'),'utf8'));
+    const info = JSON.parse(fs.readFileSync(path.join(app.getAppPath(),'.zen-install.json'),'utf8'));
     if (info.ready!==true || typeof info.preferred!=='string' || typeof info.resident!=='string') return null;
     return info;
   } catch { return null; }
@@ -3348,7 +3366,7 @@ function installationBootstrap(): {preferred:string;resident:string;dataDirector
 // hidden, idle agent may quit automatically. Active work is never force-killed.
 let maintenanceTimer: NodeJS.Timeout | undefined;
 function startMaintenanceListener(): void {
-  const requestPath=path.join(app.getAppPath(),'.openbuddy-maintenance','quit-request.json');
+  const requestPath=path.join(app.getAppPath(),'.zen-maintenance','quit-request.json');
   maintenanceTimer=setInterval(()=>{
     try {
       if(appQuitting||mainWindow?.isVisible()||abortControllers.size||pendingConfirmations.size||scheduler?.isBusy()||voiceSidecar.isBusy()||imageSetupPromise)return;
@@ -3357,15 +3375,43 @@ function startMaintenanceListener(): void {
       if(typeof req.nonce!=='string'||!/^[a-f0-9-]{36}$/i.test(req.nonce)||typeof req.pid!=='number'||!Number.isSafeInteger(req.pid)||req.pid<1||typeof req.createdAt!=='number'||Date.now()-req.createdAt>30000||req.createdAt>Date.now()+1000)return;
       // The maintenance lock is owned by the requesting local installer.
       // A stale marker or an unrelated local file cannot request shutdown.
-      const lock=process.platform==='win32'?path.join(process.env.LOCALAPPDATA||os.homedir(),'OpenBuddyMaintenance','installer.lock'):process.platform==='darwin'?path.join(os.homedir(),'Library','Application Support','OpenBuddyMaintenance','installer.lock'):path.join(process.env.XDG_STATE_HOME||path.join(os.homedir(),'.local','state'),'openbuddy','installer.lock');
+      const lock=process.platform==='win32'?path.join(process.env.LOCALAPPDATA||os.homedir(),'ZENMaintenance','installer.lock'):process.platform==='darwin'?path.join(os.homedir(),'Library','Application Support','ZENMaintenance','installer.lock'):path.join(process.env.XDG_STATE_HOME||path.join(os.homedir(),'.local','state'),'zen','installer.lock');
       if(Number(fs.readFileSync(lock,'utf8'))!==req.pid)return;
-      process.kill(req.pid,0);logSetup('Idle background OpenBuddy closing for an approved maintenance upgrade.');app.quit();
+      process.kill(req.pid,0);logSetup('Idle background ZEN closing for an approved maintenance upgrade.');app.quit();
     }catch{/* No current authenticated maintenance request. */}
   },1000);maintenanceTimer.unref();
 }
 void app.whenReady().then(async () => {
   const bootstrap=installationBootstrap();
   const defaultDir=defaultDataDir();
+  if (!app.commandLine.hasSwitch('user-data-dir')) {
+    try {
+      const previous = previousProfiles(app.getPath('appData'), defaultDir);
+      if (previous.length) {
+        const choice = await dialog.showMessageBox({
+          type: 'question', title: 'ZEN', message: 'Import your previous local profile?',
+          detail: 'Close the previous app first. ZEN will verify a separate copy and keep the original. Some accounts may need sign-in again.',
+          buttons: [...previous.map(dir => 'Copy ' + dir), 'Start fresh', 'Quit'],
+          defaultId: 0, cancelId: previous.length + 1,
+        });
+        if (choice.response > previous.length) { app.quit(); return; }
+        if (choice.response < previous.length) {
+          await importProfile(previous[choice.response], defaultDir, file => {
+            const db = new Database(file, {readonly: true, fileMustExist: true});
+            try {
+              if (db.pragma('quick_check', {simple: true}) !== 'ok') throw Error('Database check failed');
+              for (const table of ['messages', 'settings', 'chats']) db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get();
+            } finally { db.close(); }
+          });
+          cachedDataDir = null;
+        }
+      }
+    } catch (error) {
+      dialog.showErrorBox('Profile import stopped', String(error));
+      app.quit();
+      return;
+    }
+  }
   if (bootstrap?.dataDirectory && path.isAbsolute(bootstrap.dataDirectory) && !fs.existsSync(path.join(defaultDir,'local-agent.db')) && !fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))) {
     try {
       const target=bootstrap.dataDirectory;
@@ -3405,7 +3451,7 @@ void app.whenReady().then(async () => {
     // still useful without it (e.g. headless or remote-only use).
     console.error('[main] could not create window:', e instanceof Error ? e.message : String(e));
   }
-  if (store.getSetting('remoteEnabled', 'true') !== 'false') {
+  if (store.getSetting('remoteEnabled', 'false') === 'true') {
     const port = Number(store.getSetting('remotePort', String(DEFAULT_REMOTE_PORT))) || DEFAULT_REMOTE_PORT;
     void startRemoteServer(port, (chatId, text) => handleChatSend(chatId, text, 'remote')).then((status) => {
       if (!status.running) console.error(`[remote] could not start phone-access server: ${status.error ?? 'unknown error'}`);

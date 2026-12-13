@@ -10,7 +10,7 @@ import React from 'react';
  *  English-only). */
 interface ErrorBoundaryProps {
   children: React.ReactNode;
-  /** Where the error happened ("Settings", "OpenBuddy"). */
+  /** Where the error happened ("Settings", "ZEN"). */
   section: string;
   /** What the back button does (e.g. return to chat). When absent
    *  the button reloads the app instead. */
@@ -62,7 +62,7 @@ export default class ErrorBoundary extends React.Component<ErrorBoundaryProps, E
                 else window.location.reload();
               }}
             >
-              {this.props.onReset ? 'Back to chat' : 'Reload OpenBuddy'}
+              {this.props.onReset ? 'Back to chat' : 'Reload ZEN'}
             </button>
           </div>
         </div>

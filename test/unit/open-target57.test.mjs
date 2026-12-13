@@ -48,3 +48,83 @@ test('shared open dispatcher only calls the appropriate OS adapter',async()=>{
  await assert.rejects(dispatchOpenTarget('file:///tmp/app',adapters),/Unsupported/);
  assert.equal(calls.length,0);
 });
+
+import { browserCommand, launchBrowser } from '../../dist/main/browser-launch.js';
+const edge = { name: 'msedge', kind: 'exe', target: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe' };
+const chrome = { name: 'Google Chrome', kind: 'exe', target: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' };
+const url = 'http://www.wenxuecity.com';
+const request = 'Navigate to ' + url + ' in Edge';
+
+test('planner preserves both the named browser and exact navigation target', async () => {
+  const old = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({done:true, message:{content:JSON.stringify({
+      intent:'action',kind:'web',effort:'small',contextScope:'standalone',
+      nativeAction:{name:'computer_launch_app',application:'Microsoft Edge',target:url},
+    })}});
+    const result = await semanticPlan('http://localhost','mock',request,'','',new AbortController().signal);
+    assert.deepEqual(result.nativeAction, {name:'computer_open', application:'Microsoft Edge', target:url});
+    assert.deepEqual(browserCommand(result.nativeAction.application, [chrome, edge], result.nativeAction.target),
+      {application:'Microsoft Edge',file:edge.target,args:[url],direct:true});
+  } finally { globalThis.fetch = old; }
+});
+
+test('native action rejects dropped destination, changed URL, and browser substitution', () => {
+  for (const a of [
+    {name:'computer_open',target:url},
+    {name:'computer_open',target:url,application:'Chrome'},
+    {name:'computer_open',target:url,application:'default-browser'},
+    {name:'computer_launch_app',application:'Edge'},
+    {name:'computer_open',target:'https://example.com',application:'Edge'},
+  ]) assert.throws(() => parseNativeAction(a, request));
+  assert.throws(() => parseNativeAction({name:'computer_launch_app',application:'Chrome'}, 'Open Edge'));
+  assert.throws(() => parseNativeAction({name:'computer_open',target:'file:///tmp/sample',application:'Edge'}));
+});
+
+test('a missing or ambiguous browser never falls back to another app', () => {
+  assert.throws(() => browserCommand('Edge', [chrome], url), /unavailable/);
+  assert.throws(() => browserCommand('Edge', [edge, {...edge,target:'D:\\Apps\\msedge.exe'}], url), /ambiguous/);
+  assert.throws(() => browserCommand('Word', [edge], url), /Unsupported/);
+  assert.throws(() => browserCommand('Edge', [edge], 'https://me:pw@example.com'), /Credentials/);
+  assert.throws(() => browserCommand('Edge', [edge], '--profile-directory=another'));
+});
+
+test('native launchers preserve query and fragment as a single argument', () => {
+  const target = 'https://example.org/page?name=A%20B&lang=en#details';
+  const mac = {name:'Microsoft Edge',kind:'macApp',target:'/Applications/Microsoft Edge.app'};
+  const linux = {name:'Microsoft Edge',kind:'desktop',target:'/usr/share/applications/microsoft-edge.desktop',acceptsUrls:true};
+  assert.deepEqual(browserCommand('Edge', [mac], target).args, ['-a',mac.target,target]);
+  assert.deepEqual(browserCommand('Edge', [linux], target).args, ['launch',linux.target,target]);
+  assert.deepEqual(browserCommand('Edge', [edge], target).args, [target]);
+  assert.throws(() => browserCommand('Edge', [{...linux,acceptsUrls:false}], target));
+  assert.deepEqual(browserCommand('Edge', [edge]).args, []);
+  assert.deepEqual(browserCommand('Edge', [edge, {...edge, name:'Microsoft Edge'}], target).args, [target]);
+});
+
+test('cancelled navigation does not start a browser', async () => {
+  await assert.rejects(launchBrowser('Edge', [edge], url, AbortSignal.abort()), {name:'AbortError'});
+});
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+test('Linux GIO delivers one exact URL to the selected desktop entry', {
+  skip: process.platform !== 'linux' || !fs.existsSync('/usr/bin/gio'),
+}, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-browser-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const entry = path.join(dir, 'probe.desktop');
+  const probe = path.join(dir, 'probe.cjs');
+  const output = path.join(dir, 'received.json');
+  fs.writeFileSync(probe, `require('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(2)))`);
+  fs.writeFileSync(entry, [
+    '[Desktop Entry]', 'Type=Application', 'Name=Microsoft Edge',
+    `Exec="${process.execPath}" "${probe}" %U`, 'MimeType=x-scheme-handler/https;', '',
+  ].join('\n'));
+  const target = 'https://example.org/page?name=A%20B&lang=en#details';
+  const result = await launchBrowser('Edge', [{kind:'desktop',target:entry,name:'Microsoft Edge',acceptsUrls:true}], target);
+  assert.equal(result.data.navigationVerified, false);
+  for (let i = 0; i < 100 && !fs.existsSync(output); i++) await delay(50);
+  assert.deepEqual(JSON.parse(fs.readFileSync(output, 'utf8')), [target]);
+});

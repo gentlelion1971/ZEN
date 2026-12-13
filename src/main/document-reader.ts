@@ -53,7 +53,7 @@ export async function readDocument(file:string,signal?:AbortSignal,onPage?:(labe
         try{
           signal?.throwIfAborted();const shots=await parser.getScreenshot({partial:[n],scale:2,imageBuffer:true,imageDataUrl:false});
           const shot=shots.pages.find(p=>p.pageNumber===n);if(!shot?.data?.length)throw new Error('Page rasterization returned no image');
-          const tmp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'openbuddy-pdf-'));
+          const tmp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'zen-pdf-'));
           try{
             const temp=path.join(tmp,'page.png');await fs.promises.writeFile(temp,shot.data);
             const p=await imageEvidence(temp,label);

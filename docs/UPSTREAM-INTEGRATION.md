@@ -1,0 +1,32 @@
+# Upstream component inventory
+
+## Distributed component
+
+[OpenClaw at 1228732](https://github.com/openclaw/openclaw/tree/1228732d682ee9c687e4914be6842e21d7a4ab97) supplies one complete module. The local [source](../src/main/vendor/openclaw/bounded-line-framer.ts) and [MIT license](../src/main/vendor/openclaw/LICENSE) were compared byte for byte with that revision. Both matched. The module is 1,162 source bytes, imports nothing and uses Node's Buffer. It adds no direct or transitive npm packages, timers, model calls or processes. Keep the [notice](../THIRD_PARTY_NOTICES.md) and full license in distribution artifacts.
+
+| Live consumer | Contract | Local regression coverage |
+| --- | --- | --- |
+| [withManagedGui](../src/main/gui-runtime.ts) | Frame Python stdout at 64 KiB per record. Validate the first readiness record's port and model before invoking the client. | [Runtime test](../test/runtime/background-process.test.mjs) exercises the framer with split UTF-8 and overflow. Real model startup remains a hardware check. |
+| [ollamaChatStream](../src/main/ollama.ts) used by [runAgentTurn](../src/main/agent.ts) and [translation](../src/main/translation.ts) | Frame before decoding, with a 4 MiB limit per event. Accept a final record without LF. Stop at the terminal event and cancel the reader. Fail on invalid JSON or incomplete tool streams. | [Ollama tests](../test/unit/ollama.test.mjs) use synthetic HTTP streams with split characters, missing delimiters, open sockets, overflow, malformed JSON and truncated tool calls. |
+
+The adapter supplies the final LF at EOF only if bytes remain. It leaves the upstream generator unchanged. Limit enforcement is per record. Accumulated response text and the number of HTTP chunks are separate resource concerns. The [upstream tests](https://github.com/openclaw/openclaw/blob/1228732d682ee9c687e4914be6842e21d7a4ab97/src/process/bounded-line-framer.test.ts) cover byte preservation and early retirement. The upstream suites were inspected, not executed.
+
+For a vendor update, compare both files against the proposed revision, review license and imports again, then run the application build, runtime tests and full unit suite. Expected Git blobs at this pin are `e2395772f795cd0597b854c478f9f1cfb69bb5ea` for the module and `ed064819ab537575d0cad902f7e5af4a3488b1d0` for the license.
+
+## Evaluated alternatives
+
+The following are source and manifest findings. Dependency counts do not measure startup time, memory or inference latency.
+
+**OpenClaw.** The pinned [manifest](https://github.com/openclaw/openclaw/blob/1228732d682ee9c687e4914be6842e21d7a4ab97/package.json) declares 74 direct dependencies and Node `>=24.16.0 <25 || >=26.1.0`. The full host exceeds the current Node 22 baseline.
+
+- [Deferred tool resolution](https://github.com/openclaw/openclaw/blob/1228732d682ee9c687e4914be6842e21d7a4ab97/src/agents/embedded-agent-runner/run/attempt-deferred-tool-resolver.ts) binds a run's catalog, session scope, permission hooks and abort signal when hydrating a tool. Its adjacent test checks that dispatch leaves the serialized tool list fixed. ZEN currently converts the selected definitions once per agent turn. Introducing a second catalog requires checking permission changes between discovery and dispatch, per-project isolation and actual prompt-token savings.
+- [Process spawning](https://github.com/openclaw/openclaw/blob/1228732d682ee9c687e4914be6842e21d7a4ab97/src/process/exec-spawn.ts) imports execa, normalization utilities, custody and process identity, runtime environment and AppContainer helpers. Replacing the existing wrapper with just that file would omit parts of its lifecycle contract. The ZEN wrapper's direct-child telemetry cannot establish descendant visibility.
+
+**DeepSeek Harness.** Reviewed [bb6cdc3](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87), [MIT](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/LICENSE), copyright 2026 DeepSeek. The workspace declares Node `^24.22.3 || >=26.13.1`. The following packages were evaluated as design references only.
+
+- [ReactLoopAgent](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/agent-loop/src/agent.ts) integrates session epochs, prompt assembly, tool-call recovery and scoped agents. Its manifest lists four dependencies and ten peers, including Cordis, session store, projection, tools and LLM services. The [cancellation tests](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/agent-loop/tests/cancel.spec.ts) cover queued input during abort and disposal. Adopting this loop would require explicit mapping of persisted sessions and pending approvals. Test restart after a side effect and before its receipt is saved before allowing any recovery or team fan-out.
+- [Tool registry](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/tools/src/registry.ts) refers to scoped agents, tool batches and framework error classes. A second registry would duplicate the local authorization boundary. Keep provider and learned-skill execution behind the same ZEN policy until cross-session denial tests demonstrate equivalence.
+- [Local subprocess provider](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/subprocess/subprocess-local/src/index.ts) selects Linux scopes and Windows jobs. Its manifest includes a postinstall spawn helper, node-pty, koffi, lazy-require and win32-process. The output collector can retain private spill files beyond process exit. Native ABI compatibility, artifact cleanup and descendant cancellation need platform testing before adoption.
+- [Job pump](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/jobs/jobs-local/src/pump.ts) drains offset-based sources, marks gaps and drains again at settlement. ZEN's GUI readiness and Ollama streams push bytes directly. Polling would add a timer and a separate cursor abstraction without supplying the durable scheduler or recovery semantics.
+
+Neither host was run for comparative benchmarks. Subagents, teams, skill discovery and provider parity require separate functional evaluation. No code or model weights from those subsystems were imported.

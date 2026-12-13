@@ -23,7 +23,7 @@ test('chat-search: a word only in a message finds the chat, with a snippet', () 
   const dir = tempDb();
   try {
     const cat = createChat('can you draw a cat', null);
-    addMessage(cat.id, 'user', "draw a beautify office lady's front face, I want to use it as avatar for openbuddy");
+    addMessage(cat.id, 'user', "draw a beautify office lady's front face, I want to use it as avatar for zen");
     addMessage(cat.id, 'assistant', 'Here is the picture you asked for.');
     const other = createChat('what is 1 + 1', null);
     addMessage(other.id, 'user', 'what is 1 + 1');

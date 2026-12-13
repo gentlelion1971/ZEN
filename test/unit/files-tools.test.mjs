@@ -1,7 +1,7 @@
 // Unit tests for the v0.2.23 file-creation fixes (src/main/tools/files.ts):
 // file_create_docx / file_create_xlsx no longer require an absolute path
 // the model must invent — with no path the file goes in the dedicated
-// "OpenBuddy Files" folder, the result carries the real path, and the
+// "ZEN Files" folder, the result carries the real path, and the
 // created file is recorded in the turn context for the chat card.
 // Run: npm run build && npm run test:unit
 // All code, comments, log messages and docs in this project are English only.
@@ -27,7 +27,7 @@ const roomyStatfs = () => ({ bavail: 100, bsize: 1024 * 1024 * 1024 });
 fs.statfsSync = roomyStatfs;
 
 // The real output folder in this test environment is under the stubbed
-// app data dir (/tmp/openbuddy-test/OpenBuddy Files on Linux). Remove
+// app data dir (/tmp/zen-test/ZEN Files on Linux). Remove
 // anything the tests create so runs stay hermetic.
 function cleanupOutputFolder() {
   const folder = resolveOutputFolder().folder;
@@ -37,7 +37,7 @@ function cleanupOutputFolder() {
     // Already gone.
   }
   try {
-    fs.rmSync(path.join('/tmp/openbuddy-test-user-data', 'output-folder.json'), { force: true });
+    fs.rmSync(path.join('/tmp/zen-test-user-data', 'output-folder.json'), { force: true });
   } catch {
     // Already gone.
   }
@@ -49,7 +49,7 @@ test('file_create_docx: no path saves in the output folder with the real path + 
   const result = await docxTool.handler({ paragraphs: ['The answer is k = 86.'] }, ctx);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.data.created, true);
-  assert.match(result.data.path, /OpenBuddy Files/);
+  assert.match(result.data.path, /ZEN Files/);
   assert.match(result.data.path, /\.docx$/);
   assert.ok(fs.existsSync(result.data.path), result.data.path);
   assert.equal(ctx.createdFiles.length, 1);
@@ -79,7 +79,7 @@ test('file_create_docx: a second file with the same name is uniquified, never ov
 });
 
 test('file_create_docx: an explicit path is still used as-is', async (t) => {
-  const dir = fs.mkdtempSync(path.join('/tmp', 'openbuddy-docx-'));
+  const dir = fs.mkdtempSync(path.join('/tmp', 'zen-docx-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const ctx = MAIN_CTX();
   const target = path.join(dir, 'custom.docx');
@@ -103,7 +103,7 @@ test('file_create_xlsx: no path saves an xlsx in the output folder', async (t) =
   const result = await xlsxTool.handler({ sheets: [{ name: 'Prices', rows: [['Date', 'Close'], ['2026-11-02', 150.49]] }] }, ctx);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.data.created, true);
-  assert.match(result.data.path, /OpenBuddy Files/);
+  assert.match(result.data.path, /ZEN Files/);
   assert.match(result.data.path, /\.xlsx$/);
   assert.ok(fs.existsSync(result.data.path));
   assert.equal(ctx.createdFiles.length, 1);
@@ -149,12 +149,12 @@ test('checkPathAccess: a project may write inside the output folder even when it
 
 // ---- v0.2.41: invented / placeholder paths are refused in plain language
 // (Scope C). The 2026-12-01 MATHCOUNTS follow-up called file_read_image
-// with the hallucinated 'D:\OpenBuddy\path\to\the\math\question\image.png'
+// with the hallucinated 'D:\ZEN\path\to\the\math\question\image.png'
 // and got a raw OS ENOENT back.
 
 test('isPlaceholderPath: the exact hallucinated MATHCOUNTS path is a placeholder', () => {
   assert.equal(
-    isPlaceholderPath('D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png'),
+    isPlaceholderPath('D:\\ZEN\\path\\to\\the\\math\\question\\image.png'),
     true,
   );
   assert.equal(isPlaceholderPath('/path/to/answer.docx'), true);
@@ -163,15 +163,15 @@ test('isPlaceholderPath: the exact hallucinated MATHCOUNTS path is a placeholder
 });
 
 test('isPlaceholderPath: real app-saved paths are not placeholders', () => {
-  assert.equal(isPlaceholderPath('D:\\OpenBuddy Files\\USAMO solution.docx'), false);
+  assert.equal(isPlaceholderPath('D:\\ZEN Files\\USAMO solution.docx'), false);
   assert.equal(isPlaceholderPath('/home/example-user/photos/photo.jpg'), false);
-  assert.equal(isPlaceholderPath('/tmp/openbuddy-test/photo.jpg'), false);
+  assert.equal(isPlaceholderPath('/tmp/zen-test/photo.jpg'), false);
 });
 
 test('file_read_image: the hallucinated MATHCOUNTS path is refused in plain language, never ENOENT', async () => {
   const tool = filesTools.find((t) => t.name === 'file_read_image');
   const result = await tool.handler(
-    { path: 'D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png' },
+    { path: 'D:\\ZEN\\path\\to\\the\\math\\question\\image.png' },
     MAIN_CTX(),
   );
   assert.equal(result.ok, false);
@@ -181,7 +181,7 @@ test('file_read_image: the hallucinated MATHCOUNTS path is refused in plain lang
 
 test('file_read_image: a real-looking path with no file behind it is a plain-language miss, never ENOENT', async () => {
   const tool = filesTools.find((t) => t.name === 'file_read_image');
-  const result = await tool.handler({ path: '/tmp/openbuddy-test/no-such-photo.png' }, MAIN_CTX());
+  const result = await tool.handler({ path: '/tmp/zen-test/no-such-photo.png' }, MAIN_CTX());
   assert.equal(result.ok, false);
   assert.match(result.error, /could not find a file/i);
   assert.doesNotMatch(result.error, /ENOENT/i);

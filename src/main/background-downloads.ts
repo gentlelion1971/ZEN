@@ -1,6 +1,6 @@
 // Background model downloads with automatic retry.
 //
-// Product principle: OpenBuddy is the agent that takes care of downloads
+// Product principle: ZEN is the agent that takes care of downloads
 // in the background. An ordinary user must never need a command line and
 // must never see a raw technical error. So a model that is not installed
 // yet (the camera's vision model is the first one) is downloaded

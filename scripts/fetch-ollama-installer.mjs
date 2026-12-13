@@ -1,5 +1,5 @@
 // Fetch the Ollama Windows installer at build time so it can be bundled
-// inside the OpenBuddy package (resources/OllamaSetup.exe). The installer
+// inside the ZEN package (resources/OllamaSetup.exe). The installer
 // is ~2 GB and is never committed to git (see .gitignore) and never pushed
 // to GitHub — it is downloaded fresh for each release build.
 // Usage: npm run fetch:ollama

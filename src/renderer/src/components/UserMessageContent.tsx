@@ -1,7 +1,7 @@
 // Renders one USER message (v0.2.23).
 //
 // The user's own words stay plain text, so a price like $50 is never
-// misread as math. The machine-generated context block OpenBuddy appends
+// misread as math. The machine-generated context block ZEN appends
 // for an uploaded file ("[Uploaded file "name" (...): ...]") is rendered
 // through MessageContent instead, so the math the vision model emits
 // (\[...\], \(...\), $...$) typesets instead of showing raw — that was

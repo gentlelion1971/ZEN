@@ -152,7 +152,7 @@ async function withFetch(handler, fn) {
 }
 
 function writeTempPhoto() {
-  const file = path.join(os.tmpdir(), `openbuddy-vision-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
+  const file = path.join(os.tmpdir(), `zen-vision-test-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
   fs.writeFileSync(file, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]));
   return file;
 }

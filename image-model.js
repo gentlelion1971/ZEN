@@ -332,7 +332,7 @@ export async function unloadOllamaModels(fetchImpl = fetch, spawnFn = (binary, a
     }
     return stopped;
 }
-/** Dated filename for a generated picture in OpenBuddy Files. */
+/** Dated filename for a generated picture in ZEN Files. */
 export function imageFileName(now = new Date()) {
     const stamp = now
         .toISOString()

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildContentRegistry,resolveExecutionSources,selectedText,taskForPlan} from '../../dist/main/content-registry.js';
 import {scopedRegistry,rankHistory,workingHistory,plannerCandidates} from '../../dist/main/context-manager.js';
-import {semanticPlan} from '../../dist/main/semantic-planner.js';
+import {semanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
 import {checkTranslationOutput,translateTextChunked} from '../../dist/main/translation.js';
 const make=(id,role,content)=>({id,role,content,attachments:[]});
 const story='A spaceship story.\n\n'+('The teenagers explored the alien ship.\n'.repeat(5000));
@@ -29,3 +29,71 @@ test('prefer capable installed model; explicit local choice wins; cloud rejected
 test('malformed generated loop or hidden think tags rejected, not silently displayed',()=>{assert.throws(()=>checkTranslationOutput('This is a repeated phrase. '.repeat(10),'source'),/Repeated/);assert.throws(()=>checkTranslationOutput('<think>secret</think> hello','source'),/reasoning/);assert.equal(checkTranslationOutput('中文 /no_think','source'),'中文');});
 test('translation recovers structurally corrupt block before streaming',async()=>{let calls=0;const chunks=[];const r=await translateTextChunked({model:'mock',text:'hello',targetLanguage:'Chinese',chat:async()=>++calls===1?'<think>bad</think>':'你好',onChunk:a=>chunks.push(a)});assert.equal(r.translation,'你好');assert.deepEqual(chunks,['你好']);assert.equal(calls,2);});
 test('registry rejects records from a different chat even when supplied accidentally',()=>{const a={...make('old-a','assistant','Private A'),chatId:'A'};const b={...make('old-b','assistant','Private B'),chatId:'B'};const now={...make('new-b','user','Continue'),chatId:'B'};const r=buildContentRegistry([a,b],now,'Continue');assert.equal(r.entries.some(e=>e.text==='Private A'),false);assert.equal(r.entries.some(e=>e.text==='Private B'),true);});
+
+test('a single constrained reference list drives mode and preserves first-stage intent', async () => {
+  const {p,n} = await mockPlan('Translate the story', [
+    intent('translate','recent'),
+    r => ({kind:'translate', effort:'normal', intent:'question', continuation:false,
+      language:'Chinese', sourceRefs:[alias(r,'story'),alias(r,'story')]}),
+  ], (req, index) => {
+    if (index !== 1) return;
+    assert.equal(req.format.properties.sourceMode, undefined);
+    assert.ok(req.format.required.includes('sourceRefs'));
+    assert.ok(!req.format.properties.sourceRefs.items.enum.includes('entire-conversation'));
+  });
+  assert.equal(n, 2);
+  assert.equal(p.intent, 'action');
+  assert.equal(p.sourceMode, 'single');
+  assert.equal(p.sourceRefs.length, 1);
+});
+
+test('missing references repair only the selection step with the same scoped candidates', async () => {
+  const details = {kind:'translate',effort:'normal',language:'Chinese',continuation:false};
+  let catalog;
+  const {p,n} = await mockPlan('Translate the story', [
+    intent('translate','recent'), {...details,sourceMode:'single'},
+    r => ({...details,sourceRefs:[alias(r,'story')]}),
+  ], (req,index) => {
+    const input = JSON.parse(req.messages[1].content);
+    if (index === 1) catalog = input.availableContent;
+    if (index === 2) {
+      assert.deepEqual(input.availableContent, catalog);
+      assert.match(input.feedback,/sourceRefs/);
+    }
+  });
+  assert.equal(n, 3);
+  assert.equal(p.sourceMode, 'single');
+});
+
+test('unresolved references stop after one repair without switching models or redoing intent', async () => {
+  const tags = [];
+  const empty = {kind:'translate',effort:'normal',continuation:false,sourceRefs:[],language:'Chinese'};
+  await assert.rejects(planWithRecovery(['local','larger'], async tag => {
+    tags.push(tag);
+    return (await mockPlan('Translate this',[intent('translate','recent'),empty,empty])).p;
+  }, signal, () => {}), /specify the content/);
+  assert.deepEqual(tags, ['local']);
+});
+
+test('deriving multiple mode still requires a current-request scope quote', async () => {
+  await assert.rejects(mockPlan('Translate that', [intent('translate','recent'),
+    r => ({kind:'translate',effort:'normal',sourceRefs:[alias(r,'answer'),alias(r,'story')],
+      language:'Chinese',continuation:false})]), /scope quote/);
+});
+
+test('entire archive alias requires both prior authorization and evidence', async () => {
+  const details = {kind:'translate',effort:'normal',language:'Chinese',continuation:false,
+    sourceRefs:['entire-conversation'],scopeEvidence:'entire conversation'};
+  const request = 'Translate the entire conversation';
+  await assert.rejects(mockPlan(request,[intent('translate','recent'),details]),/not requested/);
+  await assert.rejects(mockPlan(request,[intent('translate','all'),{...details,scopeEvidence:'other'}]),/scope quote/);
+  const {p,r} = await mockPlan(request,[intent('translate','all'),details]);
+  assert.equal(p.sourceMode,'all');
+  assert.deepEqual(p.sourceRefs,history.map(row=>alias(r,row.id)));
+});
+
+test('parameter generation cannot add an unauthorized native action', async () => {
+  await assert.rejects(mockPlan('What was that?', [intent('chat','recent','question'),
+    {kind:'chat',effort:'normal',continuation:false,sourceRefs:[],nativeAction:{name:'computer_open',target:'https://example.org'}}]),
+    /Unexpected native action/);
+});

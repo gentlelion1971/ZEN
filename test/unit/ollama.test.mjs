@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapOllamaChatError, normalizeOllamaBaseUrl, parseOllamaChatEvent } from '../../dist/main/ollama.js';
+import { ollamaChatStream, mapOllamaChatError, normalizeOllamaBaseUrl, parseOllamaChatEvent } from '../../dist/main/ollama.js';
 
 test('parseOllamaChatEvent: thinking text is captured, not discarded', () => {
   const evt = parseOllamaChatEvent({ message: { thinking: 'First, check the inbox. ', content: 'Hello' } });
@@ -68,4 +68,55 @@ test("mapOllamaChatError: any other status keeps the old could-not-be-reached li
 test('mapOllamaChatError: a non-Ollama error passes through as null (v0.2.35)', () => {
   assert.equal(mapOllamaChatError('connection refused'), null);
   assert.equal(mapOllamaChatError('The chat model was not loaded — I am reloading it now.'), null);
+});
+
+function streamChat(t, chunks, options = {}, cancel) {
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(Buffer.from(chunk));
+      if (!cancel) controller.close();
+    },
+    cancel,
+  });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body));
+  return ollamaChatStream({ model: 'mock', messages: [], ...options });
+}
+
+test('Ollama preserves split UTF-8, CRLF and a terminal event without LF', async t => {
+  const data = Buffer.from('{"message":{"content":"你好"}}\r\n\n{"message":{"thinking":"😀"},"done":true}');
+  const chunks = Array.from(data, byte => [byte]);
+  const tokens = [];
+  const result = await streamChat(t, chunks, { requireDone: true, onToken: token => tokens.push(token) });
+  assert.deepEqual(result, { content: '你好', thinking: '😀', toolCalls: [] });
+  assert.deepEqual(tokens, ['你好']);
+});
+
+test('Ollama retires at done and cancels a still-open response', async t => {
+  let cancelled = false;
+  const result = await streamChat(t, ['{"done":true}\ninvalid\n'], {}, () => { cancelled = true; });
+  assert.equal(cancelled, true);
+  assert.equal(result.content, '');
+});
+
+test('Ollama rejects a malformed record without exposing its content', async t => {
+  await assert.rejects(streamChat(t, ['{"message":{"content":"private"\n{"done":true}\n']),
+    { message: 'Ollama: malformed stream record' });
+});
+
+test('Ollama rejects oversized records across chunks and releases the stream', async t => {
+  let cancelled = false;
+  await assert.rejects(streamChat(t, [Buffer.alloc(4 * 1024 * 1024), 'x'], {}, () => { cancelled = true; }),
+    /record exceeds/);
+  assert.equal(cancelled, true);
+});
+
+test('Ollama refuses a tool call from a stream that ends before done', async t => {
+  const call = { function: { name: 'example', arguments: {} } };
+  await assert.rejects(streamChat(t, [JSON.stringify({ message: { tool_calls: [call] } })]), /incomplete stream/);
+});
+
+test('Ollama refuses a length-truncated response on a tool-enabled turn', async t => {
+  await assert.rejects(streamChat(t, ['{"done":true,"done_reason":"length"}\n'], {
+    tools: [{ type: 'function', function: { name: 'example', description: '', parameters: {} } }],
+  }), /output truncated/);
 });

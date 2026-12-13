@@ -1,3 +1,3 @@
 @echo off
-call "%~dp0INSTALL-OPENBUDDY.cmd" %*
+call "%~dp0INSTALL-ZEN.cmd" %*
 exit /b %errorlevel%

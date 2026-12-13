@@ -12,7 +12,7 @@ ROOT_FILES = {'LICENSE', '.gitignore', 'package.json', 'package-lock.json', 'tsc
               'tsconfig.main.json', 'tsconfig.preload.json', 'tsconfig.renderer.json',
               'vite.config.ts', 'electron-builder.yml', 'image-model.js', 'image-turn.js',
               'math-function.js', 'ARCHITECTURE-DESKTOP.md', 'INSTALL-MACOS.command',
-              'INSTALL-OPENBUDDY.cmd', 'INSTALL-OPENBUDDY.ps1', 'INSTALL-OPENBUDDY.sh',
+              'INSTALL-ZEN.cmd', 'INSTALL-ZEN.ps1', 'INSTALL-ZEN.sh',
               'INSTALL-UPDATE.cmd', 'INSTALL-UPDATE.ps1', 'UPDATE-LINUX.sh', 'UPDATE-WINDOWS.cmd'}
 FORBIDDEN = {'.git', '.github', 'node_modules', 'dist', 'dist-packaged', '__pycache__', 'venv'}
 

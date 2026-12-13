@@ -177,7 +177,7 @@ export function describeVisionError(error: unknown, status?: number): string {
     return 'Looking at the photo took too long — the camera model may still be loading. Try taking the photo again.';
   }
   if (status === 404 || /model .* not found|not found/.test(text)) {
-    return "The camera model couldn't be loaded right now. Try taking the photo again — if it keeps failing, restart OpenBuddy.";
+    return "The camera model couldn't be loaded right now. Try taking the photo again — if it keeps failing, restart ZEN.";
   }
   if (/econnrefused|connection refused/.test(text)) {
     return "Ollama isn't running, so the camera can't look at the photo. Start Ollama and try again.";

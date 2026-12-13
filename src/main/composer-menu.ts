@@ -1,6 +1,6 @@
-// The "+" menu in the chat composer: the actions OpenBuddy can actually
+// The "+" menu in the chat composer: the actions ZEN can actually
 // do. Every entry maps to an existing function — there are no dead items:
-// no templates, no presentations, no PDF creation (OpenBuddy has no
+// no templates, no presentations, no PDF creation (ZEN has no
 // local model for those), so those Muse features are deliberately
 // absent. ChatView wires each action id to its handler; this module
 // only defines the menu, so the unit tests can prove every entry has a

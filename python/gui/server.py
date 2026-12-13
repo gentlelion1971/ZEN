@@ -21,7 +21,7 @@ def main():
         raise ValueError('Model directory is required')
     model_id = model_dir.name
     runtime = None
-    token = os.environ.get('OPENBUDDY_GUI_TOKEN','')
+    token = os.environ.get('ZEN_GUI_TOKEN','')
     device = args.device
 
     def infer(body):

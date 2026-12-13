@@ -222,7 +222,7 @@ function runOllamaInstallerSilently(installerPath: string): string {
 export async function installOllama(onProgress: (p: SetupProgress) => void): Promise<string> {
   const bundled = bundledOllamaInstallerPath();
   if (bundled) {
-    onProgress({ stage: 'ollama', detail: 'Installing Ollama (included with OpenBuddy — no download needed)…', progress: null });
+    onProgress({ stage: 'ollama', detail: 'Installing Ollama (included with ZEN — no download needed)…', progress: null });
     return runOllamaInstallerSilently(bundled);
   }
   const dest = path.join(os.tmpdir(), 'OllamaSetup.exe');

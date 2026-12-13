@@ -101,7 +101,7 @@ export default function App() {
     // Yawn after a long idle (v0.2.36): any real input resets the clock,
     // and a yawn never fires while the assistant is doing something
     // (the activity check) or while one is already running. The
-    // threshold is read from window.__openbuddyYawnAfterMs on every
+    // threshold is read from window.__zenYawnAfterMs on every
     // tick when set — the preview harness sets it short so the yawn can
     // be exercised without waiting three minutes; the app itself never
     // sets it, so production always uses AVATAR_YAWN_IDLE_MS.
@@ -117,7 +117,7 @@ export default function App() {
       if (yawningRef.current) return;
       if (avatarActivityRef.current !== 'idle') return;
       const yawnAfterMs =
-        (window as unknown as { __openbuddyYawnAfterMs?: number }).__openbuddyYawnAfterMs ?? AVATAR_YAWN_IDLE_MS;
+        (window as unknown as { __zenYawnAfterMs?: number }).__zenYawnAfterMs ?? AVATAR_YAWN_IDLE_MS;
       if (Date.now() - lastInteractRef.current < yawnAfterMs) return;
       yawningRef.current = true;
       setYawning(true);

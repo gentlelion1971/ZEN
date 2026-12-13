@@ -1,6 +1,6 @@
 # ZEN — Zero Effort Nexus
 
-ZEN is a local-first personal AI assistant for Windows, Linux and macOS. The `develop` branch contains the Electron application based on OpenBuddy 0.2.57 and the ZEN runtime. **Version 0.3.0 is in development.** Existing package, installer and data identifiers remain in place for compatibility.
+ZEN is a local-first personal AI assistant for Windows, Linux and macOS. This branch builds **0.3.0-preview.1**. The preview includes an optional verified import from the 0.2.57 profile. Keep the original profile until all accounts and data have been checked. See [known issues](docs/KNOWN-ISSUES.md) before using a preview.
 
 ## Build and check the application
 

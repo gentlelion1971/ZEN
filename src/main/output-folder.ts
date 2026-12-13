@@ -1,4 +1,4 @@
-// The dedicated output folder for files OpenBuddy creates (v0.2.23).
+// The dedicated output folder for files ZEN creates (v0.2.23).
 //
 // Background (user screenshot, 2026-11-29): asked to put a solved
 // problem in a Word document, the assistant claimed it created
@@ -26,7 +26,7 @@ import { logSetup } from './setup.js';
 import { resolveDataDir } from './data-dir.js';
 
 /** Folder name inside the chosen disk / Documents / app data dir. */
-export const OUTPUT_FOLDER_NAME = 'OpenBuddy Files';
+export const OUTPUT_FOLDER_NAME = 'ZEN Files';
 /** Warn when the chosen disk has less than this much free space. */
 export const DISK_WARN_BYTES = 5 * 1024 * 1024 * 1024;
 /** Refuse a save when the disk has less than this much free space. */
@@ -226,7 +226,7 @@ export function resolveOutputFolder(deps?: OutputFolderDeps): OutputFolderInfo {
   if (platform === 'win32') {
     const best = pickBestDrive(listDriveFreeSpace(statfs, platform));
     // Windows drive paths use the win32 joiner on purpose: path.join
-    // on the Linux dev machine would produce "D:\/OpenBuddy Files".
+    // on the Linux dev machine would produce "D:\/ZEN Files".
     if (best) candidates.push({ folder: path.win32.join(`${best.drive}\\`, OUTPUT_FOLDER_NAME), drive: best.drive });
   }
   candidates.push({ folder: path.join(documents, OUTPUT_FOLDER_NAME), drive: null });
@@ -275,7 +275,7 @@ export function isInsideOutputFolder(p: string): boolean {
  *  wanted extension appended when missing. */
 export function safeOutputFilename(filename: string, ext: string): string {
   const cleaned = filename.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().replace(/^\.+/, '').replace(/\.+$/, '');
-  const base = cleaned.length > 0 ? cleaned : `OpenBuddy document`;
+  const base = cleaned.length > 0 ? cleaned : `ZEN document`;
   return base.toLowerCase().endsWith(ext.toLowerCase()) ? base : `${base}${ext}`;
 }
 

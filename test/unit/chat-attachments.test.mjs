@@ -19,7 +19,7 @@ import {
 } from '../../dist/main/chat-attachments.js';
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-chat-att-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'zen-chat-att-'));
 }
 
 const tinyPngBase64 =

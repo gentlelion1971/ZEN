@@ -249,7 +249,7 @@ test('mail scan: result text says plainly when nothing is urgent, and names the 
   const late = formatScanResult(
     { accountsChecked: ['Hotmail'], unreadCount: 0, urgent: [], triaged: true, checkedSince: since },
     'Morning mailbox scan',
-    { lateNote: 'This was scheduled for 7:00 AM but ran at 8:12 AM because OpenBuddy was not running at the scheduled time.' },
+    { lateNote: 'This was scheduled for 7:00 AM but ran at 8:12 AM because ZEN was not running at the scheduled time.' },
   );
   assert.match(late.body, /scheduled for 7:00 AM but ran at 8:12 AM/);
   const untriaged = formatScanResult(

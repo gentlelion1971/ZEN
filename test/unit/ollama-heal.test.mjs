@@ -184,7 +184,7 @@ test('heal: findOllamaBinary finds nothing on a PATH without ollama', () => {
   const prevPath = process.env.PATH;
   const prevLocal = process.env.LOCALAPPDATA;
   const prevProg = process.env.PROGRAMFILES;
-  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-no-ollama-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-no-ollama-'));
   try {
     process.env.PATH = emptyDir;
     delete process.env.LOCALAPPDATA;
@@ -200,7 +200,7 @@ test('heal: findOllamaBinary finds nothing on a PATH without ollama', () => {
 
 test('heal: findOllamaBinary finds a fake ollama on PATH', () => {
   const prevPath = process.env.PATH;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-fake-ollama-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-fake-ollama-'));
   const exe = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
   const candidate = path.join(dir, exe);
   fs.writeFileSync(candidate, '#!/bin/sh\nexit 0\n');

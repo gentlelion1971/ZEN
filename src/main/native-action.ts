@@ -1,6 +1,39 @@
-import {applicationLabel,classifyOpenTarget} from './open-target.js';
-// The LLM selects a typed native action. This module never classifies user text.
-export const nativeActions=['computer_launch_app','computer_open','computer_mouse_move'] as const;
-export interface NativeAction {name:typeof nativeActions[number];application?:string;target?:string;x?:number;y?:number;}
-export function parseNativeAction(value:unknown):NativeAction|undefined{if(value===undefined||value===null)return;const a=value as NativeAction;if(!a||!nativeActions.includes(a.name))throw Error('Invalid native action');if(a.name==='computer_launch_app'&&typeof a.application==='string'&&a.application.trim()&&a.application.length<=300)return {name:a.name,application:applicationLabel(a.application)};if(a.name==='computer_open'&&typeof a.target==='string'&&a.target.trim()&&a.target.length<=4096){const target=classifyOpenTarget(a.target);return target.kind==='application'?{name:'computer_launch_app',application:target.value}:{name:a.name,target:target.value};}if(a.name==='computer_mouse_move'&&Number.isSafeInteger(a.x)&&Number.isSafeInteger(a.y))return {name:a.name,x:a.x,y:a.y};throw Error('Invalid native action arguments');}
-export const nativeActionSchema={type:'object',properties:{name:{enum:nativeActions},application:{type:'string',description:'Actual installed application name, or default-browser to launch without a URL. Never use a placeholder.'},target:{type:'string',description:'Existing document path or HTTP(S) URL. For an application name use computer_launch_app.'},x:{type:'integer'},y:{type:'integer'}},required:['name']};
+import { applicationLabel, classifyOpenTarget } from './open-target.js';
+import { validateBrowserArguments } from './browser-launch.js';
+
+// The semantic planner selects a typed action. Validate its arguments before dispatch.
+export const nativeActions = ['computer_launch_app', 'computer_open', 'computer_mouse_move'] as const;
+export interface NativeAction { name: typeof nativeActions[number]; application?: string; target?: string; x?: number; y?: number; }
+export function parseNativeAction(value: unknown, request?: string): NativeAction | undefined {
+  if (value === undefined || value === null) return;
+  const a = value as NativeAction;
+  if (!a || !nativeActions.includes(a.name)) throw Error('Invalid native action');
+  if (a.name === 'computer_mouse_move') {
+    if (!Number.isSafeInteger(a.x) || !Number.isSafeInteger(a.y)) throw Error('Invalid native action arguments');
+    return { name: a.name, x: a.x, y: a.y };
+  }
+  const application = a.application === undefined ? undefined : applicationLabel(a.application);
+  if (a.target !== undefined) {
+    const target = classifyOpenTarget(a.target);
+    if (target.kind === 'website') {
+      if (request) validateBrowserArguments(request, application, target.value);
+      return { name: 'computer_open', target: target.value, ...(application && { application }) };
+    }
+    if (application || a.name === 'computer_launch_app') throw Error('A browser application requires a website target.');
+    if (target.kind === 'document') return { name: a.name, target: target.value };
+    if (request) validateBrowserArguments(request, target.value);
+    return { name: 'computer_launch_app', application: target.value };
+  }
+  if (!application || a.name !== 'computer_launch_app') throw Error('Invalid native action arguments');
+  if (request) validateBrowserArguments(request, application);
+  return { name: a.name, application };
+}
+export const nativeActionSchema = {
+  type: 'object', additionalProperties: false, required: ['name'],
+  properties: {
+    name: { enum: nativeActions },
+    application: { type: 'string', description: 'Installed application name. For computer_open include the named browser alongside the full URL.' },
+    target: { type: 'string', description: 'Existing document path or exact HTTP(S) URL with query and fragment.' },
+    x: { type: 'integer' }, y: { type: 'integer' },
+  },
+};

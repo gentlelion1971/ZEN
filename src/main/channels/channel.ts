@@ -4,7 +4,7 @@
 // Telegram or WhatsApp plug into the same contract later. All code,
 // comments, log messages and docs in this project are English only.
 
-/** Channels OpenBuddy can talk on. One adapter per channel. */
+/** Channels ZEN can talk on. One adapter per channel. */
 export type ChannelId = 'wechat';
 
 /** What kind of message arrived. v1 answers text; images and other

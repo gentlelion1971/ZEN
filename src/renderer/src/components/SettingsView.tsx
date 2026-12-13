@@ -22,12 +22,12 @@ function ModelDownloadProgress({ detail, fraction }: { detail: string; fraction:
 
 export default function SettingsView({ onAvatarChanged, onModelChanged, thinkingEnabled = false, onThinkingChanged, verifierEnabled = false, onVerifierChanged }: { onAvatarChanged: (url: string | null) => void; onModelChanged?: (entry: ModelEntry | null) => void; thinkingEnabled?: boolean; onThinkingChanged?: (value: boolean) => void; verifierEnabled?: boolean; onVerifierChanged?: (value: boolean) => void }) {
   /** Test-only hook (harness): when the preview stub sets
-   *  window.__OPENBUDDY_TEST_FORCE_SETTINGS_ERROR, the render throws
+   *  window.__ZEN_TEST_FORCE_SETTINGS_ERROR, the render throws
    *  on purpose so the harness can screenshot the ErrorBoundary
    *  panel. Never set by the app itself. */
   if (
     typeof window !== 'undefined' &&
-    (window as unknown as Record<string, unknown>).__OPENBUDDY_TEST_FORCE_SETTINGS_ERROR === true
+    (window as unknown as Record<string, unknown>).__ZEN_TEST_FORCE_SETTINGS_ERROR === true
   ) {
     throw new Error('Test-forced Settings render error (harness only).');
   }
@@ -80,7 +80,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const [ocrBusy, setOcrBusy] = useState(false);
   const [retention, setRetention] = useState('60');
   const [cleanupMsg, setCleanupMsg] = useState('');
-  /** Data folder (v0.2.31 Part C): where OpenBuddy keeps its data,
+  /** Data folder (v0.2.31 Part C): where ZEN keeps its data,
    *  how big it is, and moving it to another disk. sizeBytes is null
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
@@ -92,7 +92,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState('');
   const [perms, setPerms] = useState('');
-  const [remoteEnabled, setRemoteEnabled] = useState(true);
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
   /** Microsoft Client ID for the Outlook/Hotmail sign-in (a public ID, not a secret). */
   const [msClientId, setMsClientId] = useState('');
   const [msClientIdMsg, setMsClientIdMsg] = useState('');
@@ -199,7 +199,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     setTtsVoice(voices.some((v) => v && v.id === savedVoice) ? savedVoice : 'zh_CN-huayan-medium');
     const s = await safe(() => window.agent.setup.getStatus(), null) as { ocr?: { ready: boolean; detail: string } } | null;
     if (s?.ocr) setOcr(s.ocr);
-    setRemoteEnabled((await safe(() => window.agent.settings.get('remoteEnabled', 'true'), 'true')) !== 'false');
+    setRemoteEnabled((await safe(() => window.agent.settings.get('remoteEnabled', 'false'), 'false')) === 'true');
     setMsClientId(await safe(() => window.agent.settings.get('ms_client_id', ''), ''));
     const storedSurvey = await safe(() => window.agent.setup.getHardwareSurvey(), null);
     if (storedSurvey && typeof storedSurvey === 'object') setSurvey(storedSurvey as HardwareSurvey);
@@ -324,7 +324,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     const target = await window.agent.data.pickFolder();
     if (!target) return;
     if (dataInfo && !window.confirm(
-      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of OpenBuddy data from\n${dataInfo.path}\nto\n${target}?\n\nOpenBuddy copies everything, checks the copy, then restarts. The old folder is kept until the new copy is verified.`,
+      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of ZEN data from\n${dataInfo.path}\nto\n${target}?\n\nZEN copies everything, checks the copy, then restarts. The old folder is kept until the new copy is verified.`,
     )) return;
     setDataMoveBusy(true);
     setDataMoveProgress(null);
@@ -333,12 +333,12 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       if (!result.ok) {
         setDataMoveMsg(result.error ?? 'The move failed. Your data is still where it was.');
       } else {
-        setDataMoveMsg('Moving — OpenBuddy is restarting…');
+        setDataMoveMsg('Moving — ZEN is restarting…');
       }
     } catch {
       // The app restarts on a successful move, which closes the IPC
       // channel before the call resolves — that is the success path.
-      setDataMoveMsg('Moving — OpenBuddy is restarting…');
+      setDataMoveMsg('Moving — ZEN is restarting…');
     } finally {
       setDataMoveBusy(false);
     }
@@ -568,8 +568,8 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     setVoiceTestMsg('Playing sample…');
     try {
       const sample = ttsVoice.startsWith('en_')
-        ? "Hello, I'm OpenBuddy, your local assistant."
-        : '你好，我是 OpenBuddy，你的本地助手。';
+        ? "Hello, I'm ZEN, your local assistant."
+        : '你好，我是 ZEN，你的本地助手。';
       const dataUrl = await window.agent.voice.speak(sample, ttsVoice);
       if (!dataUrl) throw new Error('The voice engine returned no audio.');
       const audio = new Audio(dataUrl);
@@ -895,7 +895,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>Scheduled jobs</h3>
         <p className="muted">
-          Ask in chat — “every morning 7am scan my mailbox” — and the job appears here. Jobs run while OpenBuddy is open.
+          Ask in chat — “every morning 7am scan my mailbox” — and the job appears here. Jobs run while ZEN is open.
         </p>
         {jobs.length === 0 ? (
           <p className="muted">
@@ -932,7 +932,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             >
               {trayEnabled ? 'On — stay in the tray' : 'Off'}
             </button>
-            <span className="muted">Keep OpenBuddy running in the tray when the window is closed, so scheduled jobs keep firing.</span>
+            <span className="muted">Keep ZEN running in the tray when the window is closed, so scheduled jobs keep firing.</span>
           </div>
         </div>
         <div className="field">
@@ -946,7 +946,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             >
               {loginItem ? 'On' : 'Off'}
             </button>
-            <span className="muted">Start OpenBuddy when Windows starts, so the morning scan happens even after a restart. Jobs cannot run while the PC is off.</span>
+            <span className="muted">Start ZEN when Windows starts, so the morning scan happens even after a restart. Jobs cannot run while the PC is off.</span>
           </div>
         </div>
       </div>
@@ -1224,8 +1224,8 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>WeChat</h3>
         <p className="muted">
-          Chat with OpenBuddy from WeChat on your phone: scan the QR code once to sign in, then send OpenBuddy a
-          message from WeChat and it answers back. WeChat can only reach OpenBuddy while this PC is on and OpenBuddy
+          Chat with ZEN from WeChat on your phone: scan the QR code once to sign in, then send ZEN a
+          message from WeChat and it answers back. WeChat can only reach ZEN while this PC is on and ZEN
           is running. If the PC is off or asleep, messages wait until it is back.
         </p>
         <p>
@@ -1259,9 +1259,9 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           </div>
         )}
         {wechatMsg && <p>{wechatMsg}</p>}
-        <h4 style={{ marginTop: 16 }}>Who can talk to OpenBuddy</h4>
+        <h4 style={{ marginTop: 16 }}>Who can talk to ZEN</h4>
         <p className="muted">
-          Only approved senders get replies. New senders wait for your approval — OpenBuddy never answers a stranger
+          Only approved senders get replies. New senders wait for your approval — ZEN never answers a stranger
           as you. The account you signed in with is approved automatically.
         </p>
         {!wechat || wechat.senders.length === 0 ? (
@@ -1290,7 +1290,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
               </select>
             </div>
             <div className="field"><label>Message</label>
-              <input value={wechatTestText} onChange={(e) => setWechatTestText(e.target.value)} placeholder="Hello from OpenBuddy" />
+              <input value={wechatTestText} onChange={(e) => setWechatTestText(e.target.value)} placeholder="Hello from ZEN" />
             </div>
             <button className="btn" onClick={() => void sendWeChatTest()}>Send</button>
             {wechatTestMsg && <p>{wechatTestMsg}</p>}
@@ -1333,7 +1333,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         </p>
         <ol className="muted">
           <li>Go to portal.azure.com and sign in with your Microsoft account.</li>
-          <li>App registrations → New registration. Name: OpenBuddy. Supported account types: “Personal Microsoft accounts only”.</li>
+          <li>App registrations → New registration. Name: ZEN. Supported account types: “Personal Microsoft accounts only”.</li>
           <li>Authentication → Advanced settings → “Allow public client flows” → Yes, then Save.</li>
           <li>API permissions → Add a permission → APIs my organization uses → Office 365 Exchange Online → Delegated permissions → tick IMAP.AccessAsUser.All and SMTP.Send → Add permissions.</li>
           <li>Copy the “Application (client) ID” from the Overview page and paste it below.</li>
@@ -1353,7 +1353,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         </p>
         <p className="muted">
           The data grows over time (the picture model alone is about 4 GB). If the system drive fills up, Windows itself slows down —
-          moving the data to another disk keeps it safe. OpenBuddy moves everything itself and restarts; nothing is lost if the move is interrupted.
+          moving the data to another disk keeps it safe. ZEN moves everything itself and restarts; nothing is lost if the move is interrupted.
         </p>
         {dataMoveProgress && dataMoveBusy && (
           <p>
@@ -1365,7 +1365,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataMoveBusy ? 'Moving…' : 'Move data folder…'}
         </button>{' '}
         <button className="btn" onClick={() => window.agent.app.openDataFolder()}>Open data folder</button>
-        <p className="muted">Moving requires an app restart. The “OpenBuddy Files” output folder stays where it is — it already lives on the disk with the most free space.</p>
+        <p className="muted">Moving requires an app restart. The “ZEN Files” output folder stays where it is — it already lives on the disk with the most free space.</p>
       </div>
       <div className="card">
         <h3>Per-project permissions</h3>
@@ -1395,7 +1395,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>About</h3>
         <p className="muted">
-          OpenBuddy{appVersion ? ` v${appVersion}` : ''} — your local personal agent.
+          ZEN{appVersion ? ` v${appVersion}` : ''} — your local personal agent.
           Runs fully offline on this computer; the chat model, the picture model and your data never leave this machine.
         </p>
       </div>

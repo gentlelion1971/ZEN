@@ -1,5 +1,5 @@
 // Splitting a saved user message into the user's own words and the
-// machine-generated context block OpenBuddy appends (v0.2.23).
+// machine-generated context block ZEN appends (v0.2.23).
 //
 // When a photo is taken or a file is uploaded, ChatView appends a context
 // block to the user message: "[Photo taken with the camera. Vision model
@@ -20,7 +20,7 @@
 const CONTEXT_MARKERS = ['[Photo taken with the camera.', '[Uploaded file '];
 
 /** The question the camera flow sends with every photo (v0.2.41): it is
- *  OpenBuddy's own wording, not the user's, so the bubble hides it too
+ *  ZEN's own wording, not the user's, so the bubble hides it too
  *  when the photo itself is shown. */
 export const CAMERA_AUTO_QUESTION = 'What do you see in this photo?';
 

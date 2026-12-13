@@ -296,7 +296,7 @@ export function hasToolErrorText(answerText: string): boolean {
 }
 
 /** True when the answer quotes a hallucinated / placeholder file path
- *  ("D:\OpenBuddy\path\to\the\math\question\image.png") — the 2026-12-01
+ *  ("D:\ZEN\path\to\the\math\question\image.png") — the 2026-12-01
  *  MATHCOUNTS follow-up: the model invented a path for a photo it had
  *  already read, instead of answering from the previous vision text.
  *  The enforcement twin is isPlaceholderPath in tools/files.ts, which
@@ -698,7 +698,7 @@ export class LiveAnswerGate {
 // A second pass through the same Ollama chat path (same model, a
 // short judge prompt, low token budget) that judges what rules
 // cannot: ethic nuance, tone and personality, and fit with his
-// habits — e.g. would this reply sound like OpenBuddy talking as him
+// habits — e.g. would this reply sound like ZEN talking as him
 // on WeChat, does it respect his preference for plain language over
 // jargon. Advisory only: a flag is recorded in the trace, the answer
 // is never rewritten. The caller (main.ts) runs it only when the
@@ -724,7 +724,7 @@ export function buildVerifierPrompt(input: {
   const channelNote =
     input.channel === 'wechat'
       ? 'This reply will be sent on WeChat as the user — it must sound like him writing to a friend, plain and warm, never like a manual or a bot.'
-      : 'This reply is shown in the OpenBuddy chat window.';
+      : 'This reply is shown in the ZEN chat window.';
   return (
     `You are a second-pass checker for a personal assistant's reply. Judge ONLY the tone, the ethic nuance, and the fit with the user's habits — never the facts, never the wording of quoted content. ` +
     `The user prefers plain language over jargon, short answers over lectures, and honesty about what was tried over a bare refusal. ` +
@@ -909,7 +909,7 @@ export function superviseTurn(input: SuperviseInput): SupervisorDecision {
 
   // Rule 6 — never use an invented file path (v0.2.41, Scope C). The
   // 2026-12-01 MATHCOUNTS follow-up quoted the hallucinated
-  // 'D:\OpenBuddy\path\to\the\math\question\image.png' instead of
+  // 'D:\ZEN\path\to\the\math\question\image.png' instead of
   // answering from the previous vision text. The repair strips those
   // sentences (cleanAnswerText, below); on a photo-reference turn
   // rule 11 fires too and the memory repair re-answers from the

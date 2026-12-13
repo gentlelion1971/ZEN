@@ -3,7 +3,7 @@
 // `@tencent-weixin/openclaw-weixin` plugin (MIT): QR login, long-poll
 // message delivery, and sending over the iLink bot API at
 // https://ilinkai.weixin.qq.com. This is an independent implementation
-// written for OpenBuddy — no plugin code is vendored or imported.
+// written for ZEN — no plugin code is vendored or imported.
 // All code, comments, log messages and docs in this project are English only.
 
 import crypto from 'node:crypto';
@@ -154,12 +154,12 @@ export function buildClientVersion(version: string): number {
 }
 
 /** Default `bot_agent` value when nothing is configured. */
-export const DEFAULT_BOT_AGENT = 'OpenBuddy';
+export const DEFAULT_BOT_AGENT = 'ZEN';
 
 /**
  * Sanitize a user-supplied `botAgent` value into a wire-safe string
  * (UA-style `Name/Version` tokens, ASCII only, at most 256 bytes).
- * Invalid tokens are dropped silently; falls back to OpenBuddy.
+ * Invalid tokens are dropped silently; falls back to ZEN.
  */
 export function sanitizeBotAgent(raw: string | undefined): string {
   if (!raw || typeof raw !== 'string') return DEFAULT_BOT_AGENT;
@@ -515,7 +515,7 @@ export async function getUpdates(
 }
 
 function generateClientId(): string {
-  return `openbuddy-weixin-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+  return `zen-weixin-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 }
 
 /** Send one text message downstream; returns the server message id. */

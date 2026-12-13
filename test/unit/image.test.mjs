@@ -77,9 +77,9 @@ const RAW_SIDECAR_ERROR = `Could not draw the picture: ${RAW_DIFFUSERS_ERROR}`;
  *  text (Windows path + hub URL) plus the false "I will keep trying"
  *  line. */
 const RAW_IMAGE_PROCESSOR_ERROR =
-  "Can't load image processor for 'C:\\Users\\example-user\\AppData\\Roaming\\local-agent-app\\image\\models\\sd-1.5'. " +
+  "Can't load image processor for 'C:\\Users\\example-user\\AppData\\Roaming\\zen-desktop\\image\\models\\sd-1.5'. " +
   "If you were trying to load it from 'https://huggingface.co/models', make sure you don't have a local directory with the same name. " +
-  "Otherwise, make sure 'C:\\Users\\example-user\\AppData\\Roaming\\local-agent-app\\image\\models\\sd-1.5' is the correct path to a directory containing a preprocessor_config.json file.";
+  "Otherwise, make sure 'C:\\Users\\example-user\\AppData\\Roaming\\zen-desktop\\image\\models\\sd-1.5' is the correct path to a directory containing a preprocessor_config.json file.";
 const RAW_IMAGE_PROCESSOR_SIDECAR_ERROR = `Could not draw the picture: ${RAW_IMAGE_PROCESSOR_ERROR}`;
 
 const TINY_PNG_BASE64 =
@@ -169,7 +169,7 @@ test('image: tool handler draws the picture and reports the created file', async
   const [tool] = createImageTools({
     generateImage: async (prompt) => {
       assert.equal(prompt, 'a cat catching a mouse');
-      return { ok: true, path: 'D:\\OpenBuddy Files\\image-20261129-120000.png', filename: 'image-20261129-120000.png', size: 12345 };
+      return { ok: true, path: 'D:\\ZEN Files\\image-20261129-120000.png', filename: 'image-20261129-120000.png', size: 12345 };
     },
   });
   assert.equal(tool.name, 'image_generate');
@@ -180,7 +180,7 @@ test('image: tool handler draws the picture and reports the created file', async
   assert.match(result.data.message, /saved to/);
   assert.equal(createdFiles.length, 1);
   assert.equal(createdFiles[0].mimeType, 'image/png');
-  assert.equal(createdFiles[0].path, 'D:\\OpenBuddy Files\\image-20261129-120000.png');
+  assert.equal(createdFiles[0].path, 'D:\\ZEN Files\\image-20261129-120000.png');
 });
 
 test('image: tool handler reports setup-in-progress instead of claiming a picture', async () => {
@@ -226,7 +226,7 @@ test('image: SD 1.5 manifest is the ungated Hugging Face repo, ~4 GB', () => {
 });
 
 test('image: model readiness is decided by the files on disk', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-'));
   try {
     assert.equal(imageModelReady(dir), false);
     assert.equal(missingImageModelFiles(dir).length, IMAGE_MODEL_FILES.length);
@@ -343,14 +343,14 @@ test('image: failed setup prints the real error + what happens next (v0.2.27)', 
 test('image: ready + model-only-describes attaches the picture deterministically (v0.2.27)', () => {
   const decision = resolveImageTurn({
     ok: true,
-    path: 'D:\\OpenBuddy Files\\image-20261129-120000.png',
+    path: 'D:\\ZEN Files\\image-20261129-120000.png',
     filename: 'image-20261129-120000.png',
     size: 1151,
   });
   assert.equal(decision.answerWithoutModel, false);
   assert.equal(decision.answerText, undefined);
   assert.deepEqual(decision.file, {
-    path: 'D:\\OpenBuddy Files\\image-20261129-120000.png',
+    path: 'D:\\ZEN Files\\image-20261129-120000.png',
     filename: 'image-20261129-120000.png',
     size: 1151,
   });
@@ -428,7 +428,7 @@ test('image: the fresh draw-time verdict names the true blocker (v0.2.34)', () =
 });
 
 test('image: one picture per turn — the same path is never attached twice (v0.2.27)', () => {
-  const file = { path: 'D:\\OpenBuddy Files\\image-1.png', filename: 'image-1.png', mimeType: 'image/png', size: 100 };
+  const file = { path: 'D:\\ZEN Files\\image-1.png', filename: 'image-1.png', mimeType: 'image/png', size: 100 };
   const once = appendCreatedFile([], file);
   assert.equal(once.length, 1);
   // The model calling image_generate again after the main process drew
@@ -436,7 +436,7 @@ test('image: one picture per turn — the same path is never attached twice (v0.
   const twice = appendCreatedFile(once, file);
   assert.equal(twice.length, 1);
   assert.equal(twice, once);
-  const other = { path: 'D:\\OpenBuddy Files\\image-2.png', filename: 'image-2.png', mimeType: 'image/png', size: 200 };
+  const other = { path: 'D:\\ZEN Files\\image-2.png', filename: 'image-2.png', mimeType: 'image/png', size: 200 };
   assert.equal(appendCreatedFile(once, other).length, 2);
 });
 
@@ -448,8 +448,8 @@ test('image: generated filenames are dated and unique per second', () => {
 });
 
 test('image: a generated picture copies inline into chat-attachments', () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-data-'));
-  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-files-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-data-'));
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-files-'));
   try {
     const source = path.join(sourceDir, 'image-20261129-120000.png');
     fs.writeFileSync(source, Buffer.from(TINY_PNG_BASE64, 'base64'));
@@ -584,7 +584,7 @@ test('image: a failed pip run becomes a plain error, never the command line (v0.
 // model_ready split + the transformers evidence), so the driver
 // prints those too.
 async function runSidecarCheck(stubFiles, extraDriverLines = []) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-check-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-check-'));
   try {
     const stubsDir = path.join(dir, 'stubs');
     fs.mkdirSync(stubsDir, { recursive: true });
@@ -659,7 +659,7 @@ test('image: the sidecar check catches the exact v0.2.28 pipeline failure (v0.2.
 });
 
 test('image: the Python sanitizer matches the TypeScript one (v0.2.29)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-sanitize-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-sanitize-'));
   try {
     const driver = path.join(dir, 'driver.py');
     fs.writeFileSync(
@@ -732,7 +732,7 @@ test('image: the tool result never carries the raw error to the model (v0.2.32)'
  *  (the dist-info is there) while the import picks up the stale copy
  *  (it sits earlier on sys.path). */
 async function runShadowedSidecarCheck() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-shadow-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-shadow-'));
   try {
     const shadowDir = path.join(dir, 'shadow');
     const siteDir = path.join(dir, 'sitepkgs');
@@ -865,7 +865,7 @@ test('image: diagnoseEngineFailure spots a version mismatch and duplicate instal
 });
 
 test('image: checkImagePackages splits engine/model and sanitizes non-JSON output (v0.2.32)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-check-pkgs-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-check-pkgs-'));
   try {
     // A fake --check that prints the new JSON (engine broken, model missing).
     const script = path.join(dir, 'fake-check.py');
@@ -895,7 +895,7 @@ test('image: checkImagePackages splits engine/model and sanitizes non-JSON outpu
 });
 
 test('image: a file 1 KB short of its recorded size is incomplete, not ready (v0.2.32)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-ready-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-ready-'));
   try {
     // All 12 files present at 1 byte each, no recorded sizes: ready
     // (existence is all there is to go on for hand-downloaded files).
@@ -932,7 +932,7 @@ test('image: a file 1 KB short of its recorded size is incomplete, not ready (v0
 // ---------------------------------------------------------------------------
 // v0.2.33 — the exact 2026-11-29 19:02 EST failure on v0.2.32:
 // "draw a cat" → "Can't load image processor for
-// 'C:\Users\example-user\AppData\Roaming\local-agent-app\image\models\sd-1.5'
+// 'C:\Users\example-user\AppData\Roaming\zen-desktop\image\models\sd-1.5'
 // ... make sure '...\sd-1.5' is the correct path to a directory
 // containing a preprocessor_config.json file" + the false "I will
 // keep trying to set the picture engine up in the background" line.
@@ -954,7 +954,7 @@ test('image: a file 1 KB short of its recorded size is incomplete, not ready (v0
 // ---------------------------------------------------------------------------
 
 test('image: the exact 19:02 state is NOT ready — only the settings file is missing (v0.2.33)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-1902-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-1902-'));
   try {
     // The user's disk: the 12 old files, 100% complete, no
     // preprocessor_config.json anywhere.
@@ -981,7 +981,7 @@ test('image: the exact 19:02 state is NOT ready — only the settings file is mi
 });
 
 test('image: the settings file is mirrored to the model root (v0.2.33)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-mirror-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-mirror-'));
   try {
     // Neither copy: nothing to mirror.
     assert.equal(ensureImageModelPreprocessorMirror(dir), false);
@@ -999,7 +999,7 @@ test('image: the settings file is mirrored to the model root (v0.2.33)', () => {
     assert.equal(ensureImageModelPreprocessorMirror(dir), true);
     assert.equal(fs.readFileSync(root, 'utf8'), 'x'.repeat(342));
     // A PARTIAL subfolder file is never mirrored.
-    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-mirror2-'));
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-mirror2-'));
     try {
       const sub2 = path.join(dir2, ...IMAGE_PREPROCESSOR_SUB_PATH.split('/'));
       fs.mkdirSync(path.dirname(sub2), { recursive: true });
@@ -1023,7 +1023,7 @@ test('image: a root-only settings file needs no download — it counts as ready 
   // "still downloading" although the model would have loaded; v0.2.34
   // counts the root copy, so no download is needed at all — the
   // mirror just makes both locations present.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-image-rootonly-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-image-rootonly-'));
   try {
     for (const f of IMAGE_MODEL_FILES.filter((x) => x.path !== IMAGE_PREPROCESSOR_SUB_PATH)) {
       const full = path.join(dir, ...f.path.split('/'));
@@ -1074,7 +1074,7 @@ test('image: the exact 19:02 error sanitizes to plain language, never a path or 
   // Backstop: any other error keeps its meaning but loses Windows
   // paths and hub URLs.
   const other = sanitizeImageError(
-    "Failed to open 'C:\\Users\\example-user\\AppData\\Roaming\\local-agent-app\\image\\models\\sd-1.5\\model_index.json' — see https://huggingface.co/models for details.",
+    "Failed to open 'C:\\Users\\example-user\\AppData\\Roaming\\zen-desktop\\image\\models\\sd-1.5\\model_index.json' — see https://huggingface.co/models for details.",
   );
   assert.equal(other.includes('C:\\'), false);
   assert.equal(other.includes('huggingface.co'), false);
@@ -1139,7 +1139,7 @@ test('image: the sidecar draws without the image processor when its config is mi
     '        return _Pipe()',
     '',
   ].join('\n');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-fallback-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-fallback-'));
   try {
     const stubsDir = path.join(dir, 'stubs');
     fs.mkdirSync(stubsDir, { recursive: true });
@@ -1194,7 +1194,7 @@ test('image: the sidecar draws without the image processor when its config is mi
 test('image: the sidecar check requires the settings file, and its sanitizer matches TypeScript (v0.2.33)', async () => {
   // model_ready with the 4 big files but no preprocessor config:
   // not ready. With it: ready.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-ready33-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-ready33-'));
   try {
     const stubsDir = path.join(dir, 'stubs');
     fs.mkdirSync(stubsDir, { recursive: true });
@@ -1424,7 +1424,7 @@ test('image: warmChatModelAfterImage matches the loaded model by tag (v0.2.33)',
 });
 
 test('image: the sidecar model_ready() accepts a root-only preprocessor_config.json (v0.2.34)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-ready-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-ready-'));
   try {
     const modelDir = path.join(dir, 'models', 'sd-1.5');
     for (const rel of [

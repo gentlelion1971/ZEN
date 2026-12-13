@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Voice sidecar for the OpenBuddy desktop app.
+"""Voice sidecar for the ZEN desktop app.
 
 A stdio JSON-lines process launched by the Electron app as a child process.
 It provides offline speech-to-text (faster-whisper) and text-to-speech
@@ -27,7 +27,7 @@ stdout; all logs go to stderr, never stdout):
 Voice model files live under VOICE_DATA_DIR/models/ (environment variable).
 When VOICE_DATA_DIR is not set, the default is a "models" folder next to
 this script (next to the frozen exe when built with PyInstaller), or
-%LOCALAPPDATA%/OpenBuddy/voice/models on Windows. The Electron app should
+%LOCALAPPDATA%/ZEN/voice/models on Windows. The Electron app should
 set VOICE_DATA_DIR to its voice data directory (the folder its first-run
 wizard downloads the Piper models into) so the sidecar finds them.
 
@@ -105,7 +105,7 @@ def models_dir():
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            return os.path.join(local_app_data, "OpenBuddy", "voice", "models")
+            return os.path.join(local_app_data, "ZEN", "voice", "models")
     return os.path.join(_app_dir(), "models")
 
 
@@ -147,7 +147,7 @@ def _download_file(url, dest_path):
     """Download a URL to dest_path (via a temp file, then renamed)."""
     tmp_path = dest_path + ".tmp"
     log("Downloading %s ..." % url)
-    request = urllib.request.Request(url, headers={"User-Agent": "OpenBuddyVoice/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "ZENVoice/1.0"})
     with urllib.request.urlopen(request, timeout=120) as response:
         if response.status != 200:
             raise RuntimeError("Download failed (HTTP %s): %s" % (response.status, url))

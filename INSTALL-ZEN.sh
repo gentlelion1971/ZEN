@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 if [[ ${1:-} == --plan ]]; then exec node scripts/install-manager.mjs "$@"; fi
-message='OpenBuddy will reuse existing installations, build and test in staging, download missing local AI components from official sources, and preserve your chats/models. Close OpenBuddy first. Continue?'
+message='ZEN will reuse existing installations, build and test in staging, download missing local AI components from official sources, and preserve your chats/models. Close ZEN first. Continue?'
 if command -v zenity >/dev/null && [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
- zenity --question --title='OpenBuddy Setup' --text="$message" || exit 0
+ zenity --question --title='ZEN Setup' --text="$message" || exit 0
 else
  printf '%s [y/N] ' "$message"; read -r answer; [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || exit 0
 fi

@@ -49,7 +49,7 @@ import type { AvatarActivity, FaceWarp } from './avatar-state';
  *  gradient. Drawn as SVG so it stays crisp at any size. */
 export function DefaultAvatarMark({ size }: { size: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="OpenBuddy">
+    <svg width={size} height={size} viewBox="0 0 64 64" role="img" aria-label="ZEN">
       <defs>
         <linearGradient id="ob-avatar-grad" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="#2563eb" />
@@ -293,7 +293,7 @@ function AvatarFace({
             width={size}
             height={size}
             role="img"
-            aria-label="OpenBuddy"
+            aria-label="ZEN"
             data-eye-close="0"
             data-mouth-open="0"
             data-tilt="0"
@@ -380,7 +380,7 @@ export default function Avatar({
           className={`avatar avatar--${activity} ${photo ? 'avatar--photo' : 'avatar--robot'}`}
           style={{ width: size, height: size, borderRadius: radius }}
           role="img"
-          aria-label="OpenBuddy"
+          aria-label="ZEN"
         >
           <AvatarFace
             src={src}
@@ -398,7 +398,7 @@ export default function Avatar({
           <div
             className="avatar-expanded"
             role="dialog"
-            aria-label={`OpenBuddy avatar — ${AVATAR_ACTIVITY_LABELS[activity]}`}
+            aria-label={`ZEN avatar — ${AVATAR_ACTIVITY_LABELS[activity]}`}
             onClick={(e) => e.stopPropagation()}
           >
             <AvatarFace

@@ -1,7 +1,13 @@
 # Third-party notices
 
-OpenClaw bounded-line-framer.ts is reused unmodified from https://github.com/openclaw/openclaw/blob/main/src/process/bounded-line-framer.ts (Git blob e2395772f795cd0597b854c478f9f1cfb69bb5ea). Its MIT license is included in src/main/vendor/openclaw/LICENSE.
+## OpenClaw
 
-DeepSeek Harness (https://github.com/deepseek-ai/deepseek-harness) informed the subprocess service boundary. No DeepSeek Harness implementation is copied in this initial commit.
+Copyright (c) 2026 OpenClaw Foundation. Distributed under the [MIT license](src/main/vendor/openclaw/LICENSE).
 
-This notice is not a complete audit of the pending legacy application baseline.
+ZEN redistributes [bounded-line-framer.ts](https://github.com/openclaw/openclaw/blob/1228732d682ee9c687e4914be6842e21d7a4ab97/src/process/bounded-line-framer.ts) unchanged at `src/main/vendor/openclaw/bounded-line-framer.ts`. The source Git blob is `e2395772f795cd0597b854c478f9f1cfb69bb5ea`. The complete upstream license is retained alongside it. The module uses Node.js Buffer and has no package dependencies.
+
+## Design references
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87) informed the subprocess boundary. No DeepSeek Harness source or package is distributed by this integration.
+
+See [upstream inventory](docs/UPSTREAM-INTEGRATION.md) for the integration sites and evaluation. These entries cover the two reviewed projects only. The rest of the application and its binary dependencies still need a distribution audit.

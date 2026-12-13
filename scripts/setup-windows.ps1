@@ -5,7 +5,7 @@
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "== OpenBuddy manual setup =="
+Write-Host "== ZEN manual setup =="
 
 if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
     Write-Host "Ollama not found. Downloading the installer directly from ollama.com…"

@@ -1,0 +1,53 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {ActionEvidence} from '../../dist/main/action-evidence.js';
+import {importProfile,previousProfiles} from '../../dist/main/profile-migration.js';
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-migration-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const current = path.join(root,'ZEN');
+  const source = path.join(root,'previous data');
+  const legacy = path.join(root,'local-agent-app');
+  for (const dir of [current,source,legacy]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(legacy,'data-location.json'),JSON.stringify({dataDir:source}));
+  const db = new DatabaseSync(path.join(source,'local-agent.db'));
+  db.exec("CREATE TABLE settings (key TEXT,value TEXT); INSERT INTO settings VALUES ('personal-skills','synthetic')");
+  db.close();
+  return {root,source,current};
+}
+test('copy a relocated profile, retain original and refuse overwrite',async t=>{
+  const {root,source,current}=fixture(t);
+  assert.deepEqual(previousProfiles(root,current),[fs.realpathSync(source)]);
+  const original = fs.readFileSync(path.join(source,'local-agent.db'));
+  await importProfile(source,current,file=>{
+    const db = new DatabaseSync(file);
+    assert.equal(db.prepare('SELECT value FROM settings').get().value,'synthetic');
+    db.close();
+  });
+  const {dataDir}=JSON.parse(fs.readFileSync(path.join(current,'data-location.json')));
+  assert.deepEqual(fs.readFileSync(path.join(dataDir,'local-agent.db')),original);
+  assert.deepEqual(fs.readFileSync(path.join(source,'local-agent.db')),original);
+  assert.deepEqual(previousProfiles(root,current),[]);
+  await assert.rejects(importProfile(source,current,()=>{}),/already/);
+});
+test('failed verification removes staging without publishing a pointer',async t=>{
+  const {source,current}=fixture(t);
+  await assert.rejects(importProfile(source,current,()=>{throw Error('bad database')}),/bad database/);
+  assert.deepEqual(fs.readdirSync(current),[]);
+  assert.ok(fs.existsSync(path.join(source,'local-agent.db')));
+});
+test('unverified input, failed steps and no tools cannot establish completion',()=>{
+  const evidence = new ActionEvidence();
+  assert.match(evidence.issue(false), /No tool/);
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  assert.equal(evidence.issue(false),undefined);
+  evidence.fail();
+  assert.match(evidence.issue(false),/1 failed/);
+  evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
+  assert.match(evidence.issue(false),/computer_keyboard_text/);
+});

@@ -18,6 +18,6 @@ def main():
     if shutil.disk_usage(dest).free < need+2*1024**3: raise RuntimeError(f'Insufficient storage: need {need+2*1024**3} bytes')
     snapshot_download(repo_id=repo,revision=rev,local_dir=dest,allow_patterns=[f.rfilename for f in files],token=False)
     if any(not (dest/f.rfilename).is_file() or (dest/f.rfilename).stat().st_size!=f.size for f in files): raise RuntimeError('Incomplete model download')
-    (dest/'openbuddy-model.json').write_text(json.dumps(dict(provider=args.provider,repo=repo,revision=rev,bytes=total)),encoding='utf8')
+    (dest/'zen-model.json').write_text(json.dumps(dict(provider=args.provider,repo=repo,revision=rev,bytes=total)),encoding='utf8')
     print(json.dumps(dict(provider=args.provider,repo=repo,revision=rev,bytes=total)),flush=True)
 if __name__=='__main__': main()

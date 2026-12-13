@@ -1051,7 +1051,7 @@ export async function warmChatModelAfterImage(
   }
 }
 
-/** Dated filename for a generated picture in OpenBuddy Files. */
+/** Dated filename for a generated picture in ZEN Files. */
 export function imageFileName(now: Date = new Date()): string {
   const stamp = now
     .toISOString()

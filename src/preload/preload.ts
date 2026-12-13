@@ -42,8 +42,8 @@ export interface MessageAttachment {
   /** Path of the derived thumbnail (images only). The bubble shows this;
    *  clicking opens the original. */
   thumbnailPath?: string;
-  /** A file OpenBuddy itself created this turn (v0.2.23): `storedPath`
-   *  is then the ABSOLUTE path in the "OpenBuddy Files" folder, and the
+  /** A file ZEN itself created this turn (v0.2.23): `storedPath`
+   *  is then the ABSOLUTE path in the "ZEN Files" folder, and the
    *  card opens it through `agent.outputFiles` (which checks the output
    *  folder), never through the chat-attachments path confinement. */
   createdFile?: boolean;
@@ -54,7 +54,7 @@ export interface MessageAttachment {
   thumbnailDataUrl?: string;
 }
 
-/** Activity trace (v0.2.24): per-turn record of how OpenBuddy solved a
+/** Activity trace (v0.2.24): per-turn record of how ZEN solved a
  *  problem — plan, thinking, tools, downloads, created files, outcome.
  *  Mirror of the canonical types in src/main/chat-trace.ts. The preload
  *  cannot import from src/main (its tsconfig rootDir is src/preload),
@@ -298,7 +298,7 @@ const api = {
     getTray: (): Promise<boolean> => ipcRenderer.invoke('app:get-tray'),
     setTray: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('app:set-tray', enabled),
   },
-  /** Data folder (v0.2.31 Part C): where OpenBuddy keeps its data,
+  /** Data folder (v0.2.31 Part C): where ZEN keeps its data,
    *  and moving it to another disk. The move restarts the app. */
   data: {
     info: (): Promise<{ path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null }> =>
@@ -398,7 +398,7 @@ const api = {
       return () => ipcRenderer.removeListener('agent:thinking', handler as never);
     },
   },
-  /** Activity traces (v0.2.24): per-turn record of how OpenBuddy solved
+  /** Activity traces (v0.2.24): per-turn record of how ZEN solved
    *  a problem — plan, thinking, tools, downloads, created files,
    *  outcome. Persisted per chat, so past turns survive a restart. */
   trace: {
@@ -547,7 +547,7 @@ const api = {
     /** Open the original file with the system's default application. */
     open: (storedPath: string): Promise<void> => ipcRenderer.invoke('attachments:open', storedPath),
   },
-  /** Files OpenBuddy created in the "OpenBuddy Files" folder (v0.2.23):
+  /** Files ZEN created in the "ZEN Files" folder (v0.2.23):
    *  open one with the system's default application, or reveal it in
    *  the file manager. The main process only accepts paths inside the
    *  dedicated output folder. */

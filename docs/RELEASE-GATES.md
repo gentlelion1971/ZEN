@@ -10,7 +10,7 @@ The application source is present on the development branch. Release validation 
 - Preserve original user data and compatibility identifiers during migration.
 
 ## Release requirements
-1. Import the complete audited OpenBuddy 0.2.57 baseline, preserving license, settings, and migration compatibility.
+1. Audit the imported 0.2.57 baseline, preserving license, settings, and migration compatibility.
 2. Integrate and typecheck runtime modules; run all existing acceptance tests and cross-platform builds.
 3. Measure actual warm and cold latency against direct Ollama, including unsuccessful routing and timeouts. No simulated performance claims.
 4. Verify native desktop actions on real Windows, Linux and macOS; check GUI model and resource management on supported hardware.

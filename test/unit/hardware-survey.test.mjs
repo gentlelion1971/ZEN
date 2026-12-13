@@ -215,7 +215,7 @@ test('runHardwareSurvey: creates the output folder, logs, persists', () => {
     log: (msg) => logged.push(msg),
     resolveOutputFolder: () => {
       folderResolved = true;
-      return { folder: 'D:\\OpenBuddy Files', drive: 'D:' };
+      return { folder: 'D:\\ZEN Files', drive: 'D:' };
     },
     saveSurvey: (s) => {
       saved = s;
@@ -226,7 +226,7 @@ test('runHardwareSurvey: creates the output folder, logs, persists', () => {
   assert.equal(saved, survey);
   assert.ok(logged.some((l) => l.includes('Hardware survey')));
   assert.ok(logged.some((l) => l.includes('Recommended chat model: qwen3:14b')));
-  assert.ok(logged.some((l) => l.includes('Output folder: D:\\OpenBuddy Files')));
+  assert.ok(logged.some((l) => l.includes('Output folder: D:\\ZEN Files')));
 });
 
 // ---------------------------------------------------------------------------

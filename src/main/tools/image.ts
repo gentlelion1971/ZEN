@@ -7,7 +7,7 @@
 // The heavy work (engine install, model download, VRAM unload,
 // sidecar call) lives in main.ts behind the injected generateImage
 // function, so this module stays a thin tool definition and the unit
-// tests can drive it with a fake. The picture is saved to OpenBuddy
+// tests can drive it with a fake. The picture is saved to ZEN
 // Files by the generator; main.ts attaches it to the assistant
 // message (inline image + file card with the real path).
 // All code, comments, log messages and docs in this project are English only.
@@ -53,7 +53,7 @@ export function createImageTools(deps: ImageToolDeps): ToolDefinition[] {
     {
       name: 'image_generate',
       description:
-        'Draw a picture from a text description with the local image model (Stable Diffusion, fully offline). Call it when the user asks you to draw, paint, sketch, generate or create a picture or image — never just describe the scene instead. The picture is saved to the OpenBuddy Files folder and shown in the chat. Takes the description of the picture to draw.',
+        'Draw a picture from a text description with the local image model (Stable Diffusion, fully offline). Call it when the user asks you to draw, paint, sketch, generate or create a picture or image — never just describe the scene instead. The picture is saved to the ZEN Files folder and shown in the chat. Takes the description of the picture to draw.',
       parameters: {
         type: 'object',
         properties: {

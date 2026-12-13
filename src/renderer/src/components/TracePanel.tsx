@@ -1,4 +1,4 @@
-// Activity trace panel (v0.2.24): HOW OpenBuddy solved the problem for
+// Activity trace panel (v0.2.24): HOW ZEN solved the problem for
 // one turn — the plan, the thinking log, the tools used, the things
 // downloaded, and the files created, in order with timestamps.
 // All code, comments, log messages and docs in this project are English only.
@@ -71,7 +71,7 @@ export default function TracePanel({ trace, onClose }: TracePanelProps) {
   const modelsRecorded = Array.isArray(models);
 
   return (
-    <aside className="chat-trace" aria-label="How OpenBuddy solved this">
+    <aside className="chat-trace" aria-label="How ZEN solved this">
       <div className="panel-header">
         <span className="panel-title">How this was solved</span>
         <button className="icon-btn" onClick={onClose} aria-label="Hide activity trace" title="Hide activity trace">
@@ -79,7 +79,7 @@ export default function TracePanel({ trace, onClose }: TracePanelProps) {
         </button>
       </div>
       {!trace ? (
-        <p className="panel-empty">Pick a question in the outline to see how OpenBuddy solved it.</p>
+        <p className="panel-empty">Pick a question in the outline to see how ZEN solved it.</p>
       ) : (
         <div className="trace-body">
           <div className="trace-question">{trace.question}</div>

@@ -1,5 +1,5 @@
 // Models.swift
-// Data models for the OpenBuddy companion app.
+// Data models for the ZEN companion app.
 // These match the phone-access API served by the desktop app on port 47831.
 // See ../README.md ("Phone access") and the desktop server
 // src/main/remote.ts for the authoritative contract.
@@ -10,7 +10,7 @@ import Foundation
 
 /// The JSON payload encoded in the QR code shown by the desktop app
 /// (Settings -> Phone access). Example:
-/// {"v":1,"app":"openbuddy","host":"192.168.1.10","tailscale":"100.64.1.2","port":47831,"code":"ABCDEFGH"}
+/// {"v":1,"app":"zen","host":"192.168.1.10","tailscale":"100.64.1.2","port":47831,"code":"ABCDEFGH"}
 struct PairingPayload: Codable, Equatable {
     var v: Int
     var app: String
@@ -23,7 +23,7 @@ struct PairingPayload: Codable, Equatable {
     var hasTailscaleAddress: Bool { !tailscale.isEmpty }
 
     var isValid: Bool {
-        v == 1 && app == "openbuddy" && !host.isEmpty && port > 0 && !code.isEmpty
+        v == 1 && app == "zen" && !host.isEmpty && port > 0 && !code.isEmpty
     }
 }
 

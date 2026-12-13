@@ -33,7 +33,7 @@ export default function MermaidBlock({ code }: { code: string }) {
           theme: theme === 'dark' ? 'dark' : 'default',
           securityLevel: 'strict',
         });
-        const { svg: rendered } = await mermaid.render(`openbuddy-mermaid-${renderId}`, code);
+        const { svg: rendered } = await mermaid.render(`zen-mermaid-${renderId}`, code);
         if (!cancelled) setSvg(rendered);
       } catch {
         if (!cancelled) setFailed(true);

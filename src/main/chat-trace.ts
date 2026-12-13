@@ -1,4 +1,4 @@
-// Chat trace: the per-turn record of HOW OpenBuddy solved a problem.
+// Chat trace: the per-turn record of HOW ZEN solved a problem.
 //
 // One TurnTrace per user turn, keyed by the user message id (the natural
 // turn key). The trace is built in the main process while the turn runs

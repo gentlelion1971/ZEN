@@ -106,7 +106,7 @@ python python/sidecar/voice.py
 {"type":"shutdown"}
 
 # 4. With a models directory elsewhere:
-VOICE_DATA_DIR=C:\Users\you\AppData\Roaming\OpenBuddy\voice python python/sidecar/voice.py
+VOICE_DATA_DIR=C:\Users\you\AppData\Roaming\ZEN\voice python python/sidecar/voice.py
 ```
 
 On Windows PowerShell, use `echo '{"type":"ping"}' | python python\sidecar\voice.py`

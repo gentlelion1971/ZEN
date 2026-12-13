@@ -197,7 +197,7 @@ test('rule 11: file amnesia — the chat already created the document', () => {
     base({
       requestText: 'show me the document you created earlier',
       answerText: 'I did not create any document.',
-      earlierCreatedFiles: [{ filename: 'answer.docx', path: 'D:\\OpenBuddy Files\\answer.docx' }],
+      earlierCreatedFiles: [{ filename: 'answer.docx', path: 'D:\\ZEN Files\\answer.docx' }],
     }),
   );
   assert.ok(decision.violations.some((v) => v.rule === 11), JSON.stringify(decision.violations));
@@ -280,7 +280,7 @@ test('live gate: a bare refusal sentence never reaches the live view', () => {
 test('live gate: an invented path, a tool push and a false keep-trying are held', () => {
   const gate = new LiveAnswerGate();
   const out = gate.feed(
-    'The remainder is 5x. I read the image at D:\\OpenBuddy\\path\\to\\image.png. You can use cron jobs to check. I will keep trying in the background.',
+    'The remainder is 5x. I read the image at D:\\ZEN\\path\\to\\image.png. You can use cron jobs to check. I will keep trying in the background.',
   );
   assert.equal(out.released, 'The remainder is 5x.');
   const rules = out.violations.map((v) => v.rule);

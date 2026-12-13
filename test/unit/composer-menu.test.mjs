@@ -1,5 +1,5 @@
 // Unit tests for the composer "+" menu (src/main/composer-menu.ts):
-// every menu item must map to a real OpenBuddy function. A menu entry
+// every menu item must map to a real ZEN function. A menu entry
 // with no underlying feature (templates, presentations) is a dead
 // entry and must never ship. v0.2.26: "Create image" is now real —
 // the image_generate tool exists, so it is a wired action.
@@ -30,7 +30,7 @@ test('composer-menu: labels are unique, non-empty, and name no missing feature',
   const labels = COMPOSER_MENU_ITEMS.map((i) => i.label);
   assert.equal(new Set(labels).size, labels.length);
   for (const label of labels) assert.ok(label.trim().length > 0);
-  // Features OpenBuddy does not have must never appear in the menu.
+  // Features ZEN does not have must never appear in the menu.
   const forbidden = ['template', 'presentation', 'pdf'];
   for (const label of labels) {
     for (const word of forbidden) {

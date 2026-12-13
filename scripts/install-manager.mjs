@@ -1,5 +1,6 @@
-// Standalone Node-based installer. No OpenBuddy, Electron, or LLM required.
+// Standalone Node-based installer. No ZEN, Electron, or LLM required.
 import fs from 'node:fs';
+import { maintenanceNames, workspacePattern } from './migration-identifiers.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -12,13 +13,13 @@ const G=1024**3;
 const win=process.platform==='win32';
 const mac=process.platform==='darwin';
 const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const config=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'OpenBuddyMaintenance'):mac?path.join(os.homedir(),'Library','Application Support','OpenBuddyMaintenance'):path.join(process.env.XDG_STATE_HOME||path.join(os.homedir(),'.local','state'),'openbuddy');
+const config=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'ZENMaintenance'):mac?path.join(os.homedir(),'Library','Application Support','ZENMaintenance'):path.join(process.env.XDG_STATE_HOME||path.join(os.homedir(),'.local','state'),'zen');
 const pkgAt=p=>JSON.parse(fs.readFileSync(path.join(p,'package.json'),'utf8').replace(/^\uFEFF/,''));
 const json=(p,fallback=null)=>{try{return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\uFEFF/,''));}catch{return fallback;}};
 const exists=p=>fs.existsSync(p);
 const emptyDir=p=>{try{return fs.statSync(p).isDirectory()&&fs.readdirSync(p).length===0;}catch{return false;}};
 const canonical=p=>{let q=path.resolve(p);try{q=fs.realpathSync(q);}catch{}return win?q.toLowerCase():q;};
-function isInstall(p){try{return pkgAt(p).name==='local-agent-app' && exists(path.join(p,'src','main','main.ts'));}catch{return false;}}
+function isInstall(p){try{return pkgAt(p).name==='zen-desktop' && exists(path.join(p,'src','main','main.ts'));}catch{return false;}}
 function free(p){try{let q=p;while(!exists(q)){const next=path.dirname(q);if(q===next)return null;q=next;}const s=fs.statfsSync(q);return Number(s.bavail)*Number(s.bsize);}catch{return null;}}
 function writable(p){try{let q=p;while(!exists(q)){const next=path.dirname(q);if(next===q)return false;q=next;}fs.accessSync(q,fs.constants.W_OK);return true;}catch{return false;}}
 function probe(cmd,args,env={}){const r=spawnSync(cmd,args,{env:{...process.env,...env},encoding:'utf8',timeout:15000,windowsHide:true,maxBuffer:4*1024*1024});return r.status===0?r.stdout.trim():null;}
@@ -29,7 +30,7 @@ export function modelPlan({ramBytes,vramBytes,installed=[]}){
  const preferred=choices.find(t=>installed.includes(t))||choices[0];
  return {resident,preferred,required:[...new Set([resident,preferred])], estimatedBytes:{'qwen3:1.7b':2*G,'qwen3:4b':4*G,'qwen3:8b':7*G,'qwen2.5:7b':6*G}};
 }
-export function chooseDestination({explicit,registered,legacy=[],candidates=[],sourcePath,existsInstall=isInstall,available=free,canWrite=writable}){
+export function chooseDestination({explicit,registered,legacy=[],candidates=[],preferred,sourcePath,existsInstall=isInstall,available=free,canWrite=writable}){
  if(explicit)return {path:path.resolve(explicit),reason:'Explicit installation location'};
  if(registered&&existsInstall(registered))return {path:registered,reason:'Registered existing installation'};
  const old=[...new Set(legacy.filter(existsInstall).map(p=>path.resolve(p)))];
@@ -37,6 +38,7 @@ export function chooseDestination({explicit,registered,legacy=[],candidates=[],s
  if(old.length===1)return {path:old[0],reason:'Existing installation (preserve location and data)'};
  const possible=candidates.filter(p=>canonical(p)!==canonical(sourcePath)&&canWrite(p)&&(!exists(p)||emptyDir(p)||existsInstall(p))).map(p=>({p,free:available(p)})).filter(x=>x.free!==null&&x.free>=10*G).sort((a,b)=>b.free-a.free);
  if(!possible.length)throw Error('No writable installation location has at least 10 GiB available. Free some space or choose a disk.');
+ if(preferred&&possible.some(({p})=>canonical(p)===canonical(preferred)))return {path:preferred,reason:'Preferred installation location'};
  return {path:possible[0].p,reason:'Writable location with the most free storage'};
 }
 function hardware(){
@@ -49,7 +51,7 @@ function hardware(){
  return {platform:process.platform,arch:process.arch,os:os.release(),cpu:os.cpus()[0]?.model,cores:os.cpus().length,ramBytes:os.totalmem(),freeRamBytes:os.freemem(),gpus,otherGpu:other,vramBytes:Math.max(0,...gpus.map(g=>g.vramBytes||0)),roots};
 }
 function depFingerprint(p){const l=json(path.join(p,'package-lock.json'));if(!l?.packages)return '';const pkgs=Object.entries(l.packages).filter(([k])=>k!=='').sort(([a],[b])=>a.localeCompare(b));const p0=pkgAt(p);return createHash('sha256').update(JSON.stringify([pkgs,p0.dependencies,p0.devDependencies,p0.optionalDependencies,p0.allowScripts])).digest('hex');}
-const excluded=new Set(['node_modules','dist','dist-packaged','out','.git','.npm-cache','.openbuddy-install.json','install-report.json','update-log','backups']);
+const excluded=new Set(['node_modules','dist','dist-packaged','out','.git','.npm-cache','.zen-install.json','install-report.json','update-log','backups']);
 function managedEntries(p){const dirs=new Set(['src','scripts','test','python','companion-ios','voice-eval']);const files=/^(?:package(?:-lock)?\.json|tsconfig(?:\.[a-z]+)?\.json|vite\.config\.ts|electron-builder\.yml|[A-Z][A-Z0-9._-]*\.(?:md|txt|cmd|ps1|sh|command)|LICENSE|\.gitignore|[a-z_]+\.traineddata|image-model\.js|image-turn\.js|math-function\.js)$/;return fs.readdirSync(p,{withFileTypes:true}).filter(x=>!excluded.has(x.name)&&!x.isSymbolicLink()&&(x.isDirectory()?dirs.has(x.name):x.isFile()&&files.test(x.name))).map(x=>x.name);}
 // Never mkdir an existing Windows drive root: Node can return EPERM even
 // with recursive:true. Only create missing components, and verify directories.
@@ -64,20 +66,56 @@ export function ensureDirectory(dir,io=fs,pathApi=path){
 export function createInstallWorkspace(dest,existing,io=fs,pathApi=path){
  const parent=pathApi.dirname(dest);ensureDirectory(parent,io,pathApi);
  let root;
- try{root=io.mkdtempSync(pathApi.join(parent,'.openbuddy-work-'));}
+ try{root=io.mkdtempSync(pathApi.join(parent,'.zen-work-'));}
  catch(e){if(!existing||!['EPERM','EACCES','EROFS'].includes(e.code))throw e;
-  const local=pathApi.join(dest,'.openbuddy-maintenance');ensureDirectory(local,io,pathApi);
+  const local=pathApi.join(dest,'.zen-maintenance');ensureDirectory(local,io,pathApi);
   root=io.mkdtempSync(pathApi.join(local,'work-'));
  }
  return {root,stage:pathApi.join(root,'stage'),backup:pathApi.join(root,'backup'),cache:pathApi.join(root,'cache')};
 }
 // All replaced files are moved into a same-volume backup before stage files are committed.
 // A failed rename rolls back the files already changed. Unmanaged files are not touched.
-export function commitStage(stage,dest,backup,names,move=fs.renameSync){
+export function commitStage(stage,dest,backup,names,move=fs.renameSync,finalize=()=>{}){
  ensureDirectory(dest);ensureDirectory(backup);const saved=[],added=[];
- try{for(const n of names){if(n!==path.basename(n)||n==='.'||n==='..')throw Error('Invalid managed entry');const dst=path.join(dest,n),src=path.join(stage,n);if(!exists(src))throw Error('Staged entry missing: '+n);if(exists(dst)){move(dst,path.join(backup,n));saved.push(n);}move(src,dst);added.push(n);}}
+ try{
+  if(!emptyDir(backup)||fs.lstatSync(backup).isSymbolicLink())throw Error('Backup must be a new empty directory');
+  if(new Set(names).size!==names.length)throw Error('Duplicate managed entry');
+  for(const n of names){if(n!==path.basename(n)||n==='.'||n==='..')throw Error('Invalid managed entry');const dst=path.join(dest,n),src=path.join(stage,n);if(!exists(src))throw Error('Staged entry missing: '+n);if(exists(dst)){move(dst,path.join(backup,n));saved.push(n);}move(src,dst);added.push(n);}
+  finalize(saved);
+ }
  catch(e){const failures=[];for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){failures.push(String(x));}for(const n of saved.reverse())try{move(path.join(backup,n),path.join(dest,n));}catch(x){failures.push(String(x));}if(failures.length)throw Object.assign(Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`),{rollbackIncomplete:true});throw Object.assign(Error(String(e)),{rollbackComplete:true,cause:e});}
 }
+// Keep the registry switch inside the rollback boundary. A failed disk write
+// must leave the old installation and registration usable together.
+function writeRecord(file, value) {
+ const temp = file + '.' + randomUUID() + '.tmp';
+ try {
+  fs.writeFileSync(temp, JSON.stringify(value, null, 2), {flag:'wx', mode:0o600, flush:true});
+  fs.renameSync(temp, file);
+ } catch (error) {
+  if (error.code!=='EEXIST') fs.rmSync(temp,{force:true});
+  throw error;
+ }
+}
+
+export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile}) {
+ if (!existing && exists(dest) && !emptyDir(dest))
+  throw Object.assign(Error('Installation folder changed during staging'),{rollbackComplete:true});
+ commitStage(stage,dest,backup,entries,fs.renameSync,saved=>{
+  if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
+   throw Error('Installed version or renderer verification failed');
+  if (existing) {
+   if (pkgAt(backup).version !== existing || !saved.includes('package.json'))
+    throw Error('Rollback package verification failed');
+   writeRecord(path.join(backup,'BACKUP-MANIFEST.json'),{
+    destination:dest,previousVersion:existing,installedVersion:version,
+    entries:saved,createdAt:new Date().toISOString(),
+   });
+  }
+  writeRecord(registryFile,{path:dest,version,backup:existing?backup:null,log:logFile});
+ });
+}
+
 // Clean only the exact workspace created by this invocation. Keep evidence on
 // uncertain/partial rollback, and never remove the live application or data.
 export function cleanInstallWorkspace(workspace,{committed=false,commitStarted=false,rollbackComplete=false}={}){
@@ -85,23 +123,62 @@ export function cleanInstallWorkspace(workspace,{committed=false,commitStarted=f
  const {root,stage,cache,backup}=workspace;
  if([stage,cache,backup].some((p,i)=>path.resolve(p)!==path.join(path.resolve(root),['stage','cache','backup'][i])))throw Error('Invalid workspace layout');
  if(commitStarted&&!committed&&!rollbackComplete)return {removed:[],preserved:true};
+ if(exists(root)&&fs.lstatSync(root).isSymbolicLink())throw Error('Unexpected workspace symlink');
  const removed=[];
  for(const dir of [stage,cache]){
   if(exists(dir)){if(fs.lstatSync(dir).isSymbolicLink())throw Error('Unexpected workspace symlink');fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});removed.push(dir);}
  }
- if(exists(backup)&&emptyDir(backup)&&!fs.lstatSync(backup).isSymbolicLink())fs.rmdirSync(backup);
+ if(exists(backup)&&!fs.lstatSync(backup).isSymbolicLink()){
+  const manifest=path.join(backup,'BACKUP-MANIFEST.json');
+  if(rollbackComplete&&!committed&&exists(manifest)&&fs.lstatSync(manifest).isFile()&&fs.readdirSync(backup).length===1)
+   fs.unlinkSync(manifest);
+  if(emptyDir(backup))fs.rmdirSync(backup);
+ }
  if(exists(root)&&emptyDir(root)&&!fs.lstatSync(root).isSymbolicLink())fs.rmdirSync(root);
  return {removed,preserved:false};
 }
+// For the plan/report only. Incomplete and unregistered workspaces may
+// contain the sole surviving copy of a user's installation after a crash.
+export function recoveryInventory(destination, registeredBackup) {
+ const found = [];
+ for (const parent of [path.dirname(destination), ...maintenanceNames.map(n=>path.join(destination,n))]) {
+  try {
+   if (fs.lstatSync(parent).isSymbolicLink()) continue;
+   for (const entry of fs.readdirSync(parent,{withFileTypes:true})) {
+    const pattern = parent===path.dirname(destination) ? workspacePattern : /^work-[\w-]+$/;
+    if (!entry.isDirectory() || !pattern.test(entry.name)) continue;
+    const root = path.join(parent,entry.name);
+    const backup = path.join(root,'backup');
+    if (!exists(backup) || fs.lstatSync(backup).isSymbolicLink()) continue;
+    if (registeredBackup && canonical(backup)===canonical(registeredBackup)) continue;
+    const record = path.join(backup,'BACKUP-MANIFEST.json');
+    if (!exists(record) || !fs.lstatSync(record).isFile()) continue;
+    const info = json(record);
+    if (typeof info?.destination!=='string' || canonical(info.destination)!==canonical(destination)) continue;
+    found.push({root,action:'preserve for recovery review'});
+   }
+  } catch { /* Inaccessible directories are left alone. */ }
+ }
+ return found;
+}
+
 // Retire the previous *registered* rollback only after the new backup and
 // installation record are committed. Unknown and interrupted workspaces are
 // never automatically deleted.
 export function retireRegisteredBackup(previous,destination,newBackup){
- if(!previous||typeof previous.backup!=='string'||canonical(previous.path||'')!==canonical(destination))return false;
+ if(!previous||typeof previous.path!=='string'||!previous.version||typeof previous.backup!=='string'||canonical(previous.path||'')!==canonical(destination))return false;
  const old=path.resolve(previous.backup), root=path.dirname(old), parent=path.dirname(root);
  if(path.basename(old)!=='backup'||canonical(old)===canonical(newBackup)||!exists(old))return false;
- const sibling=canonical(parent)===canonical(path.dirname(destination))&&/^\.(?:openbuddy|zen)-work-[\w-]+$/i.test(path.basename(root));
- const nested=canonical(parent)===canonical(path.join(destination,'.openbuddy-maintenance'))||canonical(parent)===canonical(path.join(destination,'.zen-maintenance'));
+ if(!exists(newBackup)||[newBackup,path.dirname(newBackup),parent].some(x=>fs.lstatSync(x).isSymbolicLink()))return false;
+ const replacement=json(path.join(newBackup,'BACKUP-MANIFEST.json'));
+ if(!replacement?.installedVersion||typeof replacement.destination!=='string'||canonical(replacement.destination)!==canonical(destination)||
+   replacement.previousVersion!==previous.version||!Array.isArray(replacement.entries)||
+   !replacement.entries.includes('package.json')||json(path.join(newBackup,'package.json'))?.version!==previous.version||
+   json(path.join(destination,'package.json'))?.version!==replacement.installedVersion)return false;
+ if(replacement.entries.some(n=>typeof n!=='string'||n!==path.basename(n)||n==='.'||n==='..'||
+   !exists(path.join(newBackup,n))||fs.lstatSync(path.join(newBackup,n)).isSymbolicLink()))return false;
+ const sibling=canonical(parent)===canonical(path.dirname(destination))&&workspacePattern.test(path.basename(root));
+ const nested=maintenanceNames.some(name=>canonical(parent)===canonical(path.join(destination,name)));
  if(!sibling&&!(nested&&/^work-[\w-]+$/.test(path.basename(root))))return false;
  if([root,old].some(x=>fs.lstatSync(x).isSymbolicLink()))return false;
  const manifest=json(path.join(old,'BACKUP-MANIFEST.json'));
@@ -136,23 +213,23 @@ async function fixElectron(stage){
  const actual=probe(ep,['-e','console.log(process.versions.electron)'],{ELECTRON_RUN_AS_NODE:'1'});if(!actual||actual.trim()!==version)throw Error('Electron runtime version check failed: '+actual+' expected '+version);
 }
 async function sqlite(stage){const check=()=>run(electronPath(stage),['-e',"const db=new (require('better-sqlite3'))(':memory:');db.prepare('SELECT 1').get();db.close();console.log('SQLite ABI OK')"],{cwd:stage,env:{ELECTRON_RUN_AS_NODE:'1'}});try{await check();}catch{const rebuild=path.join(stage,'node_modules','@electron','rebuild','lib','cli.js');if(exists(rebuild))await run(process.execPath,[rebuild,'-f','-w','better-sqlite3'],{cwd:stage});else await run(process.execPath,[npmCli(),'exec','--offline','--','electron-rebuild','-f','-w','better-sqlite3'],{cwd:stage});await check();}}
-function runningAt(dest){if(win){const out=ps('Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | Select-Object ExecutablePath,CommandLine | ConvertTo-Json -Compress');if(out===null)throw Error('Unable to verify that OpenBuddy is closed.');try{const a=JSON.parse(out||'[]');return (Array.isArray(a)?a:[a]).some(p=>[p?.ExecutablePath,p?.CommandLine].some(v=>typeof v==='string'&&v.toLowerCase().includes(dest.toLowerCase())));}catch{throw Error('Could not inspect running OpenBuddy processes');}}
+function runningAt(dest){if(win){const out=ps('Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | Select-Object ExecutablePath,CommandLine | ConvertTo-Json -Compress');if(out===null)throw Error('Unable to verify that ZEN is closed.');try{const a=JSON.parse(out||'[]');return (Array.isArray(a)?a:[a]).some(p=>[p?.ExecutablePath,p?.CommandLine].some(v=>typeof v==='string'&&v.toLowerCase().includes(dest.toLowerCase())));}catch{throw Error('Could not inspect running ZEN processes');}}
  if(mac){const result=probe('ps',['-axo','command']);if(result===null)throw Error('Cannot inspect macOS processes');return result.split('\n').some(line=>line.includes(dest+path.sep)&&line.includes('Electron.app'));}
  for(const pid of fs.readdirSync('/proc').filter(x=>/^\d+$/.test(x))){try{const exe=fs.readlinkSync('/proc/'+pid+'/exe');if(exe.startsWith(dest+path.sep)&&exe.includes('electron'))return true;}catch{}}return false;}
 // The app must cooperate: never forcibly terminate a live agent or guess that
 // the user has no active work. Older releases lack this maintenance handshake.
 export async function requestIdleShutdown(dest,existing,{isRunning=runningAt,timeoutMs=15000,delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
  if(!isRunning(dest))return;
- if(olderThan(existing,'0.2.54'))throw Error('This older OpenBuddy version cannot accept a safe maintenance shutdown. Quit it from its tray icon once, then rerun this installer.');
- const dir=path.join(dest,'.openbuddy-maintenance');ensureDirectory(dir);const file=path.join(dir,'quit-request.json');const nonce=randomUUID();
+ if(olderThan(existing,'0.2.54'))throw Error('This older ZEN version cannot accept a safe maintenance shutdown. Quit it from its tray icon once, then rerun this installer.');
+ const dir=path.join(dest,'.zen-maintenance');ensureDirectory(dir);const file=path.join(dir,'quit-request.json');const nonce=randomUUID();
  const request={nonce,pid:process.pid,createdAt:now()};
  // Never overwrite a request belonging to another installer.
  fs.writeFileSync(file,JSON.stringify(request),{flag:'wx',mode:0o600});
- try{const end=now()+timeoutMs;while(now()<end){if(!isRunning(dest))return;await delay(250);}if(isRunning(dest))throw Error('OpenBuddy has a visible window or work in progress. Finish the work and close the window; the installer will never force-stop it.');}
+ try{const end=now()+timeoutMs;while(now()<end){if(!isRunning(dest))return;await delay(250);}if(isRunning(dest))throw Error('ZEN has a visible window or work in progress. Finish the work and close the window; the installer will never force-stop it.');}
  finally{if(json(file)?.nonce===nonce)fs.rmSync(file,{force:true});}
 }
 const base='http://127.0.0.1:11434';
-// Compatibility floor is a conservative OpenBuddy tested-baseline policy,
+// Compatibility floor is a conservative ZEN tested-baseline policy,
 // not Ollama's official minimum. Avoid upgrading compatible working services.
 export const OLLAMA_BASELINE='0.13.5';
 export function olderThan(a,b){const x=String(a||'').match(/^v?(\d+)\.(\d+)\.(\d+)/),y=String(b||'').match(/^v?(\d+)\.(\d+)\.(\d+)/);if(!x||!y)return false;for(let i=1;i<=3;i++){if(+x[i]!==+y[i])return +x[i]<+y[i];}return false;}
@@ -167,8 +244,8 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
  let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
  if(skip)return {ready:false,reason:'Model provisioning skipped',...s};
  if(hw.ramBytes<6*G)return {ready:false,reason:'Less than 6 GiB RAM; no model download attempted'};
- if(win&&fresh){modelDir=winEnvModelDir()||(exists(path.join(os.homedir(),'.ollama','models'))?path.join(os.homedir(),'.ollama','models'):path.join(path.dirname(dest),'OpenBuddy Models'));if(free(modelDir)<12*G)throw Error('Insufficient model storage; 12 GiB recommended for first setup.');fs.mkdirSync(modelDir,{recursive:true});await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:OB_MODELS,'User')"],{env:{OB_MODELS:modelDir}});process.env.OLLAMA_MODELS=modelDir;}
- if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the OpenBuddy baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'OpenBuddy Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'OpenBuddy Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
+ if(win&&fresh){modelDir=winEnvModelDir()||(exists(path.join(os.homedir(),'.ollama','models'))?path.join(os.homedir(),'.ollama','models'):path.join(path.dirname(dest),'ZEN Models'));if(free(modelDir)<12*G)throw Error('Insufficient model storage; 12 GiB recommended for first setup.');fs.mkdirSync(modelDir,{recursive:true});await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:OB_MODELS,'User')"],{env:{OB_MODELS:modelDir}});process.env.OLLAMA_MODELS=modelDir;}
+ if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
  if(!s){if(!exe)throw Error('Ollama executable not found');const managed=json(path.join(config,'ollama-runtime.json'));if(managed?.exe===exe&&managed.modelDir){process.env.OLLAMA_MODELS=managed.modelDir;modelDir=managed.modelDir;}startOllama(exe);s=await waitOllama();}
  if(olderThan(s.version,OLLAMA_BASELINE))throw Error(`Ollama ${s.version} is older than the supported project baseline ${OLLAMA_BASELINE}. The existing service was preserved.`);
  const installed=s.models.map(m=>m.name||m.model),p=modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
@@ -181,15 +258,15 @@ async function provisionLinuxOllama(dest){
  // Install an official, digest-verified upstream release into a user-writable
  // directory. Do not pipe a downloaded script into a privileged shell.
  const arch=process.arch==='x64'?'amd64':process.arch==='arm64'?'arm64':null;if(!arch)throw Error('Unsupported Linux CPU architecture');
- const r=await fetch('https://api.github.com/repos/ollama/ollama/releases/latest',{headers:{'User-Agent':'OpenBuddy-Installer'},signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Official Ollama release metadata unavailable');const release=await r.json();const asset=(release.assets||[]).find(a=>a.name===`ollama-linux-${arch}.tar.zst`||a.name===`ollama-linux-${arch}.tgz`);if(!asset||!/^sha256:[a-f0-9]{64}$/i.test(asset.digest||'')||!asset.browser_download_url?.startsWith('https://github.com/ollama/ollama/releases/download/'))throw Error('No digest-verified compatible Ollama release asset');
- const root=path.join(path.dirname(dest),'OpenBuddy Ollama');const modelDir=path.join(path.dirname(dest),'OpenBuddy Models');if(free(root)<(Number(asset.size)||0)*3+12*G)throw Error('Insufficient space for Ollama and models');fs.mkdirSync(root,{recursive:true});fs.mkdirSync(modelDir,{recursive:true});const local=fs.mkdtempSync(path.join(root,'runtime-'));const archive=path.join(local,asset.name);
+ const r=await fetch('https://api.github.com/repos/ollama/ollama/releases/latest',{headers:{'User-Agent':'ZEN-Installer'},signal:AbortSignal.timeout(30000)});if(!r.ok)throw Error('Official Ollama release metadata unavailable');const release=await r.json();const asset=(release.assets||[]).find(a=>a.name===`ollama-linux-${arch}.tar.zst`||a.name===`ollama-linux-${arch}.tgz`);if(!asset||!/^sha256:[a-f0-9]{64}$/i.test(asset.digest||'')||!asset.browser_download_url?.startsWith('https://github.com/ollama/ollama/releases/download/'))throw Error('No digest-verified compatible Ollama release asset');
+ const root=path.join(path.dirname(dest),'ZEN Ollama');const modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(root)<(Number(asset.size)||0)*3+12*G)throw Error('Insufficient space for Ollama and models');fs.mkdirSync(root,{recursive:true});fs.mkdirSync(modelDir,{recursive:true});const local=fs.mkdtempSync(path.join(root,'runtime-'));const archive=path.join(local,asset.name);
  await download(asset.browser_download_url,archive);if(await sha(archive)!==asset.digest.slice(7).toLowerCase())throw Error('Ollama release archive checksum mismatch');await run('tar',['-xf',archive,'-C',local]);fs.rmSync(archive,{force:true});const exe=path.join(local,'bin','ollama');if(!exists(exe))throw Error('Ollama binary missing after extraction');
  fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir,version:release.tag_name}));
  // Persistent user service; no elevation, no change to global services.
- const dir=path.join(os.homedir(),'.config','systemd','user');fs.mkdirSync(dir,{recursive:true});const quote=x=>'"'+x.replace(/[\\"%]/g,c=>c==='%'?'%%':'\\'+c)+'"';const unit=`[Unit]\nDescription=OpenBuddy local Ollama\n[Service]\nExecStart=${quote(exe)} serve\nEnvironment=${quote('OLLAMA_MODELS='+modelDir)}\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\nEnvironment=OLLAMA_NO_CLOUD=1\nRestart=on-failure\n[Install]\nWantedBy=default.target\n`;const unitPath=path.join(dir,'openbuddy-ollama.service');if(exists(unitPath))throw Error('Existing OpenBuddy Ollama user service found; refusing to overwrite it');fs.writeFileSync(unitPath,unit);
- try{await run('systemctl',['--user','daemon-reload']);await run('systemctl',['--user','enable','--now','openbuddy-ollama.service']);}catch(e){log('Persistent user service could not be enabled: '+e+'; will try starting Ollama for this session.');}return {exe,modelDir};
+ const dir=path.join(os.homedir(),'.config','systemd','user');fs.mkdirSync(dir,{recursive:true});const quote=x=>'"'+x.replace(/[\\"%]/g,c=>c==='%'?'%%':'\\'+c)+'"';const unit=`[Unit]\nDescription=ZEN local Ollama\n[Service]\nExecStart=${quote(exe)} serve\nEnvironment=${quote('OLLAMA_MODELS='+modelDir)}\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\nEnvironment=OLLAMA_NO_CLOUD=1\nRestart=on-failure\n[Install]\nWantedBy=default.target\n`;const unitPath=path.join(dir,'zen-ollama.service');if(exists(unitPath))throw Error('Existing ZEN Ollama user service found; refusing to overwrite it');fs.writeFileSync(unitPath,unit);
+ try{await run('systemctl',['--user','daemon-reload']);await run('systemctl',['--user','enable','--now','zen-ollama.service']);}catch(e){log('Persistent user service could not be enabled: '+e+'; will try starting Ollama for this session.');}return {exe,modelDir};
 }
-function shortcut(dest){const exe=electronPath(dest);if(win)return run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenBuddy.lnk')); $s.TargetPath=$env:OB_ELECTRON; $s.Arguments='.'; $s.WorkingDirectory=$env:OB_DEST; $s.Save()"],{env:{OB_ELECTRON:exe,OB_DEST:dest}});if(mac){const file=path.join(os.homedir(),'Desktop','OpenBuddy.command');const quote=x=>"'"+x.replace(/'/g,"'\"'\"'")+"'";fs.writeFileSync(file,'#!/bin/sh\nexec '+quote(exe)+' '+quote(dest)+'\n',{mode:0o700});fs.chmodSync(file,0o700);return;}const dir=path.join(os.homedir(),'.local','share','applications');fs.mkdirSync(dir,{recursive:true});const q=x=>'"'+x.replace(/[\\"`$]/g,'\\$&')+'"';fs.writeFileSync(path.join(dir,'openbuddy.desktop'),`[Desktop Entry]\nType=Application\nName=OpenBuddy\nExec=${q(exe)} ${q(dest)}\nTerminal=false\nCategories=Utility;\n`);}
+function shortcut(dest){const exe=electronPath(dest);if(win)return run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'ZEN.lnk')); $s.TargetPath=$env:OB_ELECTRON; $s.Arguments='.'; $s.WorkingDirectory=$env:OB_DEST; $s.Save()"],{env:{OB_ELECTRON:exe,OB_DEST:dest}});if(mac){const file=path.join(os.homedir(),'Desktop','ZEN.command');const quote=x=>"'"+x.replace(/'/g,"'\"'\"'")+"'";fs.writeFileSync(file,'#!/bin/sh\nexec '+quote(exe)+' '+quote(dest)+'\n',{mode:0o700});fs.chmodSync(file,0o700);return;}const dir=path.join(os.homedir(),'.local','share','applications');fs.mkdirSync(dir,{recursive:true});const q=x=>'"'+x.replace(/[\\"`$]/g,'\\$&')+'"';fs.writeFileSync(path.join(dir,'zen.desktop'),`[Desktop Entry]\nType=Application\nName=ZEN\nExec=${q(exe)} ${q(dest)}\nTerminal=false\nCategories=Utility;\n`);}
 // A source compilation failure is not a runtime dependency failure. Do not
 // discard working dependencies or repeat npm ci after a TypeScript error.
 export async function prepareAndBuild({compatible,checkRuntime,repairDependencies,build}) {
@@ -198,16 +275,16 @@ export async function prepareAndBuild({compatible,checkRuntime,repairDependencie
  await build();
 }
 async function main(){
- const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const hw=hardware();const registry=json(path.join(config,'installation.json'));const homeTarget=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'OpenBuddy'):mac?path.join(os.homedir(),'Library','Application Support','OpenBuddyApp'):path.join(os.homedir(),'.local','opt','OpenBuddy');
- const legacy=win?['D:\\NewOpenBuddy',homeTarget,...hw.roots.map(r=>path.join(r,'OpenBuddy'))]:['/opt/OpenBuddy',homeTarget];
+ const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const hw=hardware();const registry=json(path.join(config,'installation.json'));const homeTarget=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'ZEN'):mac?path.join(os.homedir(),'Library','Application Support','ZENApp'):path.join(os.homedir(),'.local','opt','ZEN');
+ const legacy=win?['D:\\ZEN',homeTarget,...hw.roots.map(r=>path.join(r,'ZEN'))]:['/opt/ZEN',homeTarget];
  if(!['win32','linux','darwin'].includes(hw.platform))throw Error('Unsupported platform.');
- const target=chooseDestination({explicit:arg('--destination'),registered:registry?.path,legacy,candidates:[homeTarget,...hw.roots.map(r=>path.join(r,'OpenBuddy'))],sourcePath:source});const dest=target.path;
+ const target=chooseDestination({explicit:arg('--destination'),registered:registry?.path,legacy,preferred:win?'D:\\ZEN':undefined,candidates:[homeTarget,...hw.roots.map(r=>path.join(r,'ZEN'))],sourcePath:source});const dest=target.path;
  if(canonical(dest)===canonical(source))throw Error('Run the installer from an extracted release outside the existing installation.');
- if(exists(dest)&&!emptyDir(dest)&&!isInstall(dest))throw Error('Target is not an existing OpenBuddy installation. Refusing to overwrite an unrelated folder.');
- const version=pkgAt(source).version;const existing=isInstall(dest)?pkgAt(dest).version:null;const lockVersion=json(path.join(source,'package-lock.json'))?.packages?.['']?.version;if(lockVersion!==version)throw Error('Release package and dependency lock versions disagree');const report={version,existing,destination:dest,reason:target.reason,hardware:hw,freeBytes:free(dest),runtime:{node:process.version,npm:probe(process.execPath,[npmCli(),'--version']),electron:json(path.join(source,'package-lock.json'))?.packages?.['node_modules/electron']?.version},modelRecommendation:modelPlan(hw)};
+ if(exists(dest)&&!emptyDir(dest)&&!isInstall(dest))throw Error('Target is not an existing ZEN installation. Refusing to overwrite an unrelated folder.');
+ const version=pkgAt(source).version;const existing=isInstall(dest)?pkgAt(dest).version:null;const lockVersion=json(path.join(source,'package-lock.json'))?.packages?.['']?.version;if(lockVersion!==version)throw Error('Release package and dependency lock versions disagree');const report={version,existing,destination:dest,reason:target.reason,hardware:hw,freeBytes:free(dest),runtime:{node:process.version,npm:probe(process.execPath,[npmCli(),'--version']),electron:json(path.join(source,'package-lock.json'))?.packages?.['node_modules/electron']?.version},modelRecommendation:modelPlan(hw),recoveryWorkspaces:recoveryInventory(dest,registry?.backup)};
  if(args.includes('--plan')){console.log(JSON.stringify(report,null,2));return;}
  if(existing&&existing!==version&&!args.includes('--allow-downgrade')&&version.localeCompare(existing,undefined,{numeric:true})<0)throw Error('Refusing to overwrite a newer installation with an older release.');
- if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-OPENBUDDY) to allow downloads and installation.');
+ if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-ZEN) to allow downloads and installation.');
  if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
  const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
@@ -222,13 +299,16 @@ async function main(){
   if(!exists(path.join(stage,'dist','renderer','index.html'))||pkgAt(stage).version!==version)throw Error('Build/version verification failed');log('Checking cross-platform acceptance test loader.');await run(process.execPath,acceptanceLoaderArgs(),{cwd:stage});log('Running release acceptance tests.');await run(process.execPath,acceptanceTestArgs(),{cwd:stage});await run(process.execPath,runtimeAcceptanceArgs(),{cwd:stage});
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
   const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
-  if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.openbuddy-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'OpenBuddy Data')}));names.push('.openbuddy-install.json');}
+  if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
   if(existing)await requestIdleShutdown(dest,existing);
-  const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;try{commitStage(stage,dest,backup,entries);}catch(e){rollbackComplete=e?.rollbackComplete===true;throw e;}committed=true;fs.writeFileSync(path.join(backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,previousVersion:existing,installedVersion:version,entries,createdAt:new Date().toISOString()},null,2));
-  fs.writeFileSync(path.join(config,'installation.json'),JSON.stringify({path:dest,version,backup,log:logFile}));
+  const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
+  try {
+   installStage({stage,dest,backup,entries,existing,version,registryFile:path.join(config,'installation.json'),logFile});
+  } catch(e) { rollbackComplete=e?.rollbackComplete===true; throw e; }
+  committed=true;
   if(existing)try{if(retireRegisteredBackup(registry,dest,backup))log('Retired the previous registered rollback backup.');}catch(e){log('Previous backup cleanup skipped: '+String(e));}
   try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
-  log(`OpenBuddy ${version} installed. Previous version backup: ${backup}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
+  log(`ZEN ${version} installed. Previous version backup: ${existing?backup:'none (fresh installation)'}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
   if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
  }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});}}
 }

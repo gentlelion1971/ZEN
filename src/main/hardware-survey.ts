@@ -1,7 +1,7 @@
 // First-run hardware survey + automatic model selection (v0.2.25).
 //
 // User call (2026-11-29): qwen3:8b is not good, qwen3:14b is good — 14b
-// should be the default. Better: OpenBuddy should ALWAYS evaluate first —
+// should be the default. Better: ZEN should ALWAYS evaluate first —
 // check the computer (OS, hardware condition, GPU installed + capability,
 // CPU + RAM, disks + which disk has most free space), then automatically
 // select the appropriate model. Create the needed folders, write all this
@@ -35,7 +35,7 @@
 //   untrustworthy and recorded as unknown). No GPU at all is recorded
 //   plainly, never as an error.
 // - Folders: the survey creates the needed folders through the existing
-//   resolveOutputFolder() ("OpenBuddy Files" on the disk with the most
+//   resolveOutputFolder() ("ZEN Files" on the disk with the most
 //   free space, v0.2.23 rule) and the app data dir; the full result is
 //   written to setup-log.txt in plain readable lines, and a one-or-two-line
 //   summary is shown in the UI.

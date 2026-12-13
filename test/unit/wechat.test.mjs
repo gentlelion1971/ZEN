@@ -166,15 +166,15 @@ test('buildClientVersion encodes 0x00MMNNPP', () => {
   assert.equal(buildClientVersion('0.0.0'), 0);
 });
 
-test('sanitizeBotAgent falls back to OpenBuddy and keeps valid tokens', () => {
-  assert.equal(sanitizeBotAgent(undefined), 'OpenBuddy');
-  assert.equal(sanitizeBotAgent(''), 'OpenBuddy');
-  assert.equal(sanitizeBotAgent('OpenBuddy/0.2.38'), 'OpenBuddy/0.2.38');
-  assert.equal(sanitizeBotAgent('not a token'), 'OpenBuddy');
+test('sanitizeBotAgent falls back to ZEN and keeps valid tokens', () => {
+  assert.equal(sanitizeBotAgent(undefined), 'ZEN');
+  assert.equal(sanitizeBotAgent(''), 'ZEN');
+  assert.equal(sanitizeBotAgent('ZEN/0.2.38'), 'ZEN/0.2.38');
+  assert.equal(sanitizeBotAgent('not a token'), 'ZEN');
 });
 
 test('buildBaseInfo carries the channel version and bot agent', () => {
-  assert.deepEqual(buildBaseInfo('0.2.38'), { channel_version: '0.2.38', bot_agent: 'OpenBuddy' });
+  assert.deepEqual(buildBaseInfo('0.2.38'), { channel_version: '0.2.38', bot_agent: 'ZEN' });
   assert.deepEqual(buildBaseInfo('0.2.38', 'MyApp/1.0'), { channel_version: '0.2.38', bot_agent: 'MyApp/1.0' });
 });
 
@@ -290,7 +290,7 @@ test('sendTextMessage posts the bot message shape', async () => {
     { baseUrl: ILINK_BASE_URL, token: 'tok', to: 'sender-1', text: 'hi there', contextToken: 'ctx-1' },
   );
   assert.equal(res.serverMessageId, '2000000000000000002');
-  assert.ok(res.messageId.startsWith('openbuddy-weixin-'));
+  assert.ok(res.messageId.startsWith('zen-weixin-'));
   assert.ok(seen[0].url.endsWith('/ilink/bot/sendmessage'));
   const body = JSON.parse(seen[0].init.body);
   assert.equal(body.msg.from_user_id, '');
@@ -534,7 +534,7 @@ test('adapter sendText requires a connection and posts the message', async () =>
 // ---- Allowlist store ---------------------------------------------------------
 
 test('channel store: account and allowlist round-trip', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-wechat-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-wechat-test-'));
   initDb(dir);
   assert.equal(getChannelAccount('wechat'), undefined);
   const saved = saveChannelAccount({

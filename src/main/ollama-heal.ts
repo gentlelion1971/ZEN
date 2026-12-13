@@ -2,7 +2,7 @@
 //
 // Fresh-machine failure (user screenshot, second PC, 2026-11-29): the
 // selected chat model was not installed there, so the turn died with a
-// raw "Error: Ollama chat failed (404)". Product principle: OpenBuddy
+// raw "Error: Ollama chat failed (404)". Product principle: ZEN
 // solves it on its own instead of asking the user to step in. So before
 // a chat turn runs, this module makes sure the model is usable:
 //   1. Ollama not running -> start it (ollama serve) and wait for it.
@@ -266,7 +266,7 @@ export async function ensureChatModelReady(
     onProgress('Ollama is not running — starting it…', null);
     if (!startServer()) {
       throw new Error(
-        "Ollama isn't running, and I couldn't start it automatically. Start Ollama and try again — or restart OpenBuddy.",
+        "Ollama isn't running, and I couldn't start it automatically. Start Ollama and try again — or restart ZEN.",
       );
     }
     const ok = await deps.waitForOllama(WAIT_FOR_OLLAMA_MS, (p) =>
@@ -275,13 +275,13 @@ export async function ensureChatModelReady(
     checkAborted();
     if (!ok) {
       throw new Error(
-        "Ollama didn't start in time. Start Ollama and try again — or restart OpenBuddy.",
+        "Ollama didn't start in time. Start Ollama and try again — or restart ZEN.",
       );
     }
     status = await deps.checkOllama();
     if (!status.available) {
       throw new Error(
-        "Ollama isn't answering. Start Ollama and try again — or restart OpenBuddy.",
+        "Ollama isn't answering. Start Ollama and try again — or restart ZEN.",
       );
     }
   }

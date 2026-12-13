@@ -1,6 +1,6 @@
 // Plain-language translations for model download/pull failures.
 // An ordinary user must never see a raw network error ("dial tcp
-// 104.18.17.170:443: i/o timeout") dumped in the chat — OpenBuddy is the
+// 104.18.17.170:443: i/o timeout") dumped in the chat — ZEN is the
 // agent that takes care of downloads in the background, so it must say
 // what happened in plain English and what it is doing about it. The raw
 // error still goes to setup-log.txt for diagnosis, never to the user.
@@ -23,7 +23,7 @@ export interface PlainDownloadError {
 }
 
 /** Classify a download/pull failure and translate it into plain English.
- *  `context` is 'background' when OpenBuddy is downloading on its own
+ *  `context` is 'background' when ZEN is downloading on its own
  *  (it can promise to keep trying) and 'foreground' when the user
  *  explicitly clicked Download (it must ask them to try again instead). */
 export function describeDownloadError(error: unknown, context: 'background' | 'foreground' = 'background'): PlainDownloadError {

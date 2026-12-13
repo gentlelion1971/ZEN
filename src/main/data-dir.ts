@@ -1,6 +1,6 @@
-// Movable data directory (v0.2.31): OpenBuddy's data used to live
+// Movable data directory (v0.2.31): ZEN's data used to live
 // only at the Electron default (C:\Users\<user>\AppData\Roaming\
-// local-agent-app\) — several GB (SD model ~4 GB, torch ~2.5 GB,
+// zen-desktop\) — several GB (SD model ~4 GB, torch ~2.5 GB,
 // voice models) and growing, and a full C: risks Windows itself.
 // The user asked for a dedicated directory on another disk.
 //
@@ -17,7 +17,7 @@
 //   and only then does the app restart. A failed or interrupted move
 //   never loses data — the pointer is written last, and the old
 //   directory stays usable until then.
-// - The "OpenBuddy Files" output folder already lives on the
+// - The "ZEN Files" output folder already lives on the
 //   most-free disk (v0.2.23) — it stays where it is; only its pointer
 //   (output-folder.json, inside the data dir) moves with the data.
 // - Honest limit: the move requires an app restart.
@@ -33,7 +33,7 @@ export const DATA_LOCATION_FILE = 'data-location.json';
 /** Note left in the old directory after a move. */
 export const MOVED_NOTE_FILE = 'MOVED-TO.txt';
 /** Folder name for the suggested data location. */
-export const DATA_DIR_NAME = 'OpenBuddy Data';
+export const DATA_DIR_NAME = 'ZEN Data';
 /** Free-space margin the target drive must have above the data size. */
 export const MOVE_FREE_MARGIN_BYTES = 100 * 1024 * 1024;
 

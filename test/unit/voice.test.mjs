@@ -71,7 +71,7 @@ test('piperModelFileNames: each voice needs its .onnx model and .onnx.json confi
 });
 
 test('missingPiperModelFiles: empty dir reports all four files; full dir reports none', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-voice-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-voice-test-'));
   try {
     assert.deepEqual(missingPiperModelFiles(dir), piperModelFileNames());
     for (const name of piperModelFileNames()) fs.writeFileSync(path.join(dir, name), 'x');
@@ -108,7 +108,7 @@ test('logSetup: appends a timestamped line to setup-log.txt in the app data dir'
 // installed" in every packaged build even though the install had succeeded.
 // These tests pin the resourcesPath-first order with fake layouts.
 function makeSidecarLayout({ inResources, inAppPath }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-sidecar-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-sidecar-test-'));
   const resourcesPath = path.join(dir, 'resources');
   const appPath = path.join(dir, 'app.asar');
   if (inResources) {
@@ -219,7 +219,7 @@ test('parseVoiceCheckOutput: unusable output stays a plain failure', () => {
 
 test('describeTranscribeError: the PyAV 19 metadata_errors TypeError becomes plain language', () => {
   const raw = new Error(
-    "Could not transcribe C:\\Users\\example-user\\AppData\\Roaming\\local-agent-app\\voice\\rec-1.webm (is it a wav/webm/mp3 file?): open() got an unexpected keyword argument 'metadata_errors'",
+    "Could not transcribe C:\\Users\\example-user\\AppData\\Roaming\\zen-desktop\\voice\\rec-1.webm (is it a wav/webm/mp3 file?): open() got an unexpected keyword argument 'metadata_errors'",
   );
   const msg = describeTranscribeError(raw);
   assert.match(msg, /audio library \(PyAV 19\) is too new/);

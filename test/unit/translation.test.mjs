@@ -270,7 +270,7 @@ test('ollamaChatStream sends num_ctx 8192 (v0.2.37) — the old code sent no opt
 });
 
 test('trimHistoryForContext: keeps the system prompt + the current message, drops the oldest first', () => {
-  const system = { role: 'system', content: 'You are OpenBuddy.' };
+  const system = { role: 'system', content: 'You are ZEN.' };
   const mk = (n) => ({ role: n % 2 === 0 ? 'user' : 'assistant', content: `message ${n} `.repeat(200) });
   const messages = [system, ...Array.from({ length: 20 }, (_, i) => mk(i))];
   const trimmed = trimHistoryForContext(messages, { numCtx: 8192, replyReserveTokens: 1500 });
@@ -289,7 +289,7 @@ test('trimHistoryForContext: keeps the system prompt + the current message, drop
 });
 
 test('store.listMessages returns the MOST RECENT messages, in order (v0.2.37)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-translation-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-translation-test-'));
   const db = initDb(dir);
   const chat = createChat('long chat', null);
   for (let i = 0; i < 65; i++) addMessage(chat.id, i % 2 === 0 ? 'user' : 'assistant', `msg-${i}`);

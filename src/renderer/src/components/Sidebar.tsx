@@ -300,7 +300,7 @@ export default function Sidebar({ view, onNavigate, selectedChatId, selectedProj
           smile — is actually visible; click it to see it large. */}
         <Avatar imageUrl={avatarUrl} size={64} activity={avatarActivity} mouthLevelRef={mouthLevelRef} />
         <div className="brand-text">
-          <h1>OpenBuddy</h1>
+          <h1>ZEN</h1>
         </div>
       </div>
       {modelLabel && (
