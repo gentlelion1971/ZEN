@@ -23,10 +23,17 @@ export function defaultBrowser(label: string) {
   return ['defaultbrowser', 'browser', 'webbrowser', 'defaultwebbrowser'].includes(key(label));
 }
 
+export class UnrequestedBrowser extends Error {
+  constructor() {
+    super('I didn’t open anything. I can explain concepts, translate text, analyze photos, draw pictures, and help with desktop tasks. To open a website, include its full URL.');
+  }
+}
+
 // Validate the arguments of an already selected single action. A literal URL or
 // named browser lost by the planner must never turn into a default-browser open.
 export function validateBrowserArguments(request: string, application?: string, target?: string) {
   const literals = request.match(/https?:\/\/[^\s<>"'，。]+/gi) ?? [];
+  if (target && !literals.length) throw new UnrequestedBrowser();
   if (literals.length) {
     if (literals.length !== 1 || !target) throw Error('Preserve the exact single URL as computer_open target.');
     const literal = literals[0];
@@ -34,9 +41,12 @@ export function validateBrowserArguments(request: string, application?: string, 
       throw Error('The website target differs from the requested URL.');
   }
   const labels = request.replace(/https?:\/\/\S+/gi, ' ');
+  if (application && defaultBrowser(application) && !target && !/\bbrowser\b|浏览器|瀏覽器/i.test(labels))
+    throw new UnrequestedBrowser();
   for (const b of browsers) {
-    const explicit = [b.name, ...b.aliases].some(n =>
-      new RegExp('\\b' + n + '\\b', 'i').test(labels));
+    const explicit = [b.name, b.exe, ...b.aliases].some(n =>
+      new RegExp('\\b' + n.replace('.', '\\.') + '\\b', 'i').test(labels));
+    if (!explicit && application && browserIdentity(application) === b) throw new UnrequestedBrowser();
     if (explicit && (!application || browserIdentity(application) !== b))
       throw Error('Preserve the explicitly named browser in application: ' + b.name);
   }

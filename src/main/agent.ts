@@ -127,7 +127,9 @@ export function buildSystemPrompt(
   return lines.join('\n');
 }
 
+import { parseNativeAction } from './native-action.js';
 export interface AgentRunOptions {
+  currentRequest?: string;
   model: string;
   /** Chat id, for the diagnostics log only (never sent to the model). */
   chatId?: string;
@@ -312,6 +314,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         opts.signal?.throwIfAborted();
         try {
           const toolStart = Date.now();
+          if (def.name === 'computer_open' || def.name === 'computer_launch_app')
+            parseNativeAction({...args, name:def.name}, opts.currentRequest ?? '');
           const result = await def.handler(args, ctx);
           recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
           opts.onToolResult?.(def.name,args,result);

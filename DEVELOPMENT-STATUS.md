@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — capability questions
+
+Blocked model-supplied browser destinations absent from the current request in native planning and agent dispatch. Guide general capability questions to text examples. Main build, 91 selected unit checks and 19 runtime checks passed locally. No new tests added. Windows desktop behavior with live Ollama remains unverified. Next check Windows CI and desktop launch behavior.
+
 ## Handoff baseline
 
 - Application baseline: develop commit 77b2356b4694132226d8edca443ed09db4e3ff0d, app version 0.2.57.

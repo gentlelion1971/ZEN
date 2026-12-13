@@ -2197,6 +2197,7 @@ async function fetchEmailContent(
   }
 }
 
+import { UnrequestedBrowser } from './browser-launch.js';
 import { semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
@@ -2387,10 +2388,10 @@ async function handleChatSend(
     planningLog.push('Selected content: '+(executionSources.map(e=>`${e.ref} (${e.role}, ${e.attachment?.filename??'text'}, message ${e.messageId})`).join('; ')||'none'));
     if (semantic.preference) { conversationLanguage = semantic.preference; store.setSetting(languageKey, conversationLanguage); }
   } catch(e) {
-    if(e instanceof TranslationClarification && !controller.signal.aborted){
+    if((e instanceof TranslationClarification || e instanceof UnrequestedBrowser) && !controller.signal.aborted){
       try {
         store.addMessage(chatId,'assistant',e.message);
-        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'translate',thinking:false,model:skillModel,reason:'Translation needs clarification'},turnStartedAt);
+        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
         trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');
         getTraceStore().recordTurn(trace);emitTrace(trace);
@@ -3278,7 +3279,8 @@ async function handleChatSend(
       projectId: chat.projectId,
       permissions,
       messages,
-      tools: (source === 'local' && !remote ? ALL_TOOLS : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||kind==='computer'||kind==='web'),
+      currentRequest: text,
+      tools: (source === 'local' && !remote ? ALL_TOOLS : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
       onToken: (token) => {
         if (checkAction) return;
         streamed += token;

@@ -16,16 +16,16 @@ export function parseNativeAction(value: unknown, request?: string): NativeActio
   if (a.target !== undefined) {
     const target = classifyOpenTarget(a.target);
     if (target.kind === 'website') {
-      if (request) validateBrowserArguments(request, application, target.value);
+      if (request !== undefined) validateBrowserArguments(request, application, target.value);
       return { name: 'computer_open', target: target.value, ...(application && { application }) };
     }
     if (application || a.name === 'computer_launch_app') throw Error('A browser application requires a website target.');
     if (target.kind === 'document') return { name: a.name, target: target.value };
-    if (request) validateBrowserArguments(request, target.value);
+    if (request !== undefined) validateBrowserArguments(request, target.value);
     return { name: 'computer_launch_app', application: target.value };
   }
   if (!application || a.name !== 'computer_launch_app') throw Error('Invalid native action arguments');
-  if (request) validateBrowserArguments(request, application);
+  if (request !== undefined) validateBrowserArguments(request, application);
   return { name: a.name, application };
 }
 export const nativeActionSchema = {
