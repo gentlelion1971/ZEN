@@ -32,3 +32,7 @@ Read AGENTS.md and docs/ZEN-0.3.0-BRIEF.md in full. Preserve any current work. I
 ### Restart from the feature branch
 
 Fetch origin and inspect git status before switching. Resume feature/zen-integrated-preview at its latest commit, keeping any local changes. Read AGENTS.md and the linked brief. Check the newest PR workflow jobs first, fix failures, then run npm run build, node scripts/acceptance-tests.mjs and npm run test:unit. Run bash scripts/test-desktop-x11.sh with the listed X11 dependencies. Continue with [known issues](docs/KNOWN-ISSUES.md) and [acceptance criteria](docs/ACCEPTANCE-CRITERIA.md), especially startup model policy, effect tracking, physical Windows and GPU evidence. Do not tag stable or merge to main.
+
+### Startup and diagnostics checkpoint after 495597b
+
+Application run 49054844243 finished successfully on Windows, Linux and macOS. Removed the startup path that could pull missing weights before setup. The optional warm-up checks local residency, free host memory and installed size, yields to a new turn, then confirms residency. Reused the installed-model inventory for executor selection, supplied verified application identity to the full prompt, and removed arbitrary tool error strings from agent event logs. Local build, 850 unit tests and 165 acceptance/runtime checks passed. The proxy preload used for OCR adds stderr warnings to child processes, so run acceptance with NODE_OPTIONS unset. Next, validate the cross-platform first-run installer and repeat packaged smoke.

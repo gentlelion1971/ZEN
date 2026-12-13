@@ -207,7 +207,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       chatId: opts.chatId ?? null,
       projectId: opts.projectId,
       toolCalls: toolCallCount,
-      lastError: lastToolError,
+      lastError: lastToolError ? 'tool_failed' : null,
     });
   };
   const recordToolResult = (toolName: string, ok: boolean, error?: string, durationMs?: number): void => {
@@ -219,7 +219,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       projectId: opts.projectId,
       tool: toolName,
       ok,
-      error: error ?? null,
+      error: ok ? null : 'tool_failed',
+      durationMs,
     });
     // Activity trace (v0.2.24): one event per tool call, never with
     // arguments or results — name, ok/failed and duration only.
