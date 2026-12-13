@@ -484,12 +484,12 @@ export async function downloadImageModelFile(
   let stallTimer: NodeJS.Timeout | null = null;
   const armStallTimer = (): void => {
     if (stallTimer) clearTimeout(stallTimer);
+    // Keep the deadline alive even when a stalled stream has no active handles.
     stallTimer = setTimeout(() => {
       controller.abort(
         new Error(`The download timed out — no data arrived for ${Math.round(stallTimeoutMs / 1000)} seconds.`),
       );
     }, stallTimeoutMs);
-    stallTimer.unref?.();
   };
   try {
     armStallTimer();

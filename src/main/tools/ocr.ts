@@ -123,7 +123,9 @@ async function getWorker(): Promise<Worker> {
         'or run the first-run setup again — it needs internet once, then works offline.',
     );
   }
-  const options: { langPath: string; gzip: boolean; workerPath?: string } = {
+  const options: Parameters<typeof createWorker>[2] = {
+    // Setup already stores the data locally. Never load or write a second copy in the working directory.
+    cacheMethod: 'none',
     langPath: ocrDataDir(),
     gzip: false,
   };

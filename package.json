@@ -49,7 +49,7 @@
     "dist:win:installer": "electron-builder --win nsis",
     "start": "electron .",
     "test:smoke": "node scripts/smoke-test.mjs",
-    "test:unit": "node --test --experimental-loader ./test/unit/loader.mjs test/unit/*.test.mjs",
+    "test:unit": "node --experimental-strip-types --test --import=./test/unit/register.mjs test/unit/*.test.mjs",
     "typecheck": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json",
     "maintenance:plan": "node scripts/install-manager.mjs --plan",
     "test:maintenance": "node --test test/maintenance/*.test.mjs",

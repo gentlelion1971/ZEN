@@ -297,15 +297,19 @@ export async function translateTextChunked(opts: TranslateChunkedOptions): Promi
       ],
       opts.signal,
     );
-    let content = '';
-    for (let attempt=0; attempt<2; attempt++) {
+    let cleaned: string;
+    for (let attempt = 0; ; attempt++) {
       opts.signal?.throwIfAborted();
-      try { content=checkTranslationOutput(await run(),chunks[i].text); break; }
-      catch(e) { if(attempt===1 || opts.signal?.aborted) throw e; }
-    }
-    const cleaned = String(content ?? '').trim();
-    if (!cleaned) {
-      throw new Error(`Translation of part ${i + 1} of ${chunks.length} came back empty.`);
+      try {
+        cleaned = checkTranslationOutput(await run(), chunks[i].text);
+        opts.signal?.throwIfAborted();
+        break;
+      } catch (cause) {
+        opts.signal?.throwIfAborted();
+        if (attempt === 0) continue;
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`Translation of part ${i + 1} of ${chunks.length} failed: ${detail}`, { cause });
+      }
     }
     translated.push({ text: cleaned, breakAfter: chunks[i].breakAfter });
     const separatorBefore = i === 0 ? '' : chunks[i - 1].breakAfter === 'paragraph' ? '\n\n' : ' ';

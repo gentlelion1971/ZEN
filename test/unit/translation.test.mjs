@@ -199,16 +199,43 @@ test('translateTextChunked: per-chunk calls with the tight prompt, joined in ord
   assert.ok(result.translation.startsWith('[ZH] Part 1. The'));
 });
 
-test('translateTextChunked: an empty chunk reply throws instead of silently dropping a part', async () => {
-  let n = 0;
-  const fakeChat = async () => {
-    n += 1;
-    return n === 2 ? '   ' : '翻译好的部分。';
-  };
+test('translateTextChunked retries the same empty part once and emits it only once', async () => {
+  const requests = [];
+  const emitted = [];
+  const result = await translateTextChunked({
+    model: 'mock', text: longEnglishText(2500), targetLanguage: 'Chinese',
+    chat: async messages => {
+      requests.push(messages[1].content);
+      return requests.length === 2 ? '   ' : '翻译好的部分。';
+    },
+    onChunk: (_, index) => emitted.push(index),
+  });
+  assert.ok(result.chunks > 1);
+  assert.equal(requests.length, result.chunks + 1);
+  assert.equal(requests[1], requests[2]);
+  assert.deepEqual(emitted, Array.from({ length: result.chunks }, (_, i) => i));
+});
+
+test('translateTextChunked reports the failed part after two empty replies', async () => {
+  let calls = 0;
   await assert.rejects(
-    translateTextChunked({ model: 'qwen3:14b', text: longEnglishText(2500), targetLanguage: 'Chinese', chat: fakeChat }),
-    /part 2 of/,
+    translateTextChunked({
+      model: 'mock', text: longEnglishText(2500), targetLanguage: 'Chinese',
+      chat: async () => ++calls === 1 ? '翻译好的部分。' : '   ',
+    }),
+    /part 2 of .*Empty translation/,
   );
+  assert.equal(calls, 3);
+});
+
+test('translateTextChunked discards a reply received after cancellation', async () => {
+  const controller = new AbortController();
+  const reason = new Error('Stopped');
+  await assert.rejects(translateTextChunked({
+    model: 'mock', text: 'Hello', targetLanguage: 'Chinese', signal: controller.signal,
+    chat: async () => { controller.abort(reason); return '你好'; },
+    onChunk: () => assert.fail('published a cancelled reply'),
+  }), error => error === reason);
 });
 
 test('ollamaChatStream sends num_ctx 8192 (v0.2.37) — the old code sent no options at all', async () => {

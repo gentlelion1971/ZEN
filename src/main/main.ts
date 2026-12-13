@@ -1,4 +1,4 @@
-import {fastResponse,warmFastModel} from './fast-response.js';
+import { tryWarmResponse } from './fast-response.js';
 import {setProcessDiagnosticsSink} from './background-process.js';
 import {desktopTools} from './tools/desktop.js';
 import {guiTools} from './tools/gui.js';
@@ -2310,8 +2310,10 @@ async function handleChatSend(
   // A small, tool-free semantic response can finish a self-contained local request.
   // Keep the existing planner as the fallback for every uncertain or action request.
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
-    const warm=await warmFastModel(ollamaBaseUrl(),residentTag,model,controller.signal);
-    const direct=warm?await fastResponse(ollamaBaseUrl(),warm.model,text,conversationLanguage,controller.signal,fetch,{appVersion:app.getVersion(),selectedModel:model},warm.contextLength):null;
+    const direct = await tryWarmResponse(
+      ollamaBaseUrl(), residentTag, {appVersion: app.getVersion(), selectedModel: model},
+      text, conversationLanguage, controller.signal,
+    );
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct){
       try {

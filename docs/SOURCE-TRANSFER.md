@@ -1,4 +1,6 @@
-# One-time source migration
+# One-time source migration (historical)
+
+The application source is already on `develop`. Do not repeat the archive upload. The following notes describe the original transfer procedure.
 
 The development container cannot reach GitHub directly to run git push. The connected GitHub API supports individual file writes, not direct transfer of a local binary archive. The initial runtime code and tests are already committed to develop.
 

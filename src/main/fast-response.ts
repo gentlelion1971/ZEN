@@ -6,38 +6,58 @@ const format={type:'object',required:['mode'],properties:{mode:{enum:['respond',
 function localBase(base:string):string|null {
   try {const url=new URL(base);return ['http:','https:'].includes(url.protocol)&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search&&!url.hash?base.replace(/\/$/,''):null;}catch{return null;}
 }
+function eligible(request: string, language: string): boolean {
+  return request.length <= 1200 && language.length <= 80 && request.trim().length > 0;
+}
+
+export async function tryWarmResponse(
+  base: string, resident: string | undefined, identity: FastIdentity,
+  request: string, language: string, signal: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<FastResponse | null> {
+  if (!eligible(request, language)) return null;
+  const started = performance.now();
+  const warm = await warmFastModel(base, resident, identity.selectedModel, signal, fetcher);
+  if (!warm) return null;
+  const reply = await fastResponse(base, warm.model, request, language, signal, fetcher, identity, warm.contextLength);
+  return reply ? { ...reply, elapsedMs: Math.round(performance.now() - started) } : null;
+}
+
 // Query actual running models via HTTP. A remembered tag does not prove residency.
 export async function warmFastModel(base:string, resident:string|undefined, selected:string, signal:AbortSignal,fetcher:typeof fetch=fetch):Promise<WarmModel|null>{
   const local=localBase(base);if(!local||signal.aborted)return null;
   try {
-    const response=await fetcher(local+'/api/ps',{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(1200)])});
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(1200)]);
+    const response = await fetcher(local + '/api/ps', {redirect: 'error', signal: deadline});
     if(!response.ok)return null;
     const data=await response.json() as {models?:{name?:string;model?:string;context_length?:number}[]};
+    if (deadline.aborted) return null;
     for(const tag of [resident,selected]) {
       if(!tag)continue;
       const found=data.models?.find(m=>(m.name??m.model)===tag);
       if(!found)continue;
       const c=found.context_length;
-      const contextLength=typeof c==='number'&&Number.isSafeInteger(c)&&c>=1024&&c<=131072?c:(tag===resident?2048:8192);
-      return {model:tag,contextLength};
+      // Guessing a different context size can force Ollama to reload the model.
+      if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 1024 || c > 131072) continue;
+      return {model: tag, contextLength: c};
     }
   }catch{/* Do not cold-start a second model on a failed probe. */}
   return null;
 }
 export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048):Promise<FastResponse|null> {
-  if(!request.trim()||request.length>1200||!model||language.length>80||signal.aborted)return null;
+  if(!eligible(request, language)||!model||signal.aborted)return null;
   const local=localBase(base);if(!local)return null;
   const started=performance.now();
   try {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
     const response=await fetcher(local+'/api/chat',{
-      method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(6000)]),
+      method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[
         {role:'system',content:'You are a read-only conversational front desk. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a short answer ONLY for an unmistakably self-contained social exchange or simple stable factual question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request, ambiguous reference, preference change, complex or high-stakes question, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user',runtime:identity?{application:'ZEN',version:identity.appVersion,answeringModel:model,selectedModel:identity.selectedModel}:undefined})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
     const result=await response.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string};
-    if(result.error||result.done!==true||result.done_reason==='length')return null;
+    if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
     const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
     if(decision?.mode==='identity'&&identity){
