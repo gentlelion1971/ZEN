@@ -1,3 +1,5 @@
+import {browserIdentity} from './browser-launch.js';
+import {parseNativeAction} from './native-action.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {localBase, fastResponse, warmFastModel, type FastIdentity, type FastResponse} from './fast-response.js';
 import {processDiagnostics} from './background-process.js';
@@ -8,9 +10,30 @@ export interface LocalTurn {
 }
 
 type Move = {name:'computer_mouse_move';x:number;y:number};
-type LocalResult = FastResponse & {move?:Move; denied?:boolean};
+type Navigate = {name:'computer_open';target:string;application?:string};
+type LocalResult = FastResponse & {navigate?:Navigate;move?:Move; denied?:boolean};
 const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
   properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
+
+const navigateSchema={type:'object',required:['name','target','request'],additionalProperties:false,
+  properties:{name:{enum:['computer_open']},target:{type:'string'},application:{type:'string'},request:{type:'string'}}};
+
+function validateNavigation(raw:unknown,text:string):Navigate|undefined {
+  const value=raw as {mode?:string;call?:Navigate & {request:string}};
+  const call=value?.call;
+  if(value?.mode!=='call'||Object.keys(value).length!==2||call?.name!=='computer_open'||
+     call.request!==text||Object.keys(call).some(k=>!['name','target','request','application'].includes(k))||
+     typeof call.target!=='string'||!/^https?:\/\//i.test(call.target)||!text.includes(call.target))return;
+  try {
+    const action=parseNativeAction(call,text);
+    if(action?.name!=='computer_open'||action.target!==call.target)return;
+    if(action.application){
+      const outside=text.replace(call.target,' ');
+      if(!browserIdentity(action.application)||!outside.toLowerCase().includes(action.application.toLowerCase()))return;
+    }
+    return {name:'computer_open',target:call.target,...(action.application?{application:action.application}:{})};
+  } catch {return;}
+}
 
 // A proposal carries no execution authority. Only accept one absolute pair
 // present in the current message, in order, without additional parameters.
@@ -55,16 +78,19 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
           : `Recorded ${events.length} direct-child events in ZEN. This cannot rule out descendant processes or establish system stability.`;
         return {kind:'completed',value:{answer,model:selected,elapsedMs:Math.round(performance.now()-started),diagnostics:true}};
       }
-      let proposed=false, move:Move|undefined;
+      const website=/https?:\/\//i.test(text);
+      let proposed=false, move:Move|undefined, navigate:Navigate|undefined;
       const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192,{
-        schema:moveSchema,
-        instruction:' Use mode call with call {name:"computer_mouse_move",x,y,request} only for a direct, explicit command to move the pointer to a single absolute x,y pair. Copy request verbatim. Never call for examples, negation, questions, relative moves, multiple steps or ambiguity. Omit call for all other modes.',
-        propose:value=>{proposed=true;move=validateMove(value,text);},
+        schema:website?navigateSchema:moveSchema,
+        instruction:website
+          ? ' Use mode call with call {name:"computer_open",target,request,application?} only for an explicit command to open one literal HTTP(S) URL. Copy the entire request and URL exactly. Include application only for a named browser, copied exactly. Never call for questions, quotations, examples, negation, ambiguity or multiple steps. Otherwise omit call.'
+          : ' Use mode call with call {name:"computer_mouse_move",x,y,request} only for a direct, explicit command to move the pointer to a single absolute x,y pair. Copy request verbatim. Never call for examples, negation, questions, relative moves, multiple steps or ambiguity. Omit call for all other modes.',
+        propose:value=>{proposed=true;if(website)navigate=validateNavigation(value,text);else move=validateMove(value,text);},
       });
       if(proposed){
-        const denied=/^(zh|Chinese|中文)/i.test(language)?'无法确认坐标，未移动鼠标。':'I could not verify the coordinates. I did not move the cursor.';
+        const denied=/^(zh|Chinese|中文)/i.test(language)?'无法确认操作参数，未执行操作。':'I could not verify the requested action. No action was taken.';
         return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
-          ...(move?{move,answer:''}:{denied:true,answer:denied})}};
+          ...(navigate?{navigate,answer:''}:move?{move,answer:''}:{denied:true,answer:denied})}};
       }
       if (result?.diagnostics) {diagnostics=true;return {kind:'continue'};}
       return {kind:'completed',value:result?{...result,elapsedMs:Math.round(performance.now()-started)}:null};

@@ -2295,9 +2295,9 @@ async function handleChatSend(
       text,language:conversationLanguage,signal:controller.signal,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
-    if(direct?.move){
-      directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',requiredEffects:['move'],
-        nativeAction:direct.move,plannerModel:direct.model};
+    if(direct?.move || direct?.navigate){
+      directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',requiredEffects:direct.navigate?['navigate']:['move'],
+        nativeAction:direct.navigate ?? direct.move,plannerModel:direct.model};
     } else if(direct){
       try {
         if(chat.title==='New chat')store.renameChat(chatId,text.slice(0,48));

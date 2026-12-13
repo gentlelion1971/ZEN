@@ -91,3 +91,29 @@ test('picture actions require full current instructions and matching operation',
     ['Draw again','image_repeat','Draw again',true,'image_repeat',true],
   ]) assert.equal(await imageToolRequest({...input,text,fetcher:async()=>reply({tool,instruction})},active,expected),ok?text:null);
 });
+
+test('single-call browser proposals preserve destination and explicit browser',async()=>{
+  const url='https://example.org/a?q=1#section';
+  for(const [text,extra,ok] of [
+    ['Open '+url,{},true],
+    ['Open '+url+' in Edge',{application:'Edge'},true],
+    ['Open '+url+' in Edge',{},false],
+    ['Open '+url,{application:'Chrome'},false],
+    ['Open '+url+' in Edge',{application:'Chrome'},false],
+    ['Open '+url,{target:'https://example.org/a'},false],
+    ['Open '+url,{target:'/tmp/book.pdf'},false],
+    ['Open '+url+' and '+url,{},false],
+    ['Open '+url,{click:true},false],
+  ]){
+    let calls=0;
+    const result=await localTurn({...input,text,fetcher:async(endpoint,opts)=>{
+      if(endpoint.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
+      calls++;
+      assert.deepEqual(JSON.parse(opts.body).format.properties.call.properties.name.enum,['computer_open']);
+      return reply({mode:'call',call:{name:'computer_open',request:text,target:url,...extra}});
+    }});
+    assert.equal(calls,1);
+    if(ok)assert.deepEqual(result.navigate,{name:'computer_open',target:url,...extra});
+    else {assert.equal(result.denied,true);assert.equal(result.navigate,undefined);}
+  }
+});
