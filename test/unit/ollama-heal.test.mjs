@@ -316,3 +316,30 @@ test('heal: a load that fails twice with a 404 throws the plain not-loaded messa
     },
   );
 });
+
+test('residency and empty load use the same configured server as chat', async () => {
+  const {realHealDeps} = await import('../../dist/main/ollama-heal.js');
+  const original = globalThis.fetch;
+  const host = process.env.OLLAMA_HOST;
+  const calls = [];
+  try {
+    process.env.OLLAMA_HOST='127.0.0.1:12092';
+    globalThis.fetch=async(url,opts)=>{
+      calls.push(url);
+      assert.equal(opts.redirect,'error');
+      if (url.endsWith('/ps')) return Response.json({models:[{name:'fixture'}]});
+      const body=JSON.parse(opts.body);
+      assert.equal(body.model,'fixture');
+      assert.deepEqual(body.messages,[]);
+      assert.equal(body.stream,false);
+      return Response.json({done:true});
+    };
+    assert.deepEqual(await realHealDeps.listLoaded(),['fixture']);
+    await realHealDeps.loadModel('fixture');
+    assert.deepEqual(calls,['http://127.0.0.1:12092/api/ps','http://127.0.0.1:12092/api/chat']);
+  } finally {
+    globalThis.fetch=original;
+    if(host === undefined) delete process.env.OLLAMA_HOST;
+    else process.env.OLLAMA_HOST=host;
+  }
+});

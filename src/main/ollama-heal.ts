@@ -30,7 +30,7 @@ import { spawn } from './background-process.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { findInstalledTagName } from './ollama-registry.js';
-import { mapOllamaChatError, ollamaChatStream } from './ollama.js';
+import { mapOllamaChatError, ollamaBaseUrl, DEFAULT_NUM_CTX } from './ollama.js';
 import { checkOllama, findInstalledTag, waitForOllama } from './setup.js';
 import { pullModel } from './setup.js';
 import { DEFAULT_MODEL } from './setup.js';
@@ -71,7 +71,7 @@ export const realHealDeps: HealDeps = {
   findInstalledTag,
   startServer: () => startOllamaServer(),
   listLoaded: () => listLoadedOllamaModels(),
-  loadModel: (model, signal) => loadModelWithPing(model, signal),
+  loadModel: (model, signal) => loadModelWithoutGeneration(model, signal),
 };
 
 export interface HealResult {
@@ -95,7 +95,7 @@ export interface HealResult {
  *  would be a cycle. */
 async function listLoadedOllamaModels(): Promise<string[]> {
   try {
-    const res = await fetch('http://127.0.0.1:11434/api/ps', { signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(ollamaBaseUrl() + '/api/ps', { redirect:'error', signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return [];
     const json = (await res.json()) as { models?: Array<{ name?: string }> };
     return (json.models ?? []).map((m) => m.name ?? '').filter(Boolean);
@@ -104,13 +104,18 @@ async function listLoadedOllamaModels(): Promise<string[]> {
   }
 }
 
-/** Load a model with a minimal chat call (v0.2.35): a 'ping' the
- *  model answers proves it is loaded AND working, not just listed
- *  in /api/tags. 3 min timeout, on top of the caller's abort signal. */
-async function loadModelWithPing(model: string, signal?: AbortSignal): Promise<void> {
+// An empty Ollama chat loads the runner without generating a reply to a
+// synthetic prompt. Check the same server the executor will actually use.
+async function loadModelWithoutGeneration(model: string, signal?: AbortSignal): Promise<void> {
   const timeout = AbortSignal.timeout(180_000);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  await ollamaChatStream({ model, messages: [{ role: 'user', content: 'ping' }], signal: combined });
+  const response = await fetch(ollamaBaseUrl() + '/api/chat', {
+    method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
+    signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
+    body:JSON.stringify({model, messages:[], stream:false, options:{num_ctx:DEFAULT_NUM_CTX}}),
+  });
+  if (!response.ok) throw Error('Ollama load failed (HTTP ' + response.status + ')');
+  const data = await response.json() as {done?: boolean; error?: string};
+  if (data.done !== true || data.error) throw Error('Ollama did not confirm the load');
 }
 
 /** Make sure the resolved model is LOADED in VRAM, not just
@@ -131,7 +136,7 @@ async function ensureModelLoaded(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const listLoaded = deps.listLoaded ?? listLoadedOllamaModels;
-  const loadModel = deps.loadModel ?? loadModelWithPing;
+  const loadModel = deps.loadModel ?? loadModelWithoutGeneration;
   let loaded: string[] = [];
   try {
     loaded = await listLoaded();

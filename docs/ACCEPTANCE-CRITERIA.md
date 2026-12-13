@@ -52,3 +52,7 @@ Run ten repetitions of each row per OS. Count success only when all requested ef
 Also verify project isolation, scheduled jobs, memory, skill recovery, accessibility and GUI fallback, voice, email, calendar and document export with disposable fixtures. Test required safeguards using safe simulations. Keep the independent Result Validator off by default.
 
 For each platform, verify clean installation, shortcuts, three successive upgrades, interrupted staging, rollback and uninstall. Record disk use before and after each cycle. Retain one verified rollback plus any required recovery data. Verify original data and checksums, custom pointers, settings, memories, skills and decryption of synthetic credentials. Check installer names and contents, including `ZEN-Setup-v0.3.0.exe` for the approved Windows release. Block publication if evidence or migration safety is incomplete.
+
+## Packaged Linux integration
+
+Run `npm run dist:linux`, `npm run test:smoke` and `xvfb-run -a node scripts/test-packaged-turn.mjs` with xdotool installed. The last test launches the packaged binary with an isolated profile and a synthetic loopback service. It checks persisted assistant messages, runtime identity, request counts, absence of tool schemas on simple turns, trace timing and cursor movement through the live preload and main process. It verifies the observed X11 position independently after both a valid and an out-of-bounds request. Its model replies are fixtures and it does not measure semantic accuracy.

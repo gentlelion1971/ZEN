@@ -47,6 +47,7 @@ jobs:
           bash scripts/test-desktop-x11.sh
           npm run dist:linux
           npm run test:smoke
+          xvfb-run -a node scripts/test-packaged-turn.mjs
       - name: Build Windows NSIS preview
         if: runner.os == 'Windows'
         run: npm run dist:win:installer
