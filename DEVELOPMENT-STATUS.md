@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — older conversation retrieval
+
+Local quick answers can search this chat by topic. Local search-scoped chat questions can now carry up to two matching exchanges into a tool-free answer. Ranking weights uncommon terms and supports Chinese character pairs. Build, 82 selected unit checks and 19 runtime checks passed locally. Model selection, paraphrases without shared terms, long-term summarization and live Windows inference remain open. Next evaluate model choices and improve continuity across task changes.
+
 ## Windows preview — same-chat follow-ups
 
 Quick replies and recent question execution now bind bounded prior chat to the current request. Older turns yield space before the most recent exchange. Main build and 82 existing checks passed. Live Ollama and Windows behavior unverified. Next address missed context selection and retrieval across longer threads, preserving chat isolation.

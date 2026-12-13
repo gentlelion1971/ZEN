@@ -9,12 +9,13 @@ import {processDiagnostics} from './background-process.js';
 export interface LocalTurn {
   base:string; resident?:string; identity:FastIdentity; text:string; language:string;
   signal:AbortSignal; fetcher?:typeof fetch;
+  search?:(query:string)=>{role:string;content:string}[];
   recent?:()=>{role:string;content:string}[];
 }
 
 type Move = {name:'computer_mouse_move';x:number;y:number};
 type Navigate = {name:'computer_open';target:string;application?:string};
-type LocalResult = FastResponse & {picture?:boolean;math?:boolean;recent?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
+type LocalResult = FastResponse & {picture?:boolean;math?:boolean;recent?:boolean;searched?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
 const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
   properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
 
@@ -52,12 +53,12 @@ function validateMove(raw:unknown,text:string):Move|undefined {
 }
 // Retrieval ends in a text-only step. Never feed a tool proposal from
 // historical context back to the action dispatcher or legacy planner.
-async function answerRecent(input:LocalTurn,model:string,contextLength:number):Promise<string|null>{
+async function answerRecent(input:LocalTurn,model:string,contextLength:number,query:string):Promise<string|null>{
   const {signal,fetcher=fetch,text,language}=input;
   const base=localBase(input.base);
   if(!base||signal.aborted)return null;
   try {
-    const payload=followUpPayload(input.recent?.()??[],text,language,contextLength-512);
+    const payload=followUpPayload((query?input.search?.(query):input.recent?.())??[],text,language,contextLength-512);
     if(!payload)return null;
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
     const response=await fetcher(base+'/api/chat',{
@@ -98,14 +99,14 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
   }
   if (!model || signal.aborted) return null;
   const selected=model;
-  let diagnostics=false, recent=false;
+  let diagnostics=false, recent=false, query='';
   try {
     return await runTurn<LocalResult|null>({signal,limit:2,exhausted:null,step:async()=>{
       if(recent){
-        const answer=await answerRecent(input,selected,warm?.contextLength??8192);
+        const answer=await answerRecent(input,selected,warm?.contextLength??8192,query);
         const clarification=/^(zh|Chinese|中文)/i.test(language)?'请说明你指的是哪一段内容。':'Could you specify which earlier text you mean?';
         return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
-          recent:true,denied:!answer,answer:answer??clarification}};
+          recent:true,searched:!!query,denied:!answer,answer:answer??clarification}};
       }
       if (diagnostics) {
         const events=processDiagnostics();
@@ -119,6 +120,7 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
       let visual='';
       let proposed=false, move:Move|undefined, navigate:Navigate|undefined;
       const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192,{
+        search:input.search?value=>{query=value;recent=true;}:undefined,
         recent:input.recent?()=>{recent=true;}:undefined,
         schema:website?navigateSchema:coordinates?moveSchema:undefined,
         visual:mode=>{visual=mode;},

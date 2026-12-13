@@ -44,7 +44,7 @@ export async function warmFastModel(base:string, resident:string|undefined, sele
   }catch{/* Do not cold-start a second model on a failed probe. */}
   return null;
 }
-export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema?:object; visual?:(mode:string)=>void; instruction:string; recent?:()=>void; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
+export async function fastResponse(base:string,model:string,request:string,language:string,signal:AbortSignal,fetcher:typeof fetch=fetch,identity?:FastIdentity,contextLength=2048, capability?:{schema?:object; visual?:(mode:string)=>void; instruction:string; recent?:()=>void; search?:(query:string)=>void; propose:(value:unknown)=>void}):Promise<FastResponse|null> {
   if(!eligible(request, language)||!model||signal.aborted)return null;
   const local=localBase(base);if(!local)return null;
   const started=performance.now();
@@ -53,15 +53,15 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format:capability ? {
-        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,...(capability.schema?['call']:[]),...(capability.visual?['image_generate','unity_roots','unity_diagram']:[]),...(capability.recent?['recent']:[])]},...(capability.schema?{call:capability.schema}:{})}
+        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum,...(capability.schema?['call']:[]),...(capability.visual?['image_generate','unity_roots','unity_diagram']:[]),...(capability.recent?['recent']:[]),...(capability.search?['search']:[])]},...(capability.search?{query:{type:'string',maxLength:160}}:{}),...(capability.schema?{call:capability.schema}:{})}
       }:format,messages:[
-        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Typeset equations with $ delimiters and JSON-escaped LaTeX. Preserve exponents. Never use code spans for math. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. For general requests to show what ZEN can do, respond with text examples such as translating text, analyzing a photo or drawing a picture. Never perform a demonstration. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use mode recent alone for a text-only follow-up question requiring the last few messages. Never use recent for actions, files or external data.':'')},
+        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Typeset equations with $ delimiters and JSON-escaped LaTeX. Preserve exponents. Never use code spans for math. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. For general requests to show what ZEN can do, respond with text examples such as translating text, analyzing a photo or drawing a picture. Never perform a demonstration. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use recent for text follow-ups, including short refinements, changed constraints and questions about a previous answer. Do not ask for details before checking context. Never use recent for actions, files or external data.':'')+(capability?.search?' For a question about an older discussion use search with query containing only distinctive topic terms from the request. Never use search for actions or files.':'')},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user',runtime:identity?{application:'ZEN',version:identity.appVersion,answeringModel:model,selectedModel:identity.selectedModel}:undefined})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
     const result=await response.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string};
     if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
-    const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;language?:string};
+    const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;query?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
     if(capability?.visual && decision?.mode && ['image_generate','unity_roots','unity_diagram'].includes(decision.mode)){
       capability.visual(decision.mode);
@@ -69,6 +69,11 @@ export async function fastResponse(base:string,model:string,request:string,langu
     }
     if(capability && decision?.mode==='call'){
       capability.propose(decision);
+      return null;
+    }
+    if(capability?.search && decision?.mode==='search' && Object.keys(decision).length===2 &&
+       typeof decision.query==='string' && decision.query.trim() && decision.query.length<=160){
+      capability.search(decision.query.trim());
       return null;
     }
     if(capability?.recent && decision?.mode==='recent' && Object.keys(decision).length===1){

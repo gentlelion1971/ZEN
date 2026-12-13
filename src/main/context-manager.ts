@@ -2,11 +2,33 @@ import {excerpt,conversationText,type ContentEntry,type ContentRegistry,type Con
 export type ContextScope = 'standalone'|'recent'|'task'|'search'|'all';
 export type SourceMode = 'none'|'single'|'multiple'|'all';
 export const contextScopes: ContextScope[] = ['standalone','recent','task','search','all'];
-const terms=(s:string)=>new Set((s.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]).filter(w=>w.length>2));
+const terms=(s:string)=>{
+ const tokens=new Set<string>();
+ for(const word of s.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu)??[]){
+   if(/^\p{Script=Han}/u.test(word)){
+     const chars=Array.from(word);
+     for(let i=1;i<chars.length;i++)tokens.add(chars[i-1]+chars[i]);
+   } else if(word.length>2)tokens.add(word);
+ }
+ return tokens;
+};
 /** Recency and lexical relevance rank candidates, never classify an intent. */
 export function rankHistory(entries:ContentEntry[],query:string):ContentEntry[]{
- const q=terms(query);const n=entries.length;
- return entries.map((entry,i)=>{const w=terms(entry.attachment?.filename??entry.text??'');let match=0;for(const t of q)if(w.has(t))match++;const relevance=q.size?match/q.size:0;return {entry,match,score:0.65*relevance+0.35*Math.exp(-(n-1-i)/8),i};}).filter(x=>x.match>0).sort((a,b)=>b.score-a.score||b.i-a.i).map(x=>x.entry);
+ const q=terms(query);
+ if(!q.size)return [];
+ const frequency=new Map<string,number>();
+ const candidates=entries.flatMap((entry,i)=>{
+   const hits=[...terms(entry.attachment?.filename??entry.text??'')].filter(t=>q.has(t));
+   for(const t of hits)frequency.set(t,(frequency.get(t)??0)+1);
+   return hits.length?[{entry,i,hits}]:[];
+ });
+ // Rare topic terms carry more weight than common conversation words.
+ const weight=(t:string)=>Math.log1p(entries.length/(frequency.get(t)??1));
+ const total=[...frequency.keys()].reduce((sum,t)=>sum+weight(t),0);
+ return candidates.map(({entry,i,hits})=>{
+   const relevance=hits.reduce((sum,t)=>sum+weight(t),0)/total;
+   return {entry,i,score:0.85*relevance+0.15*Math.exp(-(entries.length-1-i)/8)};
+ }).sort((a,b)=>b.score-a.score||b.i-a.i).map(x=>x.entry);
 }
 /** The first intent request sees ONLY current-message entries. Historical bytes
  * remain in the archive, but are not offered without a semantic retrieval decision. */
@@ -54,4 +76,28 @@ export function followUpPayload(rows: Pick<ContentMessage,'role'|'content'>[], r
     for(const m of history)if(m.content.length>limit)m.content=m.content.slice(0,limit-1)+'…';
   }
   return encode();
+}
+
+// Retrieve whole exchanges from this chat. Keep the strongest match last so
+// the bounded reply payload retains it even on small local context windows.
+export function searchExchanges(rows:ContentMessage[],query:string) {
+  const exchanges:{role:string;content:string}[][]=[];
+  const entries:ContentEntry[]=[];
+  for(const row of rows){
+    if(row.role!=='user'&&row.role!=='assistant')continue;
+    if(row.role==='user'||!exchanges.length)exchanges.push([]);
+    const exchange=exchanges.at(-1)!;
+    const content=conversationText(row);
+    exchange.push({role:row.role,content});
+    entries.push({id:row.id,messageId:row.id,ref:String(exchanges.length-1),role:row.role,type:'text',current:false,text:content});
+  }
+  const matches=new Set<string>();
+  for(const hit of rankHistory(entries,query)){
+    matches.add(hit.ref);
+    if(matches.size===2)break;
+  }
+  return [...matches].reverse().flatMap(ref=>{
+    const exchange=exchanges[Number(ref)];
+    return exchange.length<=2?exchange:[exchange[0],exchange.at(-1)!];
+  });
 }

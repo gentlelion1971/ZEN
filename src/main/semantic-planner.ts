@@ -5,7 +5,7 @@ import {nativeActionSchema,parseNativeAction,type NativeAction} from './native-a
 import type { TaskKind } from './orchestrator.js';
 import {catalogForPlanner,resolveExecutionSources,selectedText,taskForPrompt,type ActiveTask,type ContentRegistry,type ContentMessage} from './content-registry.js';
 import {scopedRegistry,contextScopes,type ContextScope,type SourceMode} from './context-manager.js';
-export interface SemanticPlan { requiredEffects?: ActionEffect[]; intent?: 'action'|'question'|'correction'|'preference'|'uncertain'; kind: TaskKind; effort: 'small'|'normal'|'hard'; source?: 'current'|'previous'; sourceRef?: 'current-message'|'previous-document'|'attachment'; attachmentName?: string; language?: string; prefix?: string; preference?: string; instruction?: string; sourceRefs?: string[]; goal?: string; continuation?: boolean; contextScope?: ContextScope; sourceMode?: SourceMode; scopeEvidence?: string; plannerModel?: string; nativeAction?:NativeAction; }
+export interface SemanticPlan { historyQuery?:string; requiredEffects?: ActionEffect[]; intent?: 'action'|'question'|'correction'|'preference'|'uncertain'; kind: TaskKind; effort: 'small'|'normal'|'hard'; source?: 'current'|'previous'; sourceRef?: 'current-message'|'previous-document'|'attachment'; attachmentName?: string; language?: string; prefix?: string; preference?: string; instruction?: string; sourceRefs?: string[]; goal?: string; continuation?: boolean; contextScope?: ContextScope; sourceMode?: SourceMode; scopeEvidence?: string; plannerModel?: string; nativeAction?:NativeAction; }
 const kinds = ['chat','vision','file','audio','email','web','chart','image','translate','computer'];
 const schema = {type:'object',required:['kind','effort'],properties:{kind:{enum:kinds},effort:{enum:['small','normal','hard']},source:{enum:['current','previous']},sourceRef:{enum:['current-message','previous-document','attachment']},attachmentName:{type:'string'},language:{type:'string'},prefix:{type:'string'},preference:{type:'string'},instruction:{type:'string'}}};
 export function sourceLines(text:string): string[] { return text.match(/[^\n]{1,700}\n?|\n/g) ?? ['']; }
@@ -99,6 +99,8 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  if(!['question','action','correction','preference','uncertain'].includes(i.intent)||!kinds.includes(i.kind)||!contextScopes.includes(i.contextScope))throw new Error('Invalid intent or context scope');
  const scope=i.contextScope as ContextScope;
  const requiredEffects = requestedEffects(i.requiredEffects);
+ const historyQuery=scope==='search' && i.intent==='question'
+   ? (typeof i.query==='string' && i.query.trim() || current).slice(0,160) : undefined;
  const initialMeta={requiredEffects,intent:i.intent,goal:typeof i.goal==='string'?i.goal:undefined,continuation:false,contextScope:scope,plannerModel:model};
  if(scope==='standalone' && i.intent==='question' && !['file','vision','computer'].includes(i.kind) && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length && i.nativeAction && requiredEffects.length <= 1){const action=parseNativeAction(i.nativeAction, current);if(action)return {kind:'computer',effort:'small',nativeAction:action,...initialMeta};}
@@ -127,7 +129,7 @@ export async function semanticPlan(base:string,model:string,current:string,previ
   }
   if (details.nativeAction !== undefined) throw Error('Unexpected native action during content selection');
   if (scope==='standalone' && details.kind!==i.kind) throw Error('Parameter generation changed the requested operation');
-  return {...details,requiredEffects,intent:i.intent,goal:details.goal||initialMeta.goal,continuation:scope==='task'&&details.continuation===true,contextScope:scope,plannerModel:model};
+  return {...details,historyQuery,requiredEffects,intent:i.intent,goal:details.goal||initialMeta.goal,continuation:scope==='task'&&details.continuation===true,contextScope:scope,plannerModel:model};
  };
  let p = await requestDetails();
  if (offered && registry) {
