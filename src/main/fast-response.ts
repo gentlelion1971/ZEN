@@ -1,8 +1,8 @@
 // ZEN: a tool-free semantic front desk. No action execution and no model-name guesses.
 export type FastIdentity = {appVersion:string; selectedModel:string};
-export type FastResponse = {answer:string; model:string; elapsedMs:number; identity?:boolean};
+export type FastResponse = {answer:string; model:string; elapsedMs:number; identity?:boolean; diagnostics?:boolean};
 export type WarmModel = {model:string; contextLength:number};
-const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
+const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity','computer_process_diagnostics']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
 function localBase(base:string):string|null {
   try {const url=new URL(base);return ['http:','https:'].includes(url.protocol)&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search&&!url.hash?base.replace(/\/$/,''):null;}catch{return null;}
 }
@@ -34,7 +34,7 @@ export async function warmFastModel(base:string, resident:string|undefined, sele
     for(const tag of [resident,selected]) {
       if(!tag)continue;
       const found=data.models?.find(m=>(m.name??m.model)===tag);
-      if(!found)continue;
+      if(!found || /cloud/i.test(tag) || 'remote_host' in found || 'remote_model' in found)continue;
       const c=found.context_length;
       // Guessing a different context size can force Ollama to reload the model.
       if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 1024 || c > 131072) continue;
@@ -52,7 +52,7 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[
-        {role:'system',content:'You are a read-only conversational front desk. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a short answer ONLY for an unmistakably self-contained social exchange or simple stable factual question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request, ambiguous reference, preference change, complex or high-stakes question, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'},
+        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. Return mode identity for questions about your current application version, name, or model; never guess this information. Use language zh for Chinese or en for English. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user',runtime:identity?{application:'ZEN',version:identity.appVersion,answeringModel:model,selectedModel:identity.selectedModel}:undefined})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
@@ -60,6 +60,7 @@ export async function fastResponse(base:string,model:string,request:string,langu
     if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
     const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
+    if(decision?.mode==='computer_process_diagnostics') return {answer:'',model,elapsedMs,diagnostics:true};
     if(decision?.mode==='identity'&&identity){
       const zh=decision.language==='zh'||/^(zh|Chinese|中文)/i.test(language);
       const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedModel}.`;

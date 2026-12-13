@@ -42,6 +42,8 @@ files:
   - dist/**/*
   - package.json
 extraResources:
+  - from: src/main/vendor/deepseek/LICENSE
+    to: licenses/deepseek/LICENSE
   - from: src/main/vendor/openclaw/LICENSE
     to: licenses/openclaw/LICENSE
   - from: THIRD_PARTY_NOTICES.md

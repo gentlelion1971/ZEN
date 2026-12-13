@@ -17,7 +17,7 @@ if(pkg.version!==version || pkg.name!==name || pkg.productName!=='ZEN') throw Er
 for(const file of [pkg.main,'dist/renderer/index.html','dist/main/ollama-release.json']) {
   if (!extractFile(asar,file).length) throw Error('Empty packaged file '+file);
 }
-for(const file of ['licenses/LICENSE','licenses/openclaw/LICENSE','licenses/THIRD_PARTY_NOTICES.md','python/sidecar/voice.py']) {
+for(const file of ['licenses/LICENSE','licenses/openclaw/LICENSE','licenses/deepseek/LICENSE','licenses/THIRD_PARTY_NOTICES.md','python/sidecar/voice.py']) {
   if (!statSync(join(root,file)).size) throw Error('Missing resource '+file);
 }
 const hash=createHash('sha256');

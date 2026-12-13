@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {localTurn,imageToolRequest} from '../../dist/main/local-turn.js';
+import {processDiagnostics} from '../../dist/main/background-process.js';
+import {runTurn} from '../../dist/main/vendor/deepseek/turn.js';
+
+const input={base:'http://localhost:11434',identity:{selectedModel:'mock',appVersion:'preview'},language:'',signal:new AbortController().signal};
+const reply=decision=>Response.json({done:true,message:{content:JSON.stringify(decision)}});
+test('diagnostics to standalone math uses one call per turn and no child commands',async()=>{
+  const before=processDiagnostics();
+  for(const text of ['proof 1+1=3','Inspect the last console events','proof 1+1=3','证明一加一等于三','Is this equality true? 1+1=3']){
+    const diagnostics=text.startsWith('Inspect');
+    const calls=[];
+    const result=await localTurn({...input,text,fetcher:async(url,opts)=>{
+      calls.push(url);
+      if(url.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
+      const request=JSON.parse(opts.body);
+      assert.equal(request.tools,undefined);
+      assert.equal(JSON.parse(request.messages[1].content).request,text);
+      return reply(diagnostics?{mode:'computer_process_diagnostics'}:{mode:'respond',answer:'False. 1+1=2.'});
+    }});
+    assert.match(result.answer,diagnostics?/cannot rule out/:/1\+1=2/);
+    assert.deepEqual(calls,[input.base+'/api/ps',input.base+'/api/chat']);
+  }
+  assert.deepEqual(processDiagnostics(),before);
+});
+test('image requests require explicit tool identity and current evidence',async()=>{
+  for(const [text,decision,expected] of [
+    ['proof 1+1=3',{tool:'none',instruction:''},null],
+    ['proof 1+1=3',{tool:'image_generate',instruction:'Draw a cat'},null],
+    ['proof 1+1=3',{kind:'image',instruction:'proof 1+1=3'},null],
+    ['Draw a cat',{tool:'image_generate',instruction:'Draw a cat'},'Draw a cat'],
+    ['画一只猫',{tool:'image_generate',instruction:'画一只猫'},'画一只猫'],
+    ['Make it blue',{tool:'image_generate',instruction:'Make it blue'},'Make it blue'],
+  ]) assert.equal(await imageToolRequest({...input,text,fetcher:async()=>reply(decision)},text==='Make it blue'),expected);
+});
+test('aborted tool step always closes and does not replay',async()=>{
+  const ctrl=new AbortController(),events=[];
+  await assert.rejects(runTurn({signal:ctrl.signal,limit:3,exhausted:null,record:(event,n,reason)=>events.push(reason??event),
+    step:async()=>{ctrl.abort();return {kind:'continue'};}}),{name:'AbortError'});
+  assert.deepEqual(events,['turn/start','step/start','step/end','aborted']);
+});
+test('bounded steps cannot continue forever',async()=>{
+  let calls=0;
+  assert.equal(await runTurn({limit:2,exhausted:'limit',step:async()=>{calls++;return {kind:'continue'};}}),'limit');
+  assert.equal(calls,2);
+});

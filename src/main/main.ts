@@ -2,7 +2,7 @@ import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
-import { tryWarmResponse } from './fast-response.js';
+import { localTurn, imageToolRequest } from './local-turn.js';
 import {setProcessDiagnosticsSink} from './background-process.js';
 import {desktopTools} from './tools/desktop.js';
 import {guiTools} from './tools/gui.js';
@@ -190,7 +190,7 @@ import type { ConfirmationRequest, CreatedFile, ToolDefinition } from './tools/t
 import { DEFAULT_PROJECT_PERMISSIONS, MAIN_CHAT_PERMISSIONS } from './tools/types.js';
 import { builtinTools } from './tools/builtin.js';
 import { createAvatarTools } from './tools/avatar.js';
-import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
+import { type ImageGenerationOutcome } from './tools/image.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
 import {
@@ -929,7 +929,7 @@ const ALL_TOOLS: ToolDefinition[] = [
   ...builtinTools,
   ...scheduledJobTools,
   ...createAvatarTools((url) => sendToRenderer('avatar:changed', url)),
-  ...createImageTools({ generateImage: (prompt) => requestImageGeneration(prompt) }),
+
   ...emailTools,
   ...calendarTools,
   ...browserTools,
@@ -2311,17 +2311,18 @@ async function handleChatSend(
   // A small, tool-free semantic response can finish a self-contained local request.
   // Keep the existing planner as the fallback for every uncertain or action request.
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
-    const direct = await tryWarmResponse(
-      ollamaBaseUrl(), residentTag ?? RESIDENT_MODEL, {appVersion: app.getVersion(), selectedModel: model},
-      text, conversationLanguage, controller.signal,
-    );
+    const direct = await localTurn({
+      base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
+      text,language:conversationLanguage,signal:controller.signal,
+    });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct){
       try {
         if(chat.title==='New chat')store.renameChat(chatId,text.slice(0,48));
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'chat',thinking:false,model:direct.model,reason:`Semantic front desk (${direct.elapsedMs} ms)`},turnStartedAt);
         trace.appVersion=app.getVersion();
-        trace=traceFinish(traceSetAnswerSource(trace,direct.identity?'deterministic':'model'),'done');
+        if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
+        trace=traceFinish(traceSetAnswerSource(trace,direct.identity || direct.diagnostics?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
         const saved=store.addMessage(chatId,'assistant',direct.answer);
         const directTask={...taskForPlan(undefined,{kind:'chat'},userMessage,[]),status:'done',lastResultId:saved.id};
@@ -2701,6 +2702,21 @@ async function handleChatSend(
   // never a bare refusal — and the chat model is not called at all.
   let imageOnlyAnswer: string | null = null;
   if (plan.kind === 'image') {
+    const authorized = follow?.kind === 'show' || (source === 'local' && !chat.projectId &&
+      !hasCurrentAttachment && !executionSources.length && semantic.intent === 'action' &&
+      await imageToolRequest({base:ollamaBaseUrl(),identity:{appVersion:app.getVersion(),selectedModel:semantic.plannerModel ?? skillModel},
+        text,language:conversationLanguage,signal:controller.signal},imageTask?.lastUserId === lastUser?.id && !!imageTask));
+    if (!authorized || controller.signal.aborted) {
+      const message = 'I could not verify an image request. No image was created or downloaded.';
+      if (!controller.signal.aborted) {
+        store.addMessage(chatId,'assistant',message);
+        sendToRenderer('agent:token',chatId,message);
+      }
+      finishTrace(controller.signal.aborted?'stopped':'error',message,'deterministic');
+      abortControllers.delete(chatId);
+      sendToRenderer('agent:done',chatId);
+      return;
+    }
     const drawingLine = 'Drawing your picture with the local image model…\n';
     sendToRenderer('agent:thinking', chatId, drawingLine);
     const running = runningTraces.get(chatId);
@@ -2711,7 +2727,7 @@ async function handleChatSend(
     // v0.2.35: a repeat request ("draw again") draws the LAST picture
     // prompt — imagePromptFromRequest("draw again") would draw a
     // picture of the word "again".
-    const imagePrompt = plan.repeatImagePrompt ?? imagePromptFromRequest(text);
+    const imagePrompt = follow?.prompt ?? imagePromptFromRequest(text);
     if (follow?.kind === 'show') {
       const version = follow.version;
       if (version && fs.existsSync(version.path)) {
@@ -3251,39 +3267,6 @@ async function handleChatSend(
       finalText = `${stripChartBlocks(finalText)}${deterministicChartMarkdown}`;
       streamed = finalText;
       sendToRenderer('agent:token', chatId, deterministicChartMarkdown);
-    }
-    // Deterministic picture, safety net (v0.2.26, fixed in v0.2.27):
-    // the pre-turn draw above normally covers every picture turn, but
-    // if this turn asked for a picture and none was created, draw it
-    // now rather than leaving the user with words about a picture
-    // that does not exist. Every outcome is visible now: a drawn
-    // picture, the "still downloading" line with live progress, or
-    // the real error with what happens next — never silence, and the
-    // trace always records the image_generate call.
-    if (plan.kind === 'image' && !createdFiles.some((f) => f.mimeType.startsWith('image/'))) {
-      // v0.2.35: the fallback redraws the same prompt as the pre-turn
-      // draw — for a repeat request ("draw again") that is the last
-      // picture prompt, never the word "again".
-      const fallback = await requestImageGeneration(plan.repeatImagePrompt ?? imagePromptFromRequest(text));
-      const decision = resolveImageTurn(fallback);
-      recordImageTrace(decision);
-      if (decision.file) {
-        noteImageFile(decision.file);
-        if (!finalText.trim()) finalText = 'Here is the picture you asked for.';
-      } else if (decision.answerText) {
-        finalText += `\n\n${decision.answerText}`;
-      }
-    }
-    // v0.2.33 (C): the saved message for a picture turn must state
-    // the picture was drawn — the model's caption alone ("Would you
-    // like a text-based drawing...") does not, so a later "when you
-    // drew the cat" was answered "I can't recall drawing a cat". The
-    // file card is not part of the history the model sees, so the
-    // words must carry the fact. An offer, refusal, or question from
-    // the model is dropped, never saved next to the picture it
-    // contradicts.
-    if (plan.kind === 'image' && createdFiles.some((f) => f.mimeType.startsWith('image/')) && !finalText.trim()) {
-      finalText = IMAGE_DRAWN_CAPTION;
     }
     await validateCompletedResult(finalText);
     if (finalText.trim()) {

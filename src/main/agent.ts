@@ -1,3 +1,4 @@
+import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
 // loops until the model answers with plain text.
@@ -238,91 +239,99 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   // answer as a second layer.
   const stripToolError = (text: string): string => text;
 
-  for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
-    const turn = opts.remote
-      ? await openAiChatStream({
-          baseUrl: opts.remote.baseUrl,
-          apiKey: opts.remote.apiKey,
-          model: opts.remote.modelName,
-          messages,
-          tools,
-          onToken: opts.onToken,
-          signal: opts.signal,
-        })
-      : await ollamaChatStream({
-          model: opts.model,
-          messages,
-          tools,
-          think: opts.think,
-          onToken: opts.onToken,
-          onThinking: opts.onThinking,
-          signal: opts.signal,
-        });
-    const { content, toolCalls } = turn;
-    if ('toolsUnsupported' in turn && turn.toolsUnsupported) toolsUnsupported = true;
-    if (toolCalls.length === 0) {
-      logTurn();
-      if (toolsUnsupported && opts.remote) {
-        return stripToolError(
-          `${content}\n\nNote: ${opts.remote.label} does not support tool calling, so I answered without using tools — I could not check email, calendar, or files with this model. Pick a model that supports function calling to use tools.`,
-        );
+  return runTurn<string>({
+    signal: opts.signal,
+    limit: MAX_TOOL_ITERATIONS,
+    exhausted: 'I ran out of tool steps before finishing. Please try a smaller request.',
+    record: (event, step, reason) => {
+      if (event === 'turn/end') logTurn();
+      if (event === 'step/start' || event === 'turn/end')
+        logAgentEvent({type:event, step, reason, chatId:opts.chatId ?? null});
+    },
+    step: async () => {
+      const turn = opts.remote
+        ? await openAiChatStream({
+            baseUrl: opts.remote.baseUrl,
+            apiKey: opts.remote.apiKey,
+            model: opts.remote.modelName,
+            messages,
+            tools,
+            onToken: opts.onToken,
+            signal: opts.signal,
+          })
+        : await ollamaChatStream({
+            model: opts.model,
+            messages,
+            tools,
+            think: opts.think,
+            onToken: opts.onToken,
+            onThinking: opts.onThinking,
+            signal: opts.signal,
+          });
+      const { content, toolCalls } = turn;
+      if ('toolsUnsupported' in turn && turn.toolsUnsupported) toolsUnsupported = true;
+      if (toolCalls.length === 0) {
+        if (toolsUnsupported && opts.remote) {
+          return {kind:"completed",value:stripToolError(
+            `${content}\n\nNote: ${opts.remote.label} does not support tool calling, so I answered without using tools — I could not check email, calendar, or files with this model. Pick a model that supports function calling to use tools.`,
+          )};
+        }
+        return {kind:"completed",value:stripToolError(content)};
       }
-      return stripToolError(content);
-    }
 
-    messages.push({ role: 'assistant', content, tool_calls: toolCalls });
-    for (const call of toolCalls) {
-      const def = byName.get(call.function.name);
-      if (!def) {
-        const error = `Unknown tool: ${call.function.name}`;
-        recordToolResult(call.function.name, false, error);
-        messages.push({
-          role: 'tool',
-          content: JSON.stringify({ ok: false, error }),
-        });
-        continue;
-      }
-      opts.signal?.throwIfAborted();
-      const args = call.function.arguments ?? {};
-      if (def.requiresConfirmation) {
-        const approved = await opts.requestConfirmation({
-          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-          toolName: def.name,
-          summary: summarizeToolCall(def.name, args),
-          details: args,
-        });
-        if (!approved) {
-          recordToolResult(def.name, false, 'The user did not approve this action.');
+      messages.push({ role: 'assistant', content, tool_calls: toolCalls });
+      for (const call of toolCalls) {
+        const def = byName.get(call.function.name);
+        if (!def) {
+          const error = `Unknown tool: ${call.function.name}`;
+          recordToolResult(call.function.name, false, error);
           messages.push({
             role: 'tool',
-            content: JSON.stringify({ ok: false, error: 'The user did not approve this action.' }),
+            content: JSON.stringify({ ok: false, error }),
           });
           continue;
         }
-      }
-      opts.signal?.throwIfAborted();
-      try {
-        const toolStart = Date.now();
-        const result = await def.handler(args, ctx);
-        recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
-        opts.onToolResult?.(def.name,args,result);
-        messages.push({ role: 'tool', content: JSON.stringify(result) });
-        // Forward files the tool just created (v0.2.23) right away, so
-        // they survive even when the turn is aborted afterwards: the
-        // file exists on disk either way, and the chat must show it.
-        if (opts.onCreatedFile) {
-          for (const file of ctx.createdFiles.splice(0)) opts.onCreatedFile(file);
+        opts.signal?.throwIfAborted();
+        const args = call.function.arguments ?? {};
+        if (def.requiresConfirmation) {
+          const approved = await opts.requestConfirmation({
+            id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            toolName: def.name,
+            summary: summarizeToolCall(def.name, args),
+            details: args,
+          });
+          if (!approved) {
+            recordToolResult(def.name, false, 'The user did not approve this action.');
+            messages.push({
+              role: 'tool',
+              content: JSON.stringify({ ok: false, error: 'The user did not approve this action.' }),
+            });
+            continue;
+          }
         }
-      } catch (e) {
-        const error = e instanceof Error ? e.message : String(e);
-        recordToolResult(def.name, false, error);
-        messages.push({
-          role: 'tool',
-          content: JSON.stringify({ ok: false, error }),
-        });
+        opts.signal?.throwIfAborted();
+        try {
+          const toolStart = Date.now();
+          const result = await def.handler(args, ctx);
+          recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
+          opts.onToolResult?.(def.name,args,result);
+          messages.push({ role: 'tool', content: JSON.stringify(result) });
+          // Forward files the tool just created (v0.2.23) right away, so
+          // they survive even when the turn is aborted afterwards: the
+          // file exists on disk either way, and the chat must show it.
+          if (opts.onCreatedFile) {
+            for (const file of ctx.createdFiles.splice(0)) opts.onCreatedFile(file);
+          }
+        } catch (e) {
+          const error = e instanceof Error ? e.message : String(e);
+          recordToolResult(def.name, false, error);
+          messages.push({
+            role: 'tool',
+            content: JSON.stringify({ ok: false, error }),
+          });
+        }
       }
-    }
-  }
-  logTurn();
-  return stripToolError('I ran out of tool steps before finishing. Please try a smaller request.');
+      return {kind:'continue'};
+    },
+  });
 }
