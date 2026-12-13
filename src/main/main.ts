@@ -3160,7 +3160,7 @@ async function handleChatSend(
   let lastTraceEmit = 0;
   try {
     const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
-    const evidence = new ActionEvidence();
+    const evidence = new ActionEvidence(semantic.requiredEffects);
     const answer = await runAgentTurn({
       model,
       think,

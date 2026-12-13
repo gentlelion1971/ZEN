@@ -49,7 +49,7 @@ test('unverified input, failed steps and no tools cannot establish completion',(
   evidence.fail();
   assert.match(evidence.issue(false),/1 failed/);
   evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
-  assert.match(evidence.issue(false),/computer_keyboard_text/);
+  assert.match(evidence.issue(false),/text entry/);
 });
 
 import {runtimeAsset,verifyRuntime} from '../../dist/main/ollama-runtime.js';
@@ -70,4 +70,23 @@ test('setup rejects truncated or corrupted runtime archives before executing',as
   await assert.rejects(verifyRuntime(file,expected),/checksum/);
   fs.writeFileSync(file,'abc');
   await verifyRuntime(file,expected);
+});
+
+test('inspection cannot satisfy typing and one movement cannot satisfy two',()=>{
+  const evidence = new ActionEvidence(['move','type','move']);
+  evidence.record('computer_desktop_windows',{ok:true,data:[]});
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  const partial=evidence.issue(false);
+  assert.match(partial,/Verified: cursor position/);
+  assert.match(partial,/No successful call for: text entry, cursor position/);
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
+  assert.match(evidence.issue(false),/unverified: text entry/);
+  assert.doesNotMatch(evidence.issue(false),/No successful call/);
+});
+
+test('launching a browser does not establish requested navigation',()=>{
+  const evidence = new ActionEvidence(['navigate']);
+  evidence.record('computer_launch_app',{ok:true,data:{application:'Edge'}});
+  assert.match(evidence.issue(false),/No successful call for: page load/);
 });

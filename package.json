@@ -46,17 +46,17 @@
   "scripts": {
     "build": "npm run typecheck && npm run build:main && vite build",
     "build:main": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && node scripts/rename-preload.cjs",
-    "dist:linux": "electron-builder --linux",
+    "dist:linux": "node scripts/prepare-package.mjs && electron-builder --publish never --linux",
     "fetch:ollama": "node scripts/fetch-ollama-installer.mjs",
-    "dist:win": "electron-builder --win portable",
-    "dist:win:installer": "electron-builder --win nsis",
+    "dist:win": "node scripts/prepare-package.mjs && electron-builder --publish never --win portable",
+    "dist:win:installer": "node scripts/prepare-package.mjs && electron-builder --publish never --win nsis",
     "start": "electron .",
     "test:smoke": "node scripts/smoke-test.mjs",
     "test:unit": "node --experimental-strip-types --test --import=./test/unit/register.mjs test/unit/*.test.mjs",
     "typecheck": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json",
     "maintenance:plan": "node scripts/install-manager.mjs --plan",
     "test:maintenance": "node --test test/maintenance/*.test.mjs",
-    "dist:mac": "electron-builder --mac"
+    "dist:mac": "node scripts/prepare-package.mjs && electron-builder --publish never --mac"
   },
   "type": "module",
   "version": "0.3.0-preview.1",

@@ -193,7 +193,7 @@ try {
   if (child.exitCode === null) process.kill(-child.pid, 'SIGKILL');
   fs.closeSync(logFd);
   const log = fs.readFileSync(logFile, 'utf8');
-  if (/__dirname is not defined|Cannot use import statement outside a module|UnhandledPromiseRejection/.test(log)) {
+  if (/__dirname is not defined|Cannot use import statement outside a module|UnhandledPromiseRejection|unhandled rejection|ERR_DLOPEN_FAILED/.test(log)) {
     check('no fatal errors in app log', false, 'see ' + logFile);
   } else {
     check('no fatal errors in app log', true);
