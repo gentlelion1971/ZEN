@@ -1,5 +1,5 @@
 import * as native from 'node:child_process';
-import { errorMonitor } from 'node:events';
+import { errorMonitor, EventEmitter } from 'node:events';
 import { promisify } from 'node:util';
 import path from 'node:path';
 export type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -16,7 +16,7 @@ function name(command: unknown) { return path.win32.basename(path.posix.basename
 function observe(command: unknown, child: native.ChildProcess, started: number) {
   const program = name(command);
   child.once('spawn', () => record({program,event:'start',pid:child.pid}));
-  child.once(errorMonitor, () => record({program,event:'error',pid:child.pid,durationMs:Date.now()-started}));
+  (child as EventEmitter).once(errorMonitor, () => record({program,event:'error',pid:child.pid,durationMs:Date.now()-started}));
   child.once('exit', (code, signal) => record({program,event:'exit',pid:child.pid,durationMs:Date.now()-started,code,signal}));
 }
 // All existing call signatures and native error/stdio semantics stay intact.
