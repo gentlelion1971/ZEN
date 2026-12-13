@@ -41,3 +41,14 @@ test('startup confirms actual residency after an empty load request',async()=>{
     assert.deepEqual(calls,['/api/ps','/api/tags','/api/chat','/api/ps']);
   }
 });
+test('passive Windows startup never loads a cold runner or requests inventory',async()=>{
+  for(const models of [[],[{name:'other'}],[{name:RESIDENT_MODEL}]]){
+    const calls=[];
+    const tag=await prepareResident('http://localhost',32*1024**3,new AbortController().signal,async url=>{
+      calls.push(url);
+      return Response.json({models});
+    },true);
+    assert.deepEqual(calls,['http://localhost/api/ps']);
+    assert.equal(tag,models[0]?.name===RESIDENT_MODEL?RESIDENT_MODEL:undefined);
+  }
+});

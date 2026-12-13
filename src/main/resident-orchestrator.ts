@@ -32,7 +32,7 @@ export async function residentRequest(base: string, model: string, messages: {ro
 // Startup is opportunistic. Provisioning belongs to setup, never to this probe.
 // Preserve another application's existing working set, even on a large GPU.
 export async function prepareResident(
-  base: string, freeBytes: number, signal: AbortSignal, fetcher: typeof fetch = fetch,
+  base: string, freeBytes: number, signal: AbortSignal, fetcher: typeof fetch = fetch, probeOnly = false,
 ): Promise<string | undefined> {
   const endpoint = new URL(base);
   if (!['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname) ||
@@ -48,7 +48,8 @@ export async function prepareResident(
   const running = await probe('/api/ps');
   if (!running || signal.aborted) return;
   if (running.some(m => m.name === RESIDENT_MODEL)) return RESIDENT_MODEL;
-  if (running.length) return;
+  // A cold load can start GPU discovery and runner processes outside ZEN.
+  if (probeOnly || running.length) return;
   const installed = await probe('/api/tags');
   const size = installed?.find(m => m.name === RESIDENT_MODEL)?.size;
   // Retain at least 2 GiB for the host and budget twice the download size for inference.

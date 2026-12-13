@@ -2200,7 +2200,7 @@ function startResident(): void {
   const probe = new AbortController();
   startupProbe = probe;
   const signal = AbortSignal.any([probe.signal, AbortSignal.timeout(30000)]);
-  void prepareResident(ollamaBaseUrl(), os.freemem(), signal)
+  void prepareResident(ollamaBaseUrl(), os.freemem(), signal, fetch, process.platform==='win32')
     .then(tag => { if (!signal.aborted) residentTag = tag; })
     .catch(() => { if (!probe.signal.aborted) logSetup('Optional startup model probe unavailable'); })
     .finally(() => { startupProbe = undefined; });

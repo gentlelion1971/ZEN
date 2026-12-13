@@ -51,6 +51,10 @@ jobs:
       - name: Build Windows NSIS preview
         if: runner.os == 'Windows'
         run: npm run dist:win:installer
+      - name: Check packaged Windows startup and configured restart
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: node scripts/test-windows-startup.mjs
       - name: Build macOS disk image
         if: runner.os == 'macOS'
         env:
