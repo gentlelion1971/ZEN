@@ -76,7 +76,42 @@ export function createInstallWorkspace(dest,existing,io=fs,pathApi=path){
 export function commitStage(stage,dest,backup,names,move=fs.renameSync){
  ensureDirectory(dest);ensureDirectory(backup);const saved=[],added=[];
  try{for(const n of names){if(n!==path.basename(n)||n==='.'||n==='..')throw Error('Invalid managed entry');const dst=path.join(dest,n),src=path.join(stage,n);if(!exists(src))throw Error('Staged entry missing: '+n);if(exists(dst)){move(dst,path.join(backup,n));saved.push(n);}move(src,dst);added.push(n);}}
- catch(e){const failures=[];for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){failures.push(String(x));}for(const n of saved.reverse())try{move(path.join(backup,n),path.join(dest,n));}catch(x){failures.push(String(x));}if(failures.length)throw Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`);throw e;}
+ catch(e){const failures=[];for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){failures.push(String(x));}for(const n of saved.reverse())try{move(path.join(backup,n),path.join(dest,n));}catch(x){failures.push(String(x));}if(failures.length)throw Object.assign(Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`),{rollbackIncomplete:true});throw Object.assign(Error(String(e)),{rollbackComplete:true,cause:e});}
+}
+// Clean only the exact workspace created by this invocation. Keep evidence on
+// uncertain/partial rollback, and never remove the live application or data.
+export function cleanInstallWorkspace(workspace,{committed=false,commitStarted=false,rollbackComplete=false}={}){
+ if(!workspace)return {removed:[],preserved:false};
+ const {root,stage,cache,backup}=workspace;
+ if([stage,cache,backup].some((p,i)=>path.resolve(p)!==path.join(path.resolve(root),['stage','cache','backup'][i])))throw Error('Invalid workspace layout');
+ if(commitStarted&&!committed&&!rollbackComplete)return {removed:[],preserved:true};
+ const removed=[];
+ for(const dir of [stage,cache]){
+  if(exists(dir)){if(fs.lstatSync(dir).isSymbolicLink())throw Error('Unexpected workspace symlink');fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});removed.push(dir);}
+ }
+ if(exists(backup)&&emptyDir(backup)&&!fs.lstatSync(backup).isSymbolicLink())fs.rmdirSync(backup);
+ if(exists(root)&&emptyDir(root)&&!fs.lstatSync(root).isSymbolicLink())fs.rmdirSync(root);
+ return {removed,preserved:false};
+}
+// Retire the previous *registered* rollback only after the new backup and
+// installation record are committed. Unknown and interrupted workspaces are
+// never automatically deleted.
+export function retireRegisteredBackup(previous,destination,newBackup){
+ if(!previous||typeof previous.backup!=='string'||canonical(previous.path||'')!==canonical(destination))return false;
+ const old=path.resolve(previous.backup), root=path.dirname(old), parent=path.dirname(root);
+ if(path.basename(old)!=='backup'||canonical(old)===canonical(newBackup)||!exists(old))return false;
+ const sibling=canonical(parent)===canonical(path.dirname(destination))&&/^\.(?:openbuddy|zen)-work-[\w-]+$/i.test(path.basename(root));
+ const nested=canonical(parent)===canonical(path.join(destination,'.openbuddy-maintenance'))||canonical(parent)===canonical(path.join(destination,'.zen-maintenance'));
+ if(!sibling&&!(nested&&/^work-[\w-]+$/.test(path.basename(root))))return false;
+ if([root,old].some(x=>fs.lstatSync(x).isSymbolicLink()))return false;
+ const manifest=json(path.join(old,'BACKUP-MANIFEST.json'));
+ if(!manifest||typeof manifest.destination!=='string'||canonical(manifest.destination)!==canonical(destination)||manifest.installedVersion!==previous.version||!Array.isArray(manifest.entries))return false;
+ if(manifest.entries.some(n=>typeof n!=='string'||n!==path.basename(n)||n==='.'||n==='..'))return false;
+ const allowed=new Set([...manifest.entries,'BACKUP-MANIFEST.json']);
+ if(fs.readdirSync(old,{withFileTypes:true}).some(e=>!allowed.has(e.name)||e.isSymbolicLink()))return false;
+ fs.rmSync(old,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+ if(emptyDir(root))fs.rmdirSync(root);
+ return true;
 }
 let logFile='';
 function log(s){const line=`${new Date().toISOString()} ${s}`;console.log(line);if(logFile)fs.appendFileSync(logFile,line+'\n');}
@@ -175,7 +210,7 @@ async function main(){
  if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-OPENBUDDY) to allow downloads and installation.');
  if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
- const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false;
+ const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
   if(existing)await requestIdleShutdown(dest,existing);
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
@@ -189,11 +224,12 @@ async function main(){
   const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
   if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.openbuddy-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'OpenBuddy Data')}));names.push('.openbuddy-install.json');}
   if(existing)await requestIdleShutdown(dest,existing);
-  const entries=[...names,'node_modules','dist','install-report.json'];commitStage(stage,dest,backup,entries);committed=true;fs.writeFileSync(path.join(backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,previousVersion:existing,installedVersion:version,entries,createdAt:new Date().toISOString()},null,2));
+  const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;try{commitStage(stage,dest,backup,entries);}catch(e){rollbackComplete=e?.rollbackComplete===true;throw e;}committed=true;fs.writeFileSync(path.join(backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,previousVersion:existing,installedVersion:version,entries,createdAt:new Date().toISOString()},null,2));
   fs.writeFileSync(path.join(config,'installation.json'),JSON.stringify({path:dest,version,backup,log:logFile}));
+  if(existing)try{if(retireRegisteredBackup(registry,dest,backup))log('Retired the previous registered rollback backup.');}catch(e){log('Previous backup cleanup skipped: '+String(e));}
   try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
   log(`OpenBuddy ${version} installed. Previous version backup: ${backup}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
   if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
- }finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});if(committed&&stage){for(const dir of [stage,workspace?.cache])if(dir)try{fs.rmSync(dir,{recursive:true,force:true});}catch(e){log(`Temporary cleanup failed: ${e}`);}}else if(stage)log(`Upgrade not committed. Staging kept for diagnosis: ${stage}`);}
+ }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});}}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{log(`Installation stopped: ${e.stack||e}`);process.exitCode=1;});

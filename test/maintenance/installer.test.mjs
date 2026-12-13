@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {chooseDestination,modelPlan,commitStage,olderThan,ensureDirectory,createInstallWorkspace,prepareAndBuild} from '../../scripts/install-manager.mjs';
+import {chooseDestination,modelPlan,commitStage,olderThan,ensureDirectory,createInstallWorkspace,prepareAndBuild,cleanInstallWorkspace,retireRegisteredBackup} from '../../scripts/install-manager.mjs';
 const G=1024**3;
 const fixture=()=>fs.mkdtempSync(path.join(os.tmpdir(),'ob-installer-test-'));
 test('registered install wins, even with a larger new disk',()=>{assert.equal(chooseDestination({registered:'/existing',legacy:['/other'],candidates:['/larger'],sourcePath:'/release',existsInstall:p=>p==='/existing',available:()=>100*G,canWrite:()=>true}).path,'/existing');});
@@ -50,4 +50,15 @@ test('real Node preloads acceptance loader from a workspace with spaces and Unic
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'OpenBuddy staging 中文 '));try{const dir=path.join(root,'test','unit');fs.mkdirSync(dir,{recursive:true});for(const name of ['register.mjs','loader.mjs'])fs.copyFileSync(new URL('../../test/unit/'+name,import.meta.url),path.join(dir,name));
  const r=spawnSync(process.execPath,acceptanceLoaderArgs(),{cwd:root,encoding:'utf8',timeout:30000,windowsHide:true});assert.equal(r.status,0,r.stderr||String(r.error));assert.match(r.stdout,/Acceptance test module loader OK/);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('failed pre-commit workspace removes staging/cache and leaves live data untouched',()=>{
+ const root=fixture();try{const dest=path.join(root,'ZEN');fs.mkdirSync(dest);fs.writeFileSync(path.join(dest,'personal-data'),'keep');const w=createInstallWorkspace(dest,true);for(const x of [w.stage,w.cache]){fs.mkdirSync(x);fs.writeFileSync(path.join(x,'rebuildable'),'bytes');}cleanInstallWorkspace(w);assert.equal(fs.existsSync(w.root),false);assert.equal(fs.readFileSync(path.join(dest,'personal-data'),'utf8'),'keep');}finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('uncertain rollback retains every recovery file',()=>{
+ const root=fixture();try{const dest=path.join(root,'ZEN');fs.mkdirSync(dest);const w=createInstallWorkspace(dest,true);for(const x of [w.stage,w.cache,w.backup])fs.mkdirSync(x);assert.equal(cleanInstallWorkspace(w,{commitStarted:true}).preserved,true);assert.ok(fs.existsSync(w.stage)&&fs.existsSync(w.cache)&&fs.existsSync(w.backup));}finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('successful cleanup retains latest backup; prior registered backup can be retired only with matching manifest',()=>{
+ const root=fixture();try{const dest=path.join(root,'ZEN');fs.mkdirSync(dest);const a=createInstallWorkspace(dest,true),b=createInstallWorkspace(dest,true);for(const w of [a,b]){for(const x of [w.stage,w.cache,w.backup])fs.mkdirSync(x);fs.writeFileSync(path.join(w.backup,'package.json'),'old');fs.writeFileSync(path.join(w.backup,'BACKUP-MANIFEST.json'),JSON.stringify({destination:dest,installedVersion:'0.3.0',entries:['package.json']}));cleanInstallWorkspace(w,{committed:true});assert.ok(fs.existsSync(w.backup));}
+ const prior={path:dest,backup:a.backup,version:'0.3.0'};assert.equal(retireRegisteredBackup({...prior,version:'wrong'},dest,b.backup),false);assert.equal(retireRegisteredBackup(prior,dest,b.backup),true);assert.equal(fs.existsSync(a.root),false);assert.ok(fs.existsSync(b.backup));}finally{fs.rmSync(root,{recursive:true,force:true});}
 });
