@@ -55,3 +55,27 @@ test('ambiguous residency never triggers a second model load',async()=>{
     assert.deepEqual(calls,[input.base+'/api/ps']);
   }
 });
+
+test('one local proposal binds pointer coordinates to this request or stops',async()=>{
+  for (const [text,extra,valid] of [
+    ['Move the cursor to 123, 212.',{},true],
+    ['移动鼠标到 123，212',{},true],
+    ['proof 1+1=3',{},false],
+    ['Move to 123, 212',{x:124},false],
+    ['Move to 123, 212',{request:'old'},false],
+    ['Move to 123, 212',{click:true},false],
+    ['Move to 123, 212',{name:'image_generate'},false],
+    ['Move to 123, 212 then 1,2',{},false],
+  ]) {
+    let calls=0;
+    const result=await localTurn({...input,text,fetcher:async(url,opts)=>{
+      if(url.endsWith('/ps'))return Response.json({models:[{name:'mock',context_length:2048}]});
+      calls++;
+      assert.deepEqual(JSON.parse(opts.body).format.properties.call.properties.name.enum,['computer_mouse_move']);
+      return reply({mode:'call',call:{name:'computer_mouse_move',x:123,y:212,request:text,...extra}});
+    }});
+    assert.equal(calls,1);
+    if(valid)assert.deepEqual(result.move,{name:'computer_mouse_move',x:123,y:212});
+    else {assert.equal(result.denied,true);assert.equal(result.move,undefined);}
+  }
+});

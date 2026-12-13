@@ -24,25 +24,22 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     requests.push(JSON.parse(body));
     await delay(120);
-    if (requests.length === 9) {
+    if (requests.length === 7) {
       res.end(JSON.stringify({done:true,message:{content:'I typed the requested text successfully.'}}) + '\n');
       return;
     }
-    if (requests.length >= 10) {
+    if (requests.length >= 8) {
       const response = [
         {mode:'computer_process_diagnostics'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
-      ][requests.length-10];
+      ][requests.length-8];
       res.end(JSON.stringify({done:true,message:{content:JSON.stringify(response)}}));
       return;
     }
     const reply = [
       {mode:'identity',answer:'invented version'}, {mode:'respond',answer:'42'},
-      {mode:'delegate'}, {intent:'action',kind:'computer',contextScope:'standalone',effort:'small',
-        requiredEffects:['move'],nativeAction:{name:'computer_mouse_move',x:123,y:212}},
-      {mode:'delegate'}, {intent:'action',kind:'computer',contextScope:'standalone',effort:'small',
-        requiredEffects:['move'],nativeAction:{name:'computer_mouse_move',x:99999,y:212}},
+      ...[123,99999].map(x=>({mode:'call',call:{name:'computer_mouse_move',x,y:212,request:'Move the cursor to '+x+', 212.'}})),
       {mode:'delegate'}, {intent:'action',kind:'computer',contextScope:'standalone',effort:'normal',
         requiredEffects:['type']},
     ][requests.length-1];
@@ -103,13 +100,13 @@ try {
     assert.equal(trace.tools[0].name,'computer_mouse_move');
     assert.equal(trace.tools[0].ok,x === 123);
     assert.equal(trace.answerSource,'deterministic');
-    assert.ok(trace.endedAt - trace.startedAt >= 220);
+    assert.ok(trace.endedAt - trace.startedAt >= 110);
     assert.match(turn.messages[1].content,x === 123 ? /Verified the cursor/ : /could not be completed/);
     const actual = execFileSync('xdotool',['getmouselocation','--shell'],{encoding:'utf8'});
     assert.match(actual,/^X=123$/m);
     assert.match(actual,/^Y=212$/m);
   }
-  assert.equal(requests.length,6);
+  assert.equal(requests.length,4);
   console.log('PASS packaged cursor effect, independent readback and failed-action reporting');
   const unsupported = await page.evaluate(async () => {
     const {chats,trace} = window.agent;
@@ -117,8 +114,8 @@ try {
     await chats.send(chat.id,'Type the text sample into the test editor.');
     return {messages:await chats.messages(chat.id), traces:await trace.list(chat.id)};
   });
-  assert.equal(requests.length,9);
-  assert.ok(requests[8].tools.length);
+  assert.equal(requests.length,7);
+  assert.ok(requests[6].tools.length);
   assert.match(unsupported.messages[1].content,/No tool succeeded/);
   assert.doesNotMatch(unsupported.messages[1].content,/successfully/);
   assert.equal(unsupported.traces[0].outcome,'error');
@@ -139,7 +136,7 @@ try {
     assert.match(result.messages.at(-1).content,/1\+1=2/);
     assert.ok(result.traces.every(t=>t.tools.every(tool=>tool.name==='computer_process_diagnostics')));
   }
-  assert.equal(requests.length,12);
+  assert.equal(requests.length,10);
   console.log('PASS fresh and post-diagnostics math stays tool-free with fixture replies');
 } finally {
   if (app) await app.close();

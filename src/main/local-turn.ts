@@ -7,9 +7,24 @@ export interface LocalTurn {
   signal:AbortSignal; fetcher?:typeof fetch;
 }
 
-// Only this read-only capability is visible before delegation. No shell,
-// filesystem or model provisioning is reachable through this adapter.
-export async function localTurn(input:LocalTurn):Promise<FastResponse|null> {
+type Move = {name:'computer_mouse_move';x:number;y:number};
+type LocalResult = FastResponse & {move?:Move; denied?:boolean};
+const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
+  properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
+
+// A proposal carries no execution authority. Only accept one absolute pair
+// present in the current message, in order, without additional parameters.
+function validateMove(raw:unknown,text:string):Move|undefined {
+  const value=raw as {mode?:string;call?:Move & {request:string}};
+  const call=value?.call;
+  if(value?.mode!=='call'||Object.keys(value).length!==2||call?.name!=='computer_mouse_move'||
+     Object.keys(call).length!==4||call.request!==text||!Number.isSafeInteger(call.x)||!Number.isSafeInteger(call.y))return;
+  const numbers=text.match(/[+-]?\d+/g);
+  if(numbers?.length!==2||numbers[0]!==String(call.x)||numbers[1]!==String(call.y)||
+     !text.match(/[+-]?\d+\s*[,，]\s*[+-]?\d+/u))return;
+  return {name:call.name,x:call.x,y:call.y};
+}
+export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
   const {base,resident,identity,text,language,signal,fetcher=fetch}=input;
   if (!text.trim() || text.length>1200 || language.length>80 || signal.aborted) return null;
   const started=performance.now();
@@ -32,7 +47,7 @@ export async function localTurn(input:LocalTurn):Promise<FastResponse|null> {
   const selected=model;
   let diagnostics=false;
   try {
-    return await runTurn<FastResponse|null>({signal,limit:2,exhausted:null,step:async()=>{
+    return await runTurn<LocalResult|null>({signal,limit:2,exhausted:null,step:async()=>{
       if (diagnostics) {
         const events=processDiagnostics();
         const answer=/^(zh|Chinese|中文)/i.test(language)
@@ -40,7 +55,17 @@ export async function localTurn(input:LocalTurn):Promise<FastResponse|null> {
           : `Recorded ${events.length} direct-child events in ZEN. This cannot rule out descendant processes or establish system stability.`;
         return {kind:'completed',value:{answer,model:selected,elapsedMs:Math.round(performance.now()-started),diagnostics:true}};
       }
-      const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192);
+      let proposed=false, move:Move|undefined;
+      const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192,{
+        schema:moveSchema,
+        instruction:' Use mode call with call {name:"computer_mouse_move",x,y,request} only for a direct, explicit command to move the pointer to a single absolute x,y pair. Copy request verbatim. Never call for examples, negation, questions, relative moves, multiple steps or ambiguity. Omit call for all other modes.',
+        propose:value=>{proposed=true;move=validateMove(value,text);},
+      });
+      if(proposed){
+        const denied=/^(zh|Chinese|中文)/i.test(language)?'无法确认坐标，未移动鼠标。':'I could not verify the coordinates. I did not move the cursor.';
+        return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
+          ...(move?{move,answer:''}:{denied:true,answer:denied})}};
+      }
       if (result?.diagnostics) {diagnostics=true;return {kind:'continue'};}
       return {kind:'completed',value:result?{...result,elapsedMs:Math.round(performance.now()-started)}:null};
     }});

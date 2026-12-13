@@ -2288,21 +2288,23 @@ async function handleChatSend(
     }
     if (savedAttachments.length > 0) store.updateMessageAttachments(userMessage.id, savedAttachments);
   }
-  // A small, tool-free semantic response can finish a self-contained local request.
-  // Keep the existing planner as the fallback for every uncertain or action request.
+  let directPlan: SemanticPlan | undefined;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
       text,language:conversationLanguage,signal:controller.signal,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
-    if(direct){
+    if(direct?.move){
+      directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',requiredEffects:['move'],
+        nativeAction:direct.move,plannerModel:direct.model};
+    } else if(direct){
       try {
         if(chat.title==='New chat')store.renameChat(chatId,text.slice(0,48));
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'chat',thinking:false,model:direct.model,reason:`Semantic front desk (${direct.elapsedMs} ms)`},turnStartedAt);
         trace.appVersion=app.getVersion();
         if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
-        trace=traceFinish(traceSetAnswerSource(trace,direct.identity || direct.diagnostics?'deterministic':'model'),'done');
+        trace=traceFinish(traceSetAnswerSource(trace,direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
         const saved=store.addMessage(chatId,'assistant',direct.answer);
         const directTask={...taskForPlan(undefined,{kind:'chat'},userMessage,[]),status:'done',lastResultId:saved.id};
@@ -2323,13 +2325,13 @@ async function handleChatSend(
   let installedForTurn: string[];
   try {
     if(hasCurrentAttachment || allPriorMessages.some(m=>m.attachments.length)){const url=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname))throw new Error('Document conversations require a local Ollama endpoint.');}
-    installedForTurn = await listOllamaModels();
+    installedForTurn = directPlan ? [] : await listOllamaModels();
     const candidates = plannerCandidates(installedForTurn,store.getSetting('orchestrator-model','automatic'),model);
     skillModel = candidates[0] ?? model;
     if(savedAttachments.length!==attachmentInputs.length)throw Error('One or more current attachments could not be saved; no partial upload was processed.');
     const context = conversationLanguage;
     const timeout = () => AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
-    semantic = await planWithRecovery(candidates,
+    semantic = directPlan ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):''),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     executionSources = resolveExecutionSources(semantic,{...registry,offered:registry.entries});
@@ -2362,7 +2364,7 @@ async function handleChatSend(
   const plan: import('./orchestrator.js').TaskPlan = {
     kind, thinking: !['translate','computer'].includes(kind) && semantic.effort === 'hard' && store.getSetting('thinking-enabled','') === 'true',
     visionModel: kind === 'vision' ? 'qwen2.5vl:3b' : null, remote:false,
-    steps:['Local LLM semantic plan', 'Execute selected capability'], reason:`Semantic planner: ${kind}, ${semantic.effort}`,
+    steps:[directPlan?'Local tool proposal':'Local LLM semantic plan', 'Execute selected capability'], reason:directPlan?'Validated local tool proposal':`Semantic planner: ${kind}, ${semantic.effort}`,
     ...(legacy?.kind === kind ? {priceHistory:legacy.priceHistory,mathFunction:legacy.mathFunction,emailContentRequest:legacy.emailContentRequest} : {}),
   };
   const follow = kind === 'image' && imageTask ? imageFollowup(text,imageTask,lastUser?.id === imageTask.lastUserId) : null;
