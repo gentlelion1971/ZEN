@@ -28,6 +28,15 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify({done:true,message:{content:'I typed the requested text successfully.'}}) + '\n');
       return;
     }
+    if (requests.length >= 10) {
+      const response = [
+        {mode:'computer_process_diagnostics'},
+        {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
+        {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
+      ][requests.length-10];
+      res.end(JSON.stringify({done:true,message:{content:JSON.stringify(response)}}));
+      return;
+    }
     const reply = [
       {mode:'identity',answer:'invented version'}, {mode:'respond',answer:'42'},
       {mode:'delegate'}, {intent:'action',kind:'computer',contextScope:'standalone',effort:'small',
@@ -114,6 +123,24 @@ try {
   assert.doesNotMatch(unsupported.messages[1].content,/successfully/);
   assert.equal(unsupported.traces[0].outcome,'error');
   console.log('PASS false completion from a tool-free executor was suppressed');
+  const math = await page.evaluate(async()=>{
+    const {chats, trace} = window.agent;
+    const results=[];
+    for (const prior of [true,false]) {
+      const chat=await chats.create('Synthetic regression',null);
+      if(prior) await chats.send(chat.id,'Inspect recent direct child process events.');
+      await chats.send(chat.id,'proof 1+1=3');
+      results.push({messages:await chats.messages(chat.id), traces:await trace.list(chat.id)});
+    }
+    return results;
+  });
+  assert.match(math[0].messages[1].content,/cannot rule out/);
+  for (const result of math) {
+    assert.match(result.messages.at(-1).content,/1\+1=2/);
+    assert.ok(result.traces.every(t=>t.tools.every(tool=>tool.name==='computer_process_diagnostics')));
+  }
+  assert.equal(requests.length,12);
+  console.log('PASS fresh and post-diagnostics math stays tool-free with fixture replies');
 } finally {
   if (app) await app.close();
   server.close();

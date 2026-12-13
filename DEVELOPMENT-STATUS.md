@@ -68,3 +68,10 @@ Owner reported 6% remaining in the five-hour allowance. Stopped development and 
 ### Resume from owner instructions 1693f90
 
 Fast-forwarded PR #1, preserved the checkpoint, verified main compilation and 16 recovery tests. Adapted the DeepSeek Harness turn lifecycle, added a local direct answer and scoped diagnostics path, and gated image provisioning on a separate current-request proposal. Removed generic image execution and fallback redraw. Focused Linux checks passed 64 unit and 19 runtime tests with synthetic providers. Physical Windows, live inference, context fallback and complete migration remain open. Next harden cold residency and image denial, then exercise packaged CI.
+
+### Integrated checkpoint following 2183e96
+
+- Local Linux Node 22.16 main/preload compiled. Focused local-turn, agent, recovery, semantic planner, browser, preview, image and benchmark suites passed 128 tests. Runtime passed 19. Synthetic responses cover fresh mathematics, context change, image proposal checks, ambiguous residency, cancellation, step limits and direct-child event counts. No real inference or physical Windows result inferred.
+- Guarded cold selection on an explicitly empty running-model list. Picture setup now asks before downloading missing model weights. Removed dormant eager warm-up. Added packaged fresh and post-diagnostics math fixtures for CI. Compared EasyCode and Goose in docs/UPSTREAM-INTEGRATION.md.
+- Prior application run 49055713759 built NSIS but failed the archive verifier on Windows path separators. Normalize paths for @electron/asar. Ubuntu and macOS passed that prior run.
+- Resume on feature/zen-integrated-preview via draft PR #1. Inspect the latest CI job summary, especially Windows verification and the new packaged-turn test. Address any errors with targeted checks. Complete migration of delegated specialist/context requests from the legacy planner, validate image revisions and access scopes, and measure real end states and process starts on Windows. The turn driver is an adapted subset, not the full DeepSeek service. Live inference remains unmeasured. No stable release.

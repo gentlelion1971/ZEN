@@ -45,3 +45,13 @@ test('bounded steps cannot continue forever',async()=>{
   assert.equal(await runTurn({limit:2,exhausted:'limit',step:async()=>{calls++;return {kind:'continue'};}}),'limit');
   assert.equal(calls,2);
 });
+test('ambiguous residency never triggers a second model load',async()=>{
+  for (const models of [undefined,[{name:'mock'}],[{name:'other',context_length:8192}]]) {
+    const calls=[];
+    const result=await localTurn({...input,text:'hello',fetcher:async url=>{
+      calls.push(url);return Response.json({models});
+    }});
+    assert.equal(result,null);
+    assert.deepEqual(calls,[input.base+'/api/ps']);
+  }
+});

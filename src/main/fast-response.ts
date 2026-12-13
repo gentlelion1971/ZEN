@@ -3,7 +3,7 @@ export type FastIdentity = {appVersion:string; selectedModel:string};
 export type FastResponse = {answer:string; model:string; elapsedMs:number; identity?:boolean; diagnostics?:boolean};
 export type WarmModel = {model:string; contextLength:number};
 const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity','computer_process_diagnostics']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
-function localBase(base:string):string|null {
+export function localBase(base:string):string|null {
   try {const url=new URL(base);return ['http:','https:'].includes(url.protocol)&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search&&!url.hash?base.replace(/\/$/,''):null;}catch{return null;}
 }
 function eligible(request: string, language: string): boolean {
@@ -23,7 +23,7 @@ export async function tryWarmResponse(
 }
 
 // Query actual running models via HTTP. A remembered tag does not prove residency.
-export async function warmFastModel(base:string, resident:string|undefined, selected:string, signal:AbortSignal,fetcher:typeof fetch=fetch):Promise<WarmModel|null>{
+export async function warmFastModel(base:string, resident:string|undefined, selected:string, signal:AbortSignal,fetcher:typeof fetch=fetch,onEmpty?:()=>void):Promise<WarmModel|null>{
   const local=localBase(base);if(!local||signal.aborted)return null;
   try {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(1200)]);
@@ -31,6 +31,7 @@ export async function warmFastModel(base:string, resident:string|undefined, sele
     if(!response.ok)return null;
     const data=await response.json() as {models?:{name?:string;model?:string;context_length?:number}[]};
     if (deadline.aborted) return null;
+    if (Array.isArray(data.models) && !data.models.length) onEmpty?.();
     for(const tag of [resident,selected]) {
       if(!tag)continue;
       const found=data.models?.find(m=>(m.name??m.model)===tag);

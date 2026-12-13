@@ -408,6 +408,7 @@ const imageSidecar = new ImageSidecar();
  *  tool, or the deterministic pre-turn draw) does NOT await this —
  *  it returns "setting up" at once and the user is notified when
  *  setup finishes. */
+let imageModelDownloadApproved = false;
 let imageSetupState: 'unknown' | 'setting-up' | 'ready' | 'failed' = 'unknown';
 let imageSetupPromise: Promise<void> | null = null;
 /** Cached verdict of the last engine-packages check (null = unchecked). */
@@ -663,27 +664,6 @@ function ensureImageSetup(): Promise<void> {
     imageSetupPromise = null;
   });
   return imageSetupPromise;
-}
-
-/** Warm the picture-engine setup in the background at launch
- *  (v0.2.27): the ~6.5 GB engine + model download starts before the
- *  user ever asks to draw, so the first "draw…" request is not
- *  guaranteed to be a no-op. Only when the voice engine is already
- *  installed — a machine without it has no sidecar entry point, and
- *  warming must never manufacture a failure toast for a feature the
- *  user never asked for. The progress shows in the chat (ChatView's
- *  picture-setup line) and in Settings; the user is notified when
- *  it is ready. */
-function warmImageSetup(): void {
-  // v0.2.32: the warm-up starts BOTH the model download and the engine
-  // setup, independently — a broken engine must never stop the model
-  // download from starting (and a missing model must never look like
-  // a broken engine). The download manager re-checks the real files
-  // on disk and corrects a stale "not downloaded yet" verdict.
-  startImageDownloadManager();
-  if (imageSetupState !== 'unknown') return;
-  if (!imageSidecarEntryPoint()) return;
-  void ensureImageSetup().catch(() => undefined);
 }
 
 /** Current picture-setup state for the renderer (ChatView's progress
@@ -2687,19 +2667,7 @@ async function handleChatSend(
     finally{abortControllers.delete(chatId);}return;
   }
 
-  // Deterministic picture (v0.2.27): the main process draws the picture
-  // FIRST, before the chat model answers. v0.2.26 trusted the model to
-  // call image_generate — qwen3:14b ignored the tool and answered with
-  // its pretrained "I can't draw images directly" refusal, and the
-  // post-turn fallback then swallowed the "still setting up" outcome
-  // silently (TOOLS USED (0), DOWNLOADS (0), description only). So the
-  // turn no longer depends on the model calling the tool at all. The
-  // tool STAYS offered to the model (the orchestrator plugs and plays
-  // tools and models); a model call in the same turn returns the
-  // picture already drawn, never draws twice. When the engine is still
-  // downloading or the setup failed, the turn is answered HERE with a
-  // plain line that says what is happening and what happens next —
-  // never a bare refusal — and the chat model is not called at all.
+  // No image tool in the general executor. A scoped request is required here.
   let imageOnlyAnswer: string | null = null;
   if (plan.kind === 'image') {
     const authorized = follow?.kind === 'show' || (source === 'local' && !chat.projectId &&
@@ -2716,6 +2684,25 @@ async function handleChatSend(
       abortControllers.delete(chatId);
       sendToRenderer('agent:done',chatId);
       return;
+    }
+    if (follow?.kind !== 'show' && !imageModelReady() && !imageSetupPromise && !imageModelDownloadApproved) {
+      const approved = await requestConfirmation({
+        id:'image-setup-'+userMessage.id, toolName:'image_generate',
+        summary:'Download and install the local picture model and engine (several GB) for this request?',
+        details:{operation:'install local picture components'},
+      });
+      if (!approved || controller.signal.aborted) {
+        const message='Picture setup cancelled. No image was generated.';
+        if (!controller.signal.aborted) {
+          store.addMessage(chatId,'assistant',message);
+          sendToRenderer('agent:token',chatId,message);
+        }
+        finishTrace('stopped',undefined,'deterministic');
+        abortControllers.delete(chatId);
+        sendToRenderer('agent:done',chatId);
+        return;
+      }
+      imageModelDownloadApproved = true;
     }
     const drawingLine = 'Drawing your picture with the local image model…\n';
     sendToRenderer('agent:thinking', chatId, drawingLine);
@@ -2788,7 +2775,8 @@ async function handleChatSend(
     await validateCompletedResult(earlyAnswer);
     const saved = store.addMessage(chatId, 'assistant', earlyAnswer);
     attachCreatedFiles(saved.id);
-    finishTrace('done', undefined, 'deterministic');
+    const incomplete = imageOnlyAnswer !== null && !createdFiles.some(f=>f.mimeType.startsWith('image/'));
+    finishTrace(incomplete ? 'error' : 'done', incomplete ? 'No image produced' : undefined, 'deterministic');
     sendToRenderer('agent:done', chatId);
     abortControllers.delete(chatId);
     

@@ -1,5 +1,5 @@
 import {runTurn} from './vendor/deepseek/turn.js';
-import {fastResponse, warmFastModel, type FastIdentity, type FastResponse} from './fast-response.js';
+import {localBase, fastResponse, warmFastModel, type FastIdentity, type FastResponse} from './fast-response.js';
 import {processDiagnostics} from './background-process.js';
 
 export interface LocalTurn {
@@ -13,19 +13,18 @@ export async function localTurn(input:LocalTurn):Promise<FastResponse|null> {
   const {base,resident,identity,text,language,signal,fetcher=fetch}=input;
   if (!text.trim() || text.length>1200 || language.length>80 || signal.aborted) return null;
   const started=performance.now();
-  const warm=await warmFastModel(base,resident,identity.selectedModel,signal,fetcher);
+  let empty=false;
+  const warm=await warmFastModel(base,resident,identity.selectedModel,signal,fetcher,()=>{empty=true;});
   if (signal.aborted) return null;
   let model=warm?.model;
   if (!model) {
     // Never load a guessed tag or a cloud alias for a cold start.
     try {
-      const url=new URL(base);
-      if (!['http:','https:'].includes(url.protocol) || !['127.0.0.1','localhost','[::1]'].includes(url.hostname)
-        || url.username || url.password || url.search || url.hash) return null;
+      if (!empty || !localBase(base)) return null;
       const response=await fetcher(base.replace(/\/$/,'')+'/api/tags',{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(1500)])});
       if (!response.ok) return null;
       const {models}=await response.json() as {models:{name:string;remote_host?:string;remote_model?:string;size:number}[]};
-      model=[identity.selectedModel,resident].find(t=>t && !/cloud/i.test(t) &&
+      model=[resident,identity.selectedModel].find(t=>t && !/cloud/i.test(t) &&
         models.some(m=>m.name===t && m.size>0 && !m.remote_host && !m.remote_model));
     } catch { return null; }
   }
@@ -54,9 +53,7 @@ export async function imageToolRequest(input:LocalTurn, active:boolean):Promise<
   const {base,identity,text,signal,fetcher=fetch}=input;
   if (signal.aborted || !text.trim() || text.length>4000) return null;
   try {
-    const url=new URL(base);
-    if (!['http:','https:'].includes(url.protocol) || !['localhost','127.0.0.1','[::1]'].includes(url.hostname)
-      || url.username || url.password || url.search || url.hash || /cloud/i.test(identity.selectedModel)) return null;
+    if (!localBase(base) || /cloud/i.test(identity.selectedModel)) return null;
     const response=await fetcher(base.replace(/\/$/,'')+'/api/chat',{
       method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},
       signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),
