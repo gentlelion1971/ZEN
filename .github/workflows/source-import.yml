@@ -1,0 +1,59 @@
+name: One-time ZEN source migration
+on:
+  push:
+    branches: [develop]
+    paths: [ZEN-source.zip]
+permissions:
+  contents: read
+concurrency:
+  group: zen-source-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: github.repository == 'gentlelion1971/ZEN' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate pinned source archive and extract without overwriting existing files
+        run: python tools/import_source.py ZEN-source.zip
+      - name: Commit verified source to development branch
+        id: commit
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm ZEN-source.zip
+          git add -A
+          git commit -m "Import ZEN application development baseline"
+          git push origin HEAD:refs/heads/develop
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: import
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.import.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/acceptance-tests.mjs
+      - run: python -m compileall -q python
