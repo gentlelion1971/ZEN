@@ -111,12 +111,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 let cachedWorker: Worker | null = null;
+let prepareData:(()=>Promise<boolean>)|undefined;
+export function setOcrDataProvider(provider:()=>Promise<boolean>){prepareData=provider;}
 
 /** Lazily create (and reuse) one OCR worker. The worker loads the WASM
  *  core and the language data (English + Chinese) once, then stays warm
  *  for later images in the same session. */
 async function getWorker(): Promise<Worker> {
   if (cachedWorker) return cachedWorker;
+  if (!ocrDataReady() && prepareData)await prepareData();
   if (!ocrDataReady()) {
     throw new Error(
       'OCR language data is not downloaded yet. Download it in Settings (Email attachments) ' +

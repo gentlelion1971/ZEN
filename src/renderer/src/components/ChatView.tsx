@@ -1809,11 +1809,11 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
             {visionStatus && !visionStatus.installed && (
               <div style={{ marginTop: 8 }}>
                 <p className="muted" style={{ margin: '0 0 4px' }}>
-                  Camera model downloading in the background
+                  {visionStatus.download.state==='idle'?'Taking a photo starts camera model setup':'Camera model downloading in the background'}
                   {visionStatus.download.progress !== null ? ` — ${Math.round(visionStatus.download.progress * 100)}%` : ''}
                   {visionStatus.download.state === 'waiting-retry' || visionStatus.download.state === 'failed'
                     ? '. The download was interrupted — I\'m retrying automatically. Check your internet connection if this keeps failing.'
-                    : '. If you take the photo now and the model isn\'t ready yet, I\'ll ask you to take it again once the download finishes.'}
+                    : '. ZEN waits up to three minutes for the model before analyzing the photo.'}
                 </p>
                 {visionStatus.download.progress !== null && (
                   <div className="progress">

@@ -2,6 +2,7 @@ import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
+import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
 import { localTurn, imageToolRequest } from './local-turn.js';
 import {setProcessDiagnosticsSink} from './background-process.js';
@@ -188,7 +189,7 @@ import {
 } from './scheduled-jobs.js';
 import { scheduledJobTools, setScheduledJobHooks } from './tools/scheduled-jobs.js';
 import { cleanupAttachments } from './tools/attachments.js';
-import { terminateOcr, ocrDataReady } from './tools/ocr.js';
+import { terminateOcr, ocrDataReady, setOcrDataProvider } from './tools/ocr.js';
 import type { ConfirmationRequest, CreatedFile, ToolDefinition } from './tools/types.js';
 import { DEFAULT_PROJECT_PERMISSIONS, MAIN_CHAT_PERMISSIONS } from './tools/types.js';
 import { builtinTools } from './tools/builtin.js';
@@ -1488,6 +1489,7 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
 }
 
 function registerIpc(): void {
+  if(process.platform==='win32')setOcrDataProvider(()=>getOcrDownloadManager().readyOnDemand(60000));
   // App
   ipcMain.handle('app:version', () => app.getVersion());
   // Start with Windows (v0.2.28): scheduled jobs only run while the app
@@ -2120,8 +2122,8 @@ function registerIpc(): void {
         input.prompt?.trim() ||
         'Describe what you see in this photo in detail: the scene, the main objects and people, any text, signs or screens (read text in any language, including Chinese), and what is happening.';
       const manager = getVisionDownloadManager();
-      manager.ensureStarted();
-      if (!(await visionModelInstalled())) {
+      if(!localBase(ollamaBaseUrl()))throw Error('Camera analysis requires a local Ollama endpoint.');
+      if (!(await manager.readyOnDemand(180000))) {
         throw new Error(visionNotReadyMessage(manager.status));
       }
       try {
@@ -2357,10 +2359,22 @@ async function handleChatSend(
   let installedForTurn: string[];
   try {
     if(hasCurrentAttachment || allPriorMessages.some(m=>m.attachments.length)){const url=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname))throw new Error('Document conversations require a local Ollama endpoint.');}
-    installedForTurn = directPlan ? [] : await listOllamaModels();
-    const candidates = plannerCandidates(installedForTurn,store.getSetting('orchestrator-model','automatic'),model);
-    skillModel = candidates[0] ?? model;
     if(savedAttachments.length!==attachmentInputs.length)throw Error('One or more current attachments could not be saved; no partial upload was processed.');
+    const canRecover=process.platform==='win32' && source==='local' && !chat.projectId &&
+      resolved.entry.kind==='local' && localBase(ollamaBaseUrl()) && model && !/cloud/i.test(model);
+    try{installedForTurn = directPlan ? [] : await listOllamaModels();}
+    catch(error){if(!canRecover)throw error;installedForTurn=[];}
+    const preferredPlanner=store.getSetting('orchestrator-model','automatic');
+    let candidates=plannerCandidates(installedForTurn,preferredPlanner,model);
+    if(!directPlan && canRecover && !candidates.length){
+      controller.signal.throwIfAborted();
+      const recovered=await ensureChatModelReady(model,detail=>sendToRenderer('agent:thinking',chatId,detail+'\n'),
+        {...realHealDeps,releaseImagePipeline:()=>imageSidecar.release()},controller.signal);
+      controller.signal.throwIfAborted();
+      installedForTurn=await listOllamaModels();
+      candidates=plannerCandidates(installedForTurn,preferredPlanner,recovered.model);
+    }
+    skillModel = candidates[0] ?? model;
     const context = conversationLanguage;
     const timeout = () => AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
     semantic = directPlan ?? await planWithRecovery(candidates,

@@ -114,3 +114,9 @@ Windows application 49145448162 and runtime 49145448108 passed, including instal
 ### Windows Git installer lock recovery after addd22f
 
 Owner requested automatic forced closure and retry. INSTALL-ZEN.cmd now warns about unsaved work, stages before shutdown on Windows, asks for an idle exit when supported and force-closes surviving same-session Electron processes by exact installed executable path. Locked renames retry three times inside rollback. No termination of the installer lock owner, unrelated applications or Ollama. The NSIS installer already has its own running-app handling. Local maintenance suite passed 32 tests. Check Windows CI for the two-process isolation test and runtime directory rename.
+
+### On-demand Windows recovery
+
+75b239f removes mandatory verbatim copying from the image verifier. Its tool now references the current message. A conflicting decision offers an explicit one-request confirmation. Missing component setup retains the pending prompt for up to 30 minutes and Stop cancels the pending generation. Automatic eager fallback drawing remains disabled. Reconnected the OCR manager to missing worker data. Camera calls wait up to three minutes for verified readiness. When no chat candidate is installed the main local Windows flow can use the selected chat model's existing recovery before planning.
+
+Typecheck and 126 focused tests passed (synthetic models/downloads). Inspect Windows application CI for the exact “can you draw a cat” disagreement case, setup cancellation and installer isolation. No real weights downloaded or physical GPU tested.

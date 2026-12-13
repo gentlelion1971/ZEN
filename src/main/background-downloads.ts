@@ -152,6 +152,21 @@ export class BackgroundDownloadManager {
     });
   }
 
+  /** Wait only for a capability already requested by the user. Concurrent
+   * callers share the pull. A timeout leaves background recovery intact. */
+  async readyOnDemand(timeoutMs:number):Promise<boolean>{
+    if(this.stopped)return false;
+    if(await this.recheck())return true;
+    this.ensureStarted();
+    const deadline=Date.now()+timeoutMs;
+    while(!this.stopped && this.running && Date.now()<deadline){
+      if(this._status.state==='ready')return true;
+      if(this._status.state==='failed'||this._status.state==='waiting-retry')break;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(500,deadline-Date.now())));
+    }
+    return !this.stopped && this._status.state==='ready';
+  }
+
   /** Best-effort stop (app quit). A later start resumes from disk. */
   stop(): void {
     this.stopped = true;
