@@ -1,4 +1,5 @@
-import {fastResponse} from './fast-response.js';
+import {fastResponse,warmFastModel} from './fast-response.js';
+import {setProcessDiagnosticsSink} from './background-process.js';
 import {desktopTools} from './tools/desktop.js';
 import {guiTools} from './tools/gui.js';
 import os from 'node:os';
@@ -2233,6 +2234,7 @@ async function handleChatSend(
   // Legacy media callbacks are process-wide. Serialize chat turns until all
   // execution resources are scoped; never mix two chat execution contexts.
   if (abortControllers.size) {sendToRenderer('agent:error',chatId,'OpenBuddy is finishing another request. Stop it or try again when it completes.');return;}
+  const turnStartedAt=Date.now();
   const chats = store.listChats(undefined, true);
   const chat = chats.find((c) => c.id === chatId);
   if (!chat) {
@@ -2289,6 +2291,7 @@ async function handleChatSend(
   let imageTask = readImageTask(store.getSetting(imageTaskKey(chatId), ''));
   const lastUser = [...priorMessages].reverse().find(m => m.role === 'user');
   const userMessage = store.addMessage(chatId, 'user', text);
+  logSetup(`Turn started (${userMessage.id}); version ${app.getVersion()}`);
   // Files sent with this message, saved under the message's folder.
   // The saved PICTURES are listed for the model as a system message
   // below (absolute paths), so a "use this as your avatar" request can
@@ -2306,15 +2309,17 @@ async function handleChatSend(
   }
   // A small, tool-free semantic response can finish a self-contained local request.
   // Keep the existing planner as the fallback for every uncertain or action request.
-  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && residentTag && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
-    const direct=await fastResponse(ollamaBaseUrl(),residentTag,text,conversationLanguage,controller.signal);
+  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
+    const warm=await warmFastModel(ollamaBaseUrl(),residentTag,model,controller.signal);
+    const direct=warm?await fastResponse(ollamaBaseUrl(),warm.model,text,conversationLanguage,controller.signal,fetch,{appVersion:app.getVersion(),selectedModel:model},warm.contextLength):null;
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct){
       try {
         if(chat.title==='New chat')store.renameChat(chatId,text.slice(0,48));
-        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'chat',thinking:false,model:direct.model,reason:`Semantic front desk (${direct.elapsedMs} ms)`});
+        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'chat',thinking:false,model:direct.model,reason:`Semantic front desk (${direct.elapsedMs} ms)`},turnStartedAt);
         trace.appVersion=app.getVersion();
-        trace=traceFinish(traceSetAnswerSource(trace,'model'),'done');
+        trace=traceFinish(traceSetAnswerSource(trace,direct.identity?'deterministic':'model'),'done');
+        logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
         const saved=store.addMessage(chatId,'assistant',direct.answer);
         const directTask={...taskForPlan(undefined,{kind:'chat'},userMessage,[]),status:'done',lastResultId:saved.id};
         store.setSetting(taskKey,JSON.stringify(directTask));
@@ -2397,7 +2402,6 @@ async function handleChatSend(
   // sent with it (camera photo / upload) under that message's folder. A
   // failed file save never blocks the turn — the question still goes
   // through, and the failure is in the setup log.
-  const frontRoute = !remote && kind === 'chat' && semantic.effort === 'small' && text.length < 1200 && !attachmentInputs.length && !executionSources.length && !semantic.continuation && !selectedSkill ? 'small' : 'delegate';
   if (chat.title === 'New chat') {
     store.renameChat(chatId, text.slice(0, 48));
   }
@@ -2663,37 +2667,6 @@ async function handleChatSend(
     finally{abortControllers.delete(chatId);}return;
   }
 
-  if (frontRoute !== 'delegate') {
-    try {
-      let answer: string;
-      const tag = residentTag ?? await warmResident();
-      answer = await residentRequest(ollamaBaseUrl(), tag, [
-        {role:'system',content:(conversationLanguage ? `Reply in ${conversationLanguage}. ` : '')+'Answer the simple request. If uncertain or tools are needed reply exactly DELEGATE.'},
-        ...workingHistory(allPriorMessages,semantic.contextScope??'standalone',previousTask).map(m=>({role:m.role,content:m.content})),
-        {role:'user',content:text},
-      ], AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]));
-      answer=answer.replace(/(?:^|\s)\/no_think\s*$/, '').trim();
-      if(!answer || answer==='DELEGATE') throw new Error('Front desk delegated');
-      recordModelEvent({kind:'loaded',name:tag,detail:'Resident orchestrator answered directly'});
-      controller.signal.throwIfAborted();
-      const running = runningTraces.get(chatId);
-      if (running) runningTraces.set(chatId, traceSetPlanModel(running, tag));
-      logAgentEvent({type:'orchestrator',chatId,kind:plan.kind,thinking:false,model:tag,reason:'Fast front desk'});
-      await validateCompletedResult(answer);
-      sendToRenderer('agent:token',chatId,answer);
-      store.addMessage(chatId,'assistant',answer);
-      finishTrace('done',undefined,'model');
-      sendToRenderer('agent:done',chatId);
-      abortControllers.delete(chatId);
-      return;
-    } catch (e) {
-      logSetup(`Front desk delegated: ${String(e)}`);
-      residentTag = undefined;
-      if (controller.signal.aborted) {
-        finishTrace('stopped'); sendToRenderer('agent:done',chatId); abortControllers.delete(chatId); return;
-      }
-    }
-  }
   // Deterministic picture (v0.2.27): the main process draws the picture
   // FIRST, before the chat model answers. v0.2.26 trusted the model to
   // call image_generate — qwen3:14b ignored the tool and answered with
@@ -3401,6 +3374,8 @@ void app.whenReady().then(async () => {
     } catch (e) { console.warn('Using default data folder:',String(e)); }
   }
   store.initDb(dataDir());
+  setProcessDiagnosticsSink(event=>logSetup('Process '+JSON.stringify(event)));
+  logSetup(`Runtime started; version ${app.getVersion()}; pid ${process.pid}`);
   if (bootstrap && store.getSetting('setupComplete')!=='true') {
     try {
       const u=new URL(ollamaBaseUrl());

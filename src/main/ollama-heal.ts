@@ -230,7 +230,8 @@ export function startOllamaServer(): boolean {
     return false;
   }
   try {
-    const child = spawn(binary, ['serve'], { detached: true, stdio: 'ignore' });
+    const child = spawn(binary, ['serve'], { detached: process.platform !== 'win32', windowsHide:true, stdio: 'ignore' });
+    child.once('error', e => logSetup('Ollama background launch failed: '+(e instanceof Error?e.message:String(e))));
     child.unref();
     logSetup(`Started Ollama in the background (${binary} serve).`);
     return true;

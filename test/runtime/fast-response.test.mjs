@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fastResponse} from '../../src/main/fast-response.ts';
+import {fastResponse,warmFastModel} from '../../src/main/fast-response.ts';
 const signal=()=>new AbortController().signal;
 const reply=(decision,extra={})=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(decision)},...extra}));
 test('simple semantic reply uses one compact local model request and no tools',async()=>{
@@ -28,4 +28,17 @@ test('never sends to external servers, credentials or already cancelled requests
 test('failure or long input delegates without claiming success',async()=>{
   assert.equal(await fastResponse('http://localhost','mock','Hi','',signal(),async()=>new Response('',{status:500})),null);
   assert.equal(await fastResponse('http://localhost','mock','a'.repeat(1201),'',signal(),async()=>{assert.fail('not admitted');}),null);
+});
+
+test('only choose a genuinely running model and reuse the existing context length',async()=>{
+  const mock=async(url,opts)=>{assert.equal(url,'http://localhost/api/ps');assert.equal(opts.redirect,'error');return new Response(JSON.stringify({models:[{name:'qwen3:8b',context_length:8192}]}));};
+  assert.deepEqual(await warmFastModel('http://localhost','qwen3:1.7b','qwen3:8b',signal(),mock),{model:'qwen3:8b',contextLength:8192});
+  assert.equal(await warmFastModel('http://localhost','qwen3:1.7b','missing',signal(),mock),null);
+});
+test('identity is built from runtime metadata, never an invented model response',async()=>{
+  const r=await fastResponse('http://localhost','qwen3:1.7b','What model are you?','English',signal(),async()=>reply({mode:'identity',answer:'invented v2.0'}),{appVersion:'0.3.0-alpha.1',selectedModel:'qwen3:8b'});
+  assert.equal(r.identity,true);assert.match(r.answer,/0\.3\.0-alpha\.1/);assert.match(r.answer,/qwen3:1\.7b/);assert.match(r.answer,/qwen3:8b/);assert.ok(!r.answer.includes('invented'));
+});
+test('identity without verified metadata delegates',async()=>{
+  assert.equal(await fastResponse('http://localhost','mock','What version?','',signal(),async()=>reply({mode:'identity'})),null);
 });

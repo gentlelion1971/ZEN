@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { backgroundOptions, spawn, spawnSync, execFile, processDiagnostics } from '../../src/main/background-process.ts';
+import { backgroundOptions, spawn, spawnSync, execFile, processDiagnostics, setProcessDiagnosticsSink } from '../../src/main/background-process.ts';
 import { createBoundedLineFramer } from '../../src/main/vendor/openclaw/bounded-line-framer.ts';
 
 test('silent by default without overriding explicitly visible processes',()=>{
@@ -38,4 +38,15 @@ test('OpenClaw framer preserves split UTF-8 and rejects oversize lines',()=>{
   assert.equal([...f.push(b.subarray(0,2))].length,0);
   assert.deepEqual([...f.push(b.subarray(2))].map(x=>x.toString()),['你好','next']);
   assert.throws(()=>[...f.push(Buffer.alloc(13,65))],/too large/);f.clear();assert.equal(f.pendingByteLength,0);
+});
+
+test('process diagnostic sink records actual timestamps and hidden launch policy',async()=>{
+  const events=[];setProcessDiagnosticsSink(e=>events.push(e));
+  try {
+    const c=spawn(process.execPath,['-e','console.log("not recorded")']);c.stdout.resume();
+    await once(c,'close');
+    const started=events.find(e=>e.event==='start'&&e.pid===c.pid);
+    assert.equal(started.windowsHide,true);assert.ok(started.at>0);
+    assert.ok(!JSON.stringify(events).includes('not recorded'));
+  }finally{setProcessDiagnosticsSink();}
 });
