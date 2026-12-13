@@ -79,3 +79,15 @@ test('one local proposal binds pointer coordinates to this request or stops',asy
     else {assert.equal(result.denied,true);assert.equal(result.move,undefined);}
   }
 });
+
+test('picture actions require full current instructions and matching operation',async()=>{
+  for(const [text,tool,instruction,active,expected,ok] of [
+    ['Do not draw a cat','image_generate','draw a cat',false,'image_generate',false],
+    ['Show the first picture','image_generate','Show the first picture',true,'image_show',false],
+    ['Show the first picture','image_show','Show the first picture',false,'image_show',true],
+    ['Make it blue','image_revise','Make it blue',false,'image_revise',false],
+    ['Make it blue','image_revise','Make it blue',true,'image_revise',true],
+    ['Draw again','image_repeat','Draw again',false,'image_repeat',false],
+    ['Draw again','image_repeat','Draw again',true,'image_repeat',true],
+  ]) assert.equal(await imageToolRequest({...input,text,fetcher:async()=>reply({tool,instruction})},active,expected),ok?text:null);
+});

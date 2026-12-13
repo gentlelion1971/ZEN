@@ -2368,7 +2368,7 @@ async function handleChatSend(
     ...(legacy?.kind === kind ? {priceHistory:legacy.priceHistory,mathFunction:legacy.mathFunction,emailContentRequest:legacy.emailContentRequest} : {}),
   };
   const follow = kind === 'image' && imageTask ? imageFollowup(text,imageTask,lastUser?.id === imageTask.lastUserId) : null;
-  if(kind === 'image') plan.repeatImagePrompt = follow?.prompt || semantic.instruction || text;
+
   if(kind === 'translate' && !documentRoute) {
     try {
       const source = selectedText(executionSources,semantic.instruction);
@@ -2672,10 +2672,11 @@ async function handleChatSend(
   // No image tool in the general executor. A scoped request is required here.
   let imageOnlyAnswer: string | null = null;
   if (plan.kind === 'image') {
-    const authorized = follow?.kind === 'show' || (source === 'local' && !chat.projectId &&
+    const operation = follow?.kind==='show' ? 'image_show' : follow?.revision ? 'image_revise' : follow ? 'image_repeat' : 'image_generate';
+    const authorized = (source === 'local' && !chat.projectId &&
       !hasCurrentAttachment && !executionSources.length && semantic.intent === 'action' &&
       await imageToolRequest({base:ollamaBaseUrl(),identity:{appVersion:app.getVersion(),selectedModel:semantic.plannerModel ?? skillModel},
-        text,language:conversationLanguage,signal:controller.signal},imageTask?.lastUserId === lastUser?.id && !!imageTask));
+        text,language:conversationLanguage,signal:controller.signal},imageTask?.lastUserId === lastUser?.id && !!imageTask,operation));
     if (!authorized || controller.signal.aborted) {
       const message = 'I could not verify an image request. No image was created or downloaded.';
       if (!controller.signal.aborted) {
@@ -2706,13 +2707,6 @@ async function handleChatSend(
       }
       imageModelDownloadApproved = true;
     }
-    const drawingLine = 'Drawing your picture with the local image model…\n';
-    sendToRenderer('agent:thinking', chatId, drawingLine);
-    const running = runningTraces.get(chatId);
-    if (running) {
-      runningTraces.set(chatId, traceAddThinking(running, drawingLine));
-      emitTrace(runningTraces.get(chatId) as TurnTrace);
-    }
     // v0.2.35: a repeat request ("draw again") draws the LAST picture
     // prompt — imagePromptFromRequest("draw again") would draw a
     // picture of the word "again".
@@ -2725,16 +2719,22 @@ async function handleChatSend(
       } else imageOnlyAnswer = 'That saved image is not available.';
       if (imageTask) { imageTask.lastUserId = userMessage.id; store.setSetting(imageTaskKey(chatId), JSON.stringify(imageTask)); }
     } else {
-    if (!follow && !plan.repeatImagePrompt) imageTask = null;
-    const task: ImageTask = imageTask ?? {original:imagePrompt,prompt:imagePrompt,revisions:[],versions:[],lastUserId:userMessage.id};
+    const drawingLine = 'Drawing your picture with the local image model…\n';
+    sendToRenderer('agent:thinking', chatId, drawingLine);
+    const running = runningTraces.get(chatId);
+    if (running) {
+      runningTraces.set(chatId, traceAddThinking(running, drawingLine));
+      emitTrace(runningTraces.get(chatId) as TurnTrace);
+    }
+    // Commit picture history only after a successful generation.
+    const task: ImageTask = follow && imageTask
+      ? {...imageTask,revisions:[...imageTask.revisions],versions:[...imageTask.versions],prompt:imagePrompt,lastUserId:userMessage.id}
+      : {original:imagePrompt,prompt:imagePrompt,revisions:[],versions:[],lastUserId:userMessage.id};
     if (follow?.revision) task.revisions.push(follow.revision);
-    task.prompt = imagePrompt;
-    task.lastUserId = userMessage.id;
-    store.setSetting(imageTaskKey(chatId), JSON.stringify(task));
     const pre = await requestImageGeneration(imagePrompt);
     const decision = resolveImageTurn(pre);
     recordImageTrace(decision);
-    if (decision.file) {
+    if (decision.file && !controller.signal.aborted) {
       noteImageFile(decision.file);
       task.versions.push({messageId:userMessage.id,path:decision.file.path,prompt:imagePrompt});
       store.setSetting(imageTaskKey(chatId), JSON.stringify(task));
