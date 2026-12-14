@@ -1,0 +1,66 @@
+import {CHAT_REPLY_RESERVE_TOKENS,DEFAULT_NUM_CTX,estimateTokens,
+  type OllamaMessage,type OllamaToolDef} from './ollama.js';
+
+const schemaCost=(tools:OllamaToolDef[])=>estimateTokens(JSON.stringify(tools))+tools.length*12;
+export const discoverName='zen_select_tools';
+
+// The caller supplies the permission-filtered list. A discovery step cannot
+// grant permissions, submit arguments or run an action in the same batch.
+export function localToolCatalog(allowed:OllamaToolDef[]){
+  const byName=new Map(allowed.map(t=>[t.function.name,t]));
+  const lazy=schemaCost(allowed)>1800;
+  const discovery:OllamaToolDef={type:'function',function:{
+    name:discoverName,
+    description:'Select up to three tools needed for the current request. This only loads their definitions. Call them separately afterwards. Answer directly when no tool is needed.',
+    parameters:{type:'object',required:['names'],additionalProperties:false,properties:{
+      names:{type:'array',minItems:1,maxItems:3,uniqueItems:true,items:{type:'string',enum:[...byName.keys()]}}
+    }}
+  }};
+  let tools=lazy?[discovery]:allowed;
+  return {
+    lazy,
+    current:()=>tools,
+    select(names:unknown){
+      if(!lazy||!Array.isArray(names)||!names.length||names.length>3||
+         new Set(names).size!==names.length||!names.every(n=>typeof n==='string'&&byName.has(n)))return false;
+      tools=[discovery,...names.map(n=>byName.get(n)!)];
+      return true;
+    }
+  };
+}
+
+// Budget each local step independently. Keep the latest request and complete
+// call/result pairs. Historical tool payloads may be replaced by status
+// receipts, but never silently truncate a fresh result or replay a call.
+export function localStepMessages(input:OllamaMessage[],steps:OllamaMessage[],tools:OllamaToolDef[]){
+  const budget=DEFAULT_NUM_CTX-CHAT_REPLY_RESERVE_TOKENS-schemaCost(tools)-128;
+  const cost=(m:OllamaMessage)=>estimateTokens(m.content)+
+    (m.tool_calls?estimateTokens(JSON.stringify(m.tool_calls)):0)+12;
+  const request=input.at(-1);
+  if(!request)return null;
+  const required=input.filter(m=>m.role==='system'||m===request);
+  const exchanges=steps.slice();
+  let remaining=budget-required.reduce((n,m)=>n+cost(m),0)-steps.reduce((n,m)=>n+cost(m),0);
+  let latest=steps.length-1;
+  while(latest>=0 && !steps[latest].tool_calls?.length)latest--;
+  for(let i=0;remaining<0 && i<latest;i++){
+    const m=exchanges[i];
+    if(m.role!=='tool'||m.content.length<300)continue;
+    let ok=false;
+    try{ok=JSON.parse(m.content).ok===true;}catch{continue;}
+    const receipt={...m,content:JSON.stringify({ok,omitted:'Earlier result details omitted for space. Do not repeat completed actions or infer missing facts.'})};
+    remaining+=cost(m)-cost(receipt);
+    exchanges[i]=receipt;
+  }
+  if(remaining<0)return null;
+  const recent:OllamaMessage[]=[];
+  for(let i=input.length-2;i>=0;i--){
+    const m=input[i];
+    if(m.role==='system')continue;
+    const tokens=cost(m);
+    if(tokens>remaining)break;
+    remaining-=tokens;
+    recent.unshift(m);
+  }
+  return [...input.filter(m=>m.role==='system'),...recent,request,...exchanges];
+}

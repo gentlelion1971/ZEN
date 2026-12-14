@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows phases 3–4 — scoped tool discovery and local context budget
+
+The local DeepSeek-based loop now loads up to three model-selected tool schemas at once for large allowed catalogs, with no execution in the discovery step. It reserves space for the current request, latest tool results and reply at each iteration. Earlier oversized observations can become explicit status receipts. A step too large to fit stops without a verified completion claim. Remote behavior unchanged. Main build, 151 application checks, 19 runtime checks and 64 targeted checks passed (overlapping coverage). Simulated 40-tool session kept the request over three calls and ran one selected handler once. Real Ollama routing, timing and desktop verification remain outstanding.
+
 ## Windows storage recovery — missing or replaced drives
 
 Windows startup requires an existing nonempty database at a configured private location, with SQLite create disabled. Retry reloads the saved paths without requiring restart. New Windows imports and moves bind the pointer to a profile marker. A protected cache marker guards against drive-letter reuse. Older unmarked private profiles retain compatibility and cannot establish identity from a marker. Typecheck and 28 selected checks passed, plus 151 application and 19 runtime checks before the private marker change. A synthetic replacement folder was rejected and the original accepted. Native drive removal, ACL changes, and full restart require Windows verification.

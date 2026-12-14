@@ -1,3 +1,4 @@
+import {discoverName,localStepMessages,localToolCatalog} from './agent-context.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
@@ -186,16 +187,9 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const ctx: ToolContext = { projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => opts.onThinking?.(message+"\n") };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
-  // v0.2.37: fit the turn in the context window BEFORE the first model
-  // call — the old code sent the whole history every time (up to 60
-  // stored messages) on top of the system prompt, and with Ollama's
-  // 2048-token default the model silently lost the instruction on long
-  // turns (2026-12-01: a long text + "translate into Chinese" was
-  // answered with English analysis). The trim keeps the system prompt
-  // and the current user message and drops the oldest history first;
-  // it never touches the tool loop below (messages only grow there).
-  const messages: OllamaMessage[] = trimHistoryForContext([...opts.messages]);
-  const tools = toOllamaTools(opts.tools);
+  const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
+  const tools=toOllamaTools(opts.tools);
+  const catalog=localToolCatalog(tools);
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
   // tool arguments, message bodies, passwords or tokens). Before this, a
@@ -251,6 +245,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         logAgentEvent({type:event, step, reason, chatId:opts.chatId ?? null});
     },
     step: async () => {
+      const visible=opts.remote?tools:catalog.current();
+      const context=opts.remote?messages:localStepMessages(opts.messages,messages,visible);
+      if(!context){
+        const value='I stopped because this step exceeded the local context window. I could not verify completion.';
+        opts.onToken(value);
+        return {kind:'completed',value};
+      }
       const turn = opts.remote
         ? await openAiChatStream({
             baseUrl: opts.remote.baseUrl,
@@ -263,8 +264,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           })
         : await ollamaChatStream({
             model: opts.model,
-            messages,
-            tools,
+            messages:context,
+            tools:visible,
             think: opts.think,
             onToken: opts.onToken,
             onThinking: opts.onThinking,
@@ -282,6 +283,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       }
 
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
+      if(!opts.remote && catalog.lazy){
+        const discovery=toolCalls.find(c=>c.function.name===discoverName);
+        const hidden=toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name));
+        if(discovery||hidden.length){
+          const names=discovery?.function.arguments?.names??[...new Set(hidden.map(c=>c.function.name))];
+          const loaded=catalog.select(names);
+          opts.onThinking?.(loaded?'Loaded tool definitions. No action ran in this step.\n':'Requested tool definitions were unavailable.\n');
+          for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({
+            ok:loaded && call===discovery,executed:false,
+            detail:loaded?'Definitions loaded. No action ran. Submit the required calls using the available schemas.':'Choose one to three available tool names. No action ran.'
+          })});
+          return {kind:'continue'};
+        }
+      }
       for (const call of toolCalls) {
         const def = byName.get(call.function.name);
         if (!def) {
