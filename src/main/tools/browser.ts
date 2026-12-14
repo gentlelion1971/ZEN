@@ -499,17 +499,17 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Use next for the declared next results page only when comparing multiple listings. No arbitrary clicks or form submission. Use fresh refs after each observation.',
-    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next']},ref:{type:'string'}},additionalProperties:false},
+    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Use next for the declared next results page only when comparing multiple listings. Use previous to return to the last verified results page in this search. No arbitrary clicks or form submission. Use fresh refs after each observation.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous']},ref:{type:'string'}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
-      if(typeof action!=='string'||!['read','up','down','inspect','next'].includes(action)||
+      if(typeof action!=='string'||!['read','up','down','inspect','next','previous'].includes(action)||
          (action==='inspect'?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
          ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>k!=='action'&&k!=='ref'))
         return {ok:false,error:'This turn cannot read the browser page.'};
       try{
-        ctx.onProgress?.(action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        ctx.onProgress?.(action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
         return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined)};
       }catch{return {ok:false,error:'The page changed or is no longer available.'};}
     }

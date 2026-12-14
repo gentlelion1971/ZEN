@@ -1,3 +1,4 @@
+import {navigateVisible} from './browser-mcp.js';
 import {nextResults} from './browser-search.js';
 import {productObservations} from './product-observations.js';
 import type {Browser, BrowserContext} from 'playwright';
@@ -33,7 +34,27 @@ export class BrowserSession {
   coverage(){
     return {distinctPages:this.results.size,scope:'Observed pages only. Up to five structured offers per page. No guarantee of complete coverage.'};
   }
-  beginResults(){this.results.clear();}
+  private previousResults:string[]=[];
+  beginResults(){this.results.clear();this.previousResults=[];}
+  private async paginate(expected:string,back:boolean){
+    if(!back){
+      const result=await nextResults(this,expected);
+      this.previousResults.push(expected);
+      if(this.previousResults.length>10)this.previousResults.shift();
+      return {...result,canReturn:true};
+    }
+    // Never consult DOM back links or browser history modified by page scripts.
+    const target=this.previousResults.at(-1);
+    const revision=await this.checkpoint();
+    const [page]=this.context.pages();
+    if(!target||!this.results.has(target)||new URL(target).origin!==this.origin||
+       this.context.pages().length!==1||page?.url()!==expected||revision!==this.revision)
+      throw Error('No verified previous results page.');
+    const result=await navigateVisible(this.context,target,this.signal,this);
+    if(page.url()!==target||this.context.pages().length!==1)throw Error('Results changed.');
+    this.previousResults.pop();
+    return {...result,canReturn:this.previousResults.length>0};
+  }
   private references=new Map<string,{index:number;label:string;href:string}>();
   static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string){
     const session=sessions.get(chat);
@@ -47,9 +68,9 @@ export class BrowserSession {
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
-      if(action==='next'){
+      if(action==='next'||action==='previous'){
         session.references.clear();
-        try{return await nextResults(session,expected);}
+        try{return await session.paginate(expected,action==='previous');}
         catch(error){
           if(session.context.pages()[0]?.url()!==expected)session.close();
           throw error;
