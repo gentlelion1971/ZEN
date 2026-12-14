@@ -2447,7 +2447,7 @@ async function handleChatSend(
     const everyday = store.getSetting('preferred-local-model','');
     const strong = semantic.effort === 'hard' && !['translate','computer'].includes(kind);
     const preferred = strong ? ['qwen3:14b', everyday, model, 'qwen3:8b', 'qwen2.5:7b']
-      : [everyday, model, 'qwen3:8b', 'qwen2.5:7b', 'qwen3:4b', RESIDENT_MODEL];
+      : [model, everyday, 'qwen3:8b', 'qwen2.5:7b', 'qwen3:4b', RESIDENT_MODEL];
     const tag = preferred.find(t => t && installedForTurn.includes(t) && !/(?:[-:]cloud)(?:$|[-:])/i.test(t));
     if (tag) { model = tag; modelLabel = tag + ' (semantic local selection)'; }
   }

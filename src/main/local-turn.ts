@@ -86,14 +86,18 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
   const warm=await warmFastModel(base,resident,identity.selectedModel,signal,fetcher,()=>{empty=true;});
   if (signal.aborted) return null;
   let model=warm?.model;
-  if (!model) {
+  if (!model || model!==identity.selectedModel) {
     // Never load a guessed tag or a cloud alias for a cold start.
     try {
-      if (!empty || !localBase(base)) return null;
+      if ((!empty && !model) || !localBase(base)) return null;
       const response=await fetcher(base.replace(/\/$/,'')+'/api/tags',{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(1500)])});
       if (!response.ok) return null;
       const {models}=await response.json() as {models:{name:string;remote_host?:string;remote_model?:string;size:number}[]};
-      model=[resident,identity.selectedModel].find(t=>t && !/cloud/i.test(t) &&
+      // A smaller resident is a fallback only when the selection is absent.
+      // Let the normal model manager handle a switch instead of cold-loading
+      // a second model under the short warm-response deadline.
+      if(model && models.some(m=>m.name===identity.selectedModel))return null;
+      model=[identity.selectedModel,resident].find(t=>t && !/cloud/i.test(t) &&
         models.some(m=>m.name===t && m.size>0 && !m.remote_host && !m.remote_model));
     } catch { return null; }
   }

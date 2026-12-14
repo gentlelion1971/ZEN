@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — repeated version replies
+
+Integrated d16b541. Removed identity mode from desktop quick replies, withheld version metadata from the routing prompt and prioritized the selected local model. If only a different model is warm and the selected model is installed, normal model management handles the turn. Build and 133 existing checks passed. Simulated identity responses for QFT, browser launch and model change delegated correctly with 8B selected. Live model behavior and Windows desktop effects remain unverified. Next address the P0 storage architecture in AGENTS.md. No data moved.
+
 ## Windows preview — mid-conversation corrections
 
 Linked local follow-ups retain up to eight intermediate user updates within the model budget. Recent question planning can see those corrections. New tasks exclude unrelated previous chat from the linked reply. Ordinary chat follow-up replies have no tools. Main build, 82 selected unit and 19 runtime checks passed locally. Checked a route with a changed origin, toll restriction and unit preference. No live Ollama service here. Next verify Windows packaging and evaluate live topic selection, semantic recall and longer summaries.
