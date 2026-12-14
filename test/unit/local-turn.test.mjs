@@ -17,7 +17,7 @@ test('diagnostics to standalone math uses one call per turn and no child command
       const request=JSON.parse(opts.body);
       assert.equal(request.tools,undefined);
       assert.equal(JSON.parse(request.messages[1].content).request,text);
-      return reply(diagnostics?{mode:'computer_process_diagnostics'}:{mode:'respond',answer:'False. 1+1=2.'});
+      return reply(diagnostics?{mode:'delegate',tool:'computer_process_diagnostics',subject:'console events'}:{mode:'respond',answer:'False. 1+1=2.'});
     }});
     assert.match(result.answer,diagnostics?/cannot rule out/:/1\+1=2/);
     assert.deepEqual(calls,[input.base+'/api/ps',input.base+'/api/chat']);

@@ -45,13 +45,13 @@ const server=createServer(async(req,res)=>{
     }
     const question=JSON.parse(input.messages.at(-1).content).request;
     const reply=question==='can you draw a cat'
-      ? (input.format.properties.tool ? {tool:'none',source:'current-message'} : {mode:'image_generate'})
+      ? (input.format.properties.tool?.enum.includes('image_generate') ? {tool:'none',source:'current-message'} : {mode:'image_generate'})
       : question==='can you draw a picture of a cat?'
-      ? (input.format.properties.tool ? {tool:'image_generate',source:'current-message'} : {mode:'image_generate'})
+      ? (input.format.properties.tool?.enum.includes('image_generate') ? {tool:'image_generate',source:'current-message'} : {mode:'image_generate'})
       : question==='what is root of x^3=1' ? {mode:'unity_roots'}
       : question==='can you draw a diagram to explain this?' ? {mode:'unity_diagram'}
       : question==='Inspect recent direct child process events.'
-      ? {mode:'computer_process_diagnostics'}
+      ? {mode:'delegate',tool:'computer_process_diagnostics',subject:'direct child process events'}
       : {mode:'respond',answer:'In ordinary arithmetic, 1+1=2.'};
     res.end(JSON.stringify({done:true,message:{content:JSON.stringify(reply)}}));
     return;

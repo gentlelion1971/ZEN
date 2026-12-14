@@ -2,7 +2,7 @@
 export type FastIdentity = {appVersion:string; selectedModel:string};
 export type FastResponse = {answer:string; model:string; elapsedMs:number; identity?:boolean; diagnostics?:boolean};
 export type WarmModel = {model:string; contextLength:number};
-const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity','computer_process_diagnostics']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
+const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
 export function localBase(base:string):string|null {
   try {const url=new URL(base);return ['http:','https:'].includes(url.protocol)&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&!url.username&&!url.password&&!url.search&&!url.hash?base.replace(/\/$/,''):null;}catch{return null;}
 }
@@ -53,9 +53,11 @@ export async function fastResponse(base:string,model:string,request:string,langu
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
       body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format:capability ? {
-        ...format,properties:{...format.properties,mode:{enum:[...format.properties.mode.enum.filter(mode=>mode!=='identity'),...(capability.schema?['call']:[]),...(capability.visual?['image_generate','unity_roots','unity_diagram']:[]),...(capability.recent?['recent']:[]),...(capability.search?['search']:[])]},...(capability.search?{query:{type:'string',maxLength:160}}:{}),...(capability.schema?{call:capability.schema}:{})}
+        ...format,properties:{...format.properties,
+        tool:{enum:['computer_process_diagnostics']},subject:{type:'string',maxLength:100},
+        mode:{enum:[...format.properties.mode.enum.filter(mode=>mode!=='identity'),...(capability.schema?['call']:[]),...(capability.visual?['image_generate','unity_roots','unity_diagram']:[]),...(capability.recent?['recent']:[]),...(capability.search?['search']:[])]},...(capability.search?{query:{type:'string',maxLength:160}}:{}),...(capability.schema?{call:capability.schema}:{})}
       }:format,messages:[
-        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Typeset equations with $ delimiters and JSON-escaped LaTeX. Preserve exponents. Never use code spans for math. Return computer_process_diagnostics only for an explicit request to inspect ZEN child process events. '+(capability?'Delegate questions about ZEN version or model identity, requests to switch models, and requests to launch applications or browsers without a URL.':'Return mode identity for questions about your current application version, name, or model.')+' Never guess runtime information. Use language zh for Chinese or en for English. For general requests to show what ZEN can do, respond with text examples such as translating text, analyzing a photo or drawing a picture. Never perform a demonstration. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use recent for text follow-ups, including short refinements, changed constraints and questions about a previous answer. Do not ask for details before checking context. Never use recent for actions, files or external data.':'')+(capability?.search?' For a question about an older discussion use search with query containing only distinctive topic terms from the request. Never use search for actions or files.':'')},
+        {role:'system',content:'Answer standalone text requests directly, including mathematical reasoning, proofs and false premises. Typeset equations with $ delimiters and JSON-escaped LaTeX. Preserve exponents. Never use code spans for math. '+(capability?'Only for an explicit request to inspect ZEN child process events, delegate with tool computer_process_diagnostics and subject quoting the exact process-related noun phrase from the request. Omit tool and subject in every other case. Delegate questions about ZEN version or model identity, requests to switch models, and requests to launch applications or browsers without a URL.':'Return mode identity for questions about your current application version, name, or model.')+' Never guess runtime information. Use language zh for Chinese or en for English. For general requests to show what ZEN can do, respond with text examples such as translating text, analyzing a photo or drawing a picture. Never perform a demonstration. Return respond and a concise answer for a self-contained question needing no tools, prior conversation, personal data, external information, or action. Delegate every action request without an explicitly available tool, ambiguous reference, preference change, high-stakes question or task needing specialized planning, other capability question, and any uncertainty. Never claim to have performed an action. Follow the requested reply language.'+(capability?.instruction??'')+(capability?.recent?' Use recent for text follow-ups, including short refinements, changed constraints and questions about a previous answer. Do not ask for details before checking context. Never use recent for actions, files or external data.':'')+(capability?.search?' For a question about an older discussion use search with query containing only distinctive topic terms from the request. Never use search for actions or files.':'')},
         {role:'user',content:JSON.stringify({request,replyLanguage:language||'match user'})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
@@ -63,6 +65,17 @@ export async function fastResponse(base:string,model:string,request:string,langu
     if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
     const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;query?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
+    if(capability && decision?.mode==='delegate' && 'tool' in decision){
+      if(Object.keys(decision).length!==3||decision.tool!=='computer_process_diagnostics'||
+         !('subject' in decision)||typeof decision.subject!=='string')return null;
+      const subject=decision.subject.trim();
+      // A mode label or an inferred subject cannot authorize diagnostics.
+      if(subject.length<2||subject.length>100||!request.includes(subject)||
+        !/^[\p{L}\p{M}][\p{L}\p{M}\p{Zs}-]*$/u.test(subject))return null;
+      return {answer:'',model,elapsedMs,diagnostics:true};
+    }
+    if(capability && decision?.mode!=='respond' && decision && typeof decision==='object' &&
+       ('tool' in decision||'subject' in decision))return null;
     if(capability?.visual && decision?.mode && ['image_generate','unity_roots','unity_diagram'].includes(decision.mode)){
       capability.visual(decision.mode);
       return null;
@@ -80,7 +93,6 @@ export async function fastResponse(base:string,model:string,request:string,langu
       capability.recent();
       return null;
     }
-    if(decision?.mode==='computer_process_diagnostics') return {answer:'',model,elapsedMs,diagnostics:true};
     if(!capability&&decision?.mode==='identity'&&identity){
       const zh=decision.language==='zh'||/^(zh|Chinese|中文)/i.test(language);
       const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedModel}.`;

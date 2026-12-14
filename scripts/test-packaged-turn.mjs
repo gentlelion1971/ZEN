@@ -30,7 +30,7 @@ const server = createServer(async (req, res) => {
     }
     if (requests.length >= 8) {
       const response = [
-        {mode:'computer_process_diagnostics'},
+        {mode:'delegate',tool:'computer_process_diagnostics',subject:'direct child process events'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
       ][requests.length-8];
