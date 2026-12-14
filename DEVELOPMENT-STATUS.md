@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Front Desk diagnostics — 1c5b43d
+
+Removed process diagnostics from the fixed response-mode list. An explicit delegated tool proposal must bind the process subject to text from this request. Existing fixture transports now supply the updated proposal. Main build and 74 focused checks passed. A transient simulated negative control rejected the old mode, an invented subject and the full polynomial as a diagnostics argument. A Chinese process request passed. Live semantic accuracy, including fallback planning, still requires Ollama. Next verify Windows packaging and complete real model and desktop evaluation.
+
 ## Windows task continuity — 1aba10b, 0b18e29 and 50a0ff4
 
 Visible search reports distinct pages and separates merchant variants, known quantities and shipping currencies. Local web and computer agent steps retain bounded receipts and pending effects without tool arguments or page contents. A verified navigation cannot satisfy an unrelated click. Startup marks interrupted tasks stopped and preserves receipts without replay. Chat deletion removes related task settings transactionally and ignores late message and task writes.
