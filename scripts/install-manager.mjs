@@ -295,7 +295,28 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
  let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
  if(skip)return {ready:false,reason:'Model provisioning skipped',...s};
  if(hw.ramBytes<6*G)return {ready:false,reason:'Less than 6 GiB RAM; no model download attempted'};
- if(win&&fresh){modelDir=winEnvModelDir()||(exists(path.join(os.homedir(),'.ollama','models'))?path.join(os.homedir(),'.ollama','models'):path.join(path.dirname(dest),'ZEN Models'));if(free(modelDir)<12*G)throw Error('Insufficient model storage; 12 GiB recommended for first setup.');fs.mkdirSync(modelDir,{recursive:true});await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:OB_MODELS,'User')"],{env:{OB_MODELS:modelDir}});process.env.OLLAMA_MODELS=modelDir;}
+ if(win&&fresh){
+   const configured=winEnvModelDir()||process.env.OLLAMA_MODELS;
+   const existing=path.join(os.homedir(),'.ollama','models');
+   if(configured)modelDir=configured;
+   else if(exists(existing)&&!emptyDir(existing))modelDir=existing;
+   else{
+     const script=fs.readFileSync(path.join(source,'scripts','select-resource-volume.ps1'),'utf8');
+     const saved=json(path.join(process.env.APPDATA||os.homedir(),'ZEN','resource-location.json'));
+     if(saved?.approved && !saved.root)return {ready:false,reason:'Saved system disk preference preserved. Continue setup in ZEN.'};
+     const shared=probe('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{ZEN_SAVED_ROOT:saved?.root||''});
+     if(!shared||!path.isAbsolute(shared))return {ready:false,reason:'No verified secondary resource volume. Continue in ZEN to choose whether to use the system disk.'};
+     modelDir=path.join(shared,'ollama','models');
+   }
+   if(!path.isAbsolute(modelDir)||free(modelDir)<12*G)throw Error('Insufficient verified model storage for first setup.');
+   if(path.parse(modelDir).root.slice(0,2).toUpperCase()===(process.env.SystemDrive||'C:').toUpperCase())
+     return {ready:false,reason:'The existing model path is on the system drive. Continue setup in ZEN to approve additional storage.'};
+   fs.mkdirSync(modelDir,{recursive:true});
+   if(!configured && modelDir!==existing){
+     await run('powershell.exe',['-NoProfile','-NonInteractive','-Command',"[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:OB_MODELS,'User')"],{env:{OB_MODELS:modelDir}});
+   }
+   process.env.OLLAMA_MODELS=modelDir;
+ }
  if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
  if(!s){if(!exe)throw Error('Ollama executable not found');const managed=json(path.join(config,'ollama-runtime.json'));if(managed?.exe===exe&&managed.modelDir){process.env.OLLAMA_MODELS=managed.modelDir;modelDir=managed.modelDir;}startOllama(exe);s=await waitOllama();}
  if(olderThan(s.version,OLLAMA_BASELINE))throw Error(`Ollama ${s.version} is older than the supported project baseline ${OLLAMA_BASELINE}. The existing service was preserved.`);
@@ -350,7 +371,7 @@ async function main(){
   if(!exists(path.join(stage,'dist','renderer','index.html'))||pkgAt(stage).version!==version)throw Error('Build/version verification failed');log('Checking cross-platform acceptance test loader.');await run(process.execPath,acceptanceLoaderArgs(),{cwd:stage});log('Running release acceptance tests.');await run(process.execPath,acceptanceTestArgs(),{cwd:stage});await run(process.execPath,runtimeAcceptanceArgs(),{cwd:stage});
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
   const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
-  if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
+  if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:win?undefined:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
   if(existing)await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});
   const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
   try {

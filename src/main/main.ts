@@ -3540,7 +3540,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
         if (choice.response > previous.length) { app.quit(); return; }
         if (choice.response < previous.length) {
           const source=previous[choice.response];
-          const separate=process.platform==='win32' && app.isPackaged;
+          const separate=process.platform==='win32';
           const model=path.join('models',IMAGE_MODEL_DIR_NAME);
           const ocr=OCR_DATA_URLS.map(e=>e.code+'.traineddata');
           const voices=piperModelFileNames().map(name=>path.join('models',name));
@@ -3573,7 +3573,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
       return;
     }
   }
-  if (bootstrap?.dataDirectory && path.isAbsolute(bootstrap.dataDirectory) && !fs.existsSync(path.join(defaultDir,'local-agent.db')) && !fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))) {
+  if (process.platform!=='win32' && bootstrap?.dataDirectory && path.isAbsolute(bootstrap.dataDirectory) && !fs.existsSync(path.join(defaultDir,'local-agent.db')) && !fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))) {
     try {
       const target=bootstrap.dataDirectory;
       if (!fs.existsSync(target)||fs.readdirSync(target).length===0) {
@@ -3582,7 +3582,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
       }
     } catch (e) { console.warn('Using default data folder:',String(e)); }
   }
-  if(process.platform==='win32' && app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')){
+  if(process.platform==='win32' && !app.commandLine.hasSwitch('user-data-dir')){
     if(fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))){
       if(resolveDataDir(defaultDir)===defaultDir){
         dialog.showErrorBox('ZEN private data unavailable','Reconnect the saved data drive or restore its permissions, then restart ZEN. No replacement profile was created.');

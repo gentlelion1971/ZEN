@@ -12,43 +12,16 @@ const GiB=1024**3;
 let root:string|undefined;
 let policyFile:string|undefined;
 let approved=false;
+let pendingConsent:Promise<boolean>|undefined;
+let deferredUntil=0;
 let confirmDisk:((folder:string,bytes:number)=>Promise<boolean>)|undefined;
 const legacy=new Set<Group>();
 
 // Only fixed, local NTFS disks. Create a protected directory atomically,
- // and reject reparse points or an unexpected owner/ACL on subsequent runs.
-const selectVolume=String.raw`
-$ErrorActionPreference='Stop'
-$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
-$name='ZEN Shared-'+$sid.Value
-$drives=[IO.DriveInfo]::GetDrives() | Where-Object {
-  $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.DriveFormat -eq 'NTFS' -and
-  $_.Name.Substring(0,2) -ne $env:SystemDrive
-} | Sort-Object AvailableFreeSpace -Descending
-foreach($disk in $drives){
-  try {
-    $target=[IO.Path]::Combine($disk.Name,$name)
-    if($env:ZEN_SAVED_ROOT -and $env:ZEN_SAVED_ROOT -ne $target){continue}
-    if(![IO.Directory]::Exists($target)){
-      if($env:ZEN_SAVED_ROOT -or $disk.AvailableFreeSpace -lt 12GB){continue}
-      $acl=New-Object Security.AccessControl.DirectorySecurity
-      $acl.SetAccessRuleProtection($true,$false)
-      $acl.SetOwner($sid)
-      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-      [void][IO.Directory]::CreateDirectory($target,$acl)
-    }
-    if(([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
-    $acl=Get-Acl -LiteralPath $target
-    if(!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value){continue}
-    $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
-    if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow'){continue}
-    $probe=[IO.Path]::Combine($target,[IO.Path]::GetRandomFileName())
-    [IO.File]::Open($probe,'CreateNew','Write','None').Dispose()
-    [IO.File]::Delete($probe)
-    Write-Output $target
-    break
-  }catch{continue}
-}`;
+// and reject reparse points or an unexpected owner/ACL on subsequent runs.
+function selector(){
+  return fs.readFileSync(new URL('../../scripts/select-resource-volume.ps1',import.meta.url),'utf8');
+}
 
 function savePolicy(){
   if(!policyFile)return;
@@ -70,7 +43,7 @@ export async function initializeResources(profile:string,privateDir:string,confi
   }
   if(saved && !saved.root && approved)return;
   const powershell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  const result=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(selectVolume,'utf16le').toString('base64')],
+  const result=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(selector(),'utf16le').toString('base64')],
     {windowsHide:true,timeout:10000,env:{...process.env,ZEN_SAVED_ROOT:saved?.root||''}}).catch(()=>null);
   const selected=result?.stdout.toString().trim();
   if(saved?.root && selected!==saved.root)throw Error('Reconnect the ZEN resource drive and check folder permissions. The saved location was preserved.');
@@ -94,9 +67,15 @@ export async function checkResourceSpace(folder:string,bytes:number){
   const stat=fs.statfsSync(parent);
   if(stat.bavail*stat.bsize<bytes+GiB)throw Error('Insufficient free space for model files and staging on '+parent);
   if(!approved && path.parse(folder).root.slice(0,2).toUpperCase()===(process.env.SystemDrive||'C:').toUpperCase()){
-    if(!await confirmDisk(folder,bytes))throw Error('Resource download deferred. Existing files were preserved.');
-    approved=true;
-    savePolicy();
+    if(Date.now()<deferredUntil)throw Error('Resource download deferred. Existing files were preserved.');
+    pendingConsent??=confirmDisk(folder,bytes).then(allowed=>{
+      if(allowed){
+        approved=true;
+        savePolicy();
+      }else deferredUntil=Date.now()+60_000;
+      return allowed;
+    }).finally(()=>{pendingConsent=undefined;});
+    if(!await pendingConsent)throw Error('Resource download deferred. Existing files were preserved.');
   }
 }
 
@@ -184,4 +163,31 @@ export async function importResources(source:string,files:readonly string[],cata
   }
   savePolicy();
   return reused;
+}
+
+// Called only for a new default-local Windows runtime. Existing providers,
+// custom endpoints and nonempty stores are never reconfigured or restarted.
+export async function configureFreshOllama(){
+  if(!root||process.env.OLLAMA_HOST||process.env.OLLAMA_MODELS)return;
+  const models=path.join(root,'ollama','models');
+  await checkResourceSpace(root,11*GiB);
+  const script=String.raw`
+$ErrorActionPreference='Stop'
+foreach($scope in @('User','Machine')){
+  if([Environment]::GetEnvironmentVariable('OLLAMA_MODELS',$scope) -or [Environment]::GetEnvironmentVariable('OLLAMA_HOST',$scope)){return}
+}
+if((Get-Command ollama.exe -ErrorAction SilentlyContinue) -or
+   (Get-Process ollama -ErrorAction SilentlyContinue) -or
+   (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe')) -or
+   (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'Ollama\ollama.exe'))){return}
+$old=Join-Path $env:USERPROFILE '.ollama\models'
+if((Test-Path -LiteralPath $old) -and (Get-ChildItem -LiteralPath $old -Force | Select-Object -First 1)){return}
+[void][IO.Directory]::CreateDirectory($env:ZEN_NEW_MODELS)
+[Environment]::SetEnvironmentVariable('OLLAMA_MODELS',$env:ZEN_NEW_MODELS,'User')
+Write-Output 'configured'
+`;
+  const result=await promisify(execFile)(path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+    {windowsHide:true,timeout:15000,env:{...process.env,ZEN_NEW_MODELS:models}});
+  if(result.stdout.toString().trim()==='configured')process.env.OLLAMA_MODELS=models;
 }

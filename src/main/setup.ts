@@ -17,7 +17,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { createWriteStream } from 'node:fs';
 import { ollamaBaseUrl } from './ollama.js';
-import {resourceDir,checkResourceSpace} from './resource-storage.js';
+import {resourceDir,checkResourceSpace,resourceInfo,configureFreshOllama} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
 import { describeDownloadError } from './download-errors.js';
 import {
@@ -224,12 +224,14 @@ async function installLocalRuntime(onProgress: (p: SetupProgress) => void): Prom
     return existing;
   }
   const bundled = process.platform === 'win32' ? bundledOllamaInstallerPath() : null;
-  const stage = await fs.promises.mkdtemp(path.join(root, 'runtime-download-'));
+  const stagingRoot=resourceInfo().root??root;
+  if(!bundled)await checkResourceSpace(stagingRoot,asset.size*3);
+  const stage = await fs.promises.mkdtemp(path.join(stagingRoot, 'runtime-download-'));
   const cleanup = () => fs.promises.rm(stage, {recursive:true,force:true}).catch(() => {});
   try {
     const archive = bundled ?? path.join(stage, asset.name);
     if (!bundled) {
-      const space = await fs.promises.statfs(root);
+      const space = await fs.promises.statfs(stagingRoot);
       if (space.bavail * space.bsize < asset.size * 3)
         throw Error('Free up space for the Ollama download and extraction, then try again.');
       onProgress({stage:'ollama',detail:'Downloading the local Ollama runtime…',progress:null});
@@ -238,6 +240,7 @@ async function installLocalRuntime(onProgress: (p: SetupProgress) => void): Prom
     onProgress({stage:'ollama',detail:'Verifying and installing Ollama…',progress:null});
     if (process.platform === 'win32') {
       await verifyRuntime(archive, asset);
+      await configureFreshOllama();
       await new Promise<void>((resolve,reject) => {
         const child = spawn(archive, OLLAMA_SILENT_ARGS, {stdio:'ignore', windowsHide:true});
         child.once('error',reject);
@@ -288,6 +291,11 @@ export async function pullModel(model: string, onProgress: (p: SetupProgress) =>
     throw new Error(`"${clean}" is not a valid Ollama model tag.`);
   }
   try {
+    if(process.platform==='win32' && ['http://localhost:11434','http://127.0.0.1:11434'].includes(ollamaBaseUrl())){
+      const folder=process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');
+      const sizes:Record<string,number>={'qwen3:1.7b':3,'qwen3:4b':5,'qwen3:8b':8,'qwen3:14b':13,'qwen2.5:7b':7};
+      if(path.isAbsolute(folder))await checkResourceSpace(folder,(sizes[clean]??9)*1024**3);
+    }
     await pullModelOnce(clean, onProgress);
     return;
   } catch (firstError) {

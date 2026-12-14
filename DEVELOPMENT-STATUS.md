@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows installer and Ollama coordination
+
+Both installer and desktop use scripts/select-resource-volume.ps1. Configure OLLAMA_MODELS only for fresh default-local setups without evidence of an existing provider/store or configuration. Keep default private profiles account-local, preserve existing pointers and check estimated disk space before standard local pulls. System-drive approval can be deferred. No active provider restarts or existing model moves. Typecheck and 151 application plus 19 runtime acceptance checks passed. Source installer syntax checked. Windows volume/ACL, real provider environment and system-only flow need physical validation. Remaining work includes storage controls and verified migration/rollback for existing providers.
+
 ## Windows legacy resource import
 
 When a protected cache is available, import now separates catalogued SD, Piper and OCR assets and verifies their hashes before publishing the private profile. Reuse matching cached files. Keep unknown content, recordings and existing Python environments private. Added private and shared disk checks. 148 selected checks passed using cached OCR fixtures. Two synthetic imports using a mocked disk selector kept the same cached file identity and separate recordings. Native Windows permissions and actual model readiness still need physical validation. Continue Windows phases 1–9 only.
