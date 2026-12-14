@@ -487,7 +487,7 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
     ctx.onProgress?.('Checking the page address, title and visible text.');
     await session.checkpoint();
     const data=await navigateVisible(session.context,url,session.signal,session);
-    session.finish(data.url);
+    session.finish();
     return data;
   }catch(error){session.close();throw error;}
   finally{ctx.signal?.removeEventListener('abort',close);}

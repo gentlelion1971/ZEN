@@ -1,3 +1,4 @@
+import {productObservations} from './product-observations.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
 
@@ -95,6 +96,7 @@ export class BrowserSession {
           return {title:document.title.slice(0,160),text:text.slice(0,2000),anchors,
             atTop:scrollY<=0,atBottom:scrollY+innerHeight>=document.documentElement.scrollHeight-1};
         },{address:expected,selected});
+        const listedOffers=action==='read'?await productObservations(page):undefined;
         if(page!==activePage())throw Error('The page changed during inspection.');
         const {anchors,...result}=view;
         session.references.clear();
@@ -104,7 +106,7 @@ export class BrowserSession {
           session.references.set(ref,anchor);
           return {ref,label:anchor.label};
         });
-        return {...result,links,moved};
+        return {...result,links,moved,listedOffers};
       });
     }finally{
       signal?.removeEventListener('abort',stop);
@@ -169,8 +171,11 @@ export class BrowserSession {
       if(version===await this.checkpoint())return observation;
     }
   }
-  finish(verifiedUrl?:string){
-    if(verifiedUrl)this.verifiedUrl=verifiedUrl;
+  remember(verifiedUrl:string){
+    this.signal.throwIfAborted();
+    this.verifiedUrl=verifiedUrl;
+  }
+  finish(){
     this.signal.throwIfAborted();
     this.busy=false;
     if(this.mode==='running')this.mode='idle';

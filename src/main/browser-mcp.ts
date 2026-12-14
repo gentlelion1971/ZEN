@@ -1,3 +1,4 @@
+import {productObservations} from './product-observations.js';
 // Microsoft Playwright's local MCP server ships in the pinned playwright-core.
 // Keep the transport private. Only navigation is exposed here, never arbitrary
 // MCP requests, script evaluation, file operations or a debugging port.
@@ -70,11 +71,16 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
         throw Error('The requested page did not return a successful response.');
       const title=await page.title();
       const text=await page.locator('body').innerText({timeout:4000});
+      const listedOffers=await productObservations(page);
       signal?.throwIfAborted();
       if(page.url()!==observed)throw Error('The page changed while it was being read.');
-      return {url:observed,title:title.slice(0,200),text:text.slice(0,4000)};
+      const reported=new URL(observed);
+      reported.search='';reported.hash='';
+      return {url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
     };
-    return await (session?session.observe(read):read());
+    const observation=await (session?session.observe(read):read());
+    if(session&&initial)session.remember(initial);
+    return observation;
   }finally{
     context.off('response',record);
     await server.close().catch(()=>{});
