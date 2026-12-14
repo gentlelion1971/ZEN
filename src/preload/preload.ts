@@ -362,6 +362,12 @@ const api = {
       captureId?:string,
       submissionId?:string,
     ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId,submissionId),
+    position:(chat:string):Promise<number|null>=>ipcRenderer.invoke('chat:position',chat),
+    onPosition:(cb:(chat:string,position:number|null)=>void)=>{
+      const listener=(_e:unknown,chat:string,position:number|null)=>cb(chat,position);
+      ipcRenderer.on('chat:position',listener);
+      return ()=>{ipcRenderer.removeListener('chat:position',listener);};
+    },
     browserState:(chat:string):Promise<BrowserState>=>ipcRenderer.invoke('browser:state',chat),
     browserControl:(chat:string,id:string,command:string):Promise<void>=>ipcRenderer.invoke('browser:control',chat,id,command),
     onBrowserState:(cb:(chat:string,state:BrowserState)=>void)=>{

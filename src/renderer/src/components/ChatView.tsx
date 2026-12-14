@@ -154,7 +154,20 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const streamStateRef = useRef(streamState);
   streamStateRef.current = streamState;
   const view = chatStreamEntry(streamState, chatId);
-  const busy = view.running;
+  const [task,setTask]=useState<{chat:string;position:number|null}|null>(null);
+  useEffect(()=>{
+    if(!chatId)return;
+    let initial=true;
+    const off=window.agent.chats.onPosition((chat,position)=>{
+      if(chat===chatId){initial=false;setTask({chat,position});}
+    });
+    void window.agent.chats.position(chatId).then(position=>{
+      if(initial)setTask({chat:chatId,position});
+    }).catch(()=>undefined);
+    return ()=>{initial=false;off();};
+  },[chatId]);
+  const position=task?.chat===chatId?task?.position:null;
+  const busy = view.running||position!=null;
   const streaming = view.streamed;
   const thinkingText = view.thinking;
   const [recording, setRecording] = useState(false);
@@ -1593,6 +1606,11 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       {voiceError && (
         <div style={{ padding: '8px 16px', color: '#dc2626', fontSize: 13 }}>
           {voiceError} {voiceSetupOffered && <button className="btn primary" disabled={voiceSetupBusy} onClick={()=>void prepareVoiceHere()}>{voiceSetupBusy?'Preparing…':'Set up voice (download)'}</button>} <button className="btn" disabled={voiceSetupBusy} onClick={() => {setVoiceError('');setVoiceSetupOffered(false);}}>Dismiss</button>
+        </div>
+      )}
+      {position!=null&&position>0&&(
+        <div role="status" style={{padding:'8px 16px'}}>
+          Saved. Waiting for local execution (queue position {position}). Stop cancels this request.
         </div>
       )}
       {notice && (

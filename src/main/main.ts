@@ -245,7 +245,7 @@ let appQuitting = false;
 let tray: Tray | null = null;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
-const turnLane=new TurnLane();
+const turnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position));
 let moving=false;
 const abortControllers = new Map<string, AbortController>();
 
@@ -1724,6 +1724,7 @@ function registerIpc(): void {
   // Activity traces (v0.2.24): persisted per-turn traces for one chat,
   // oldest first, with each turn's downloads attached.
   ipcMain.handle('trace:list', (_e, chatId: string) => getTraceStore().tracesForChat(chatId));
+  ipcMain.handle('chat:position',(_e,chat:string)=>turnLane.position(chat));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
     turnLane.cancel(chatId);
     closeBrowsers(chatId);
