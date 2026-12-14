@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows page inspection — 1d4ff09 and 9037a99
+
+Bounded web observations can scroll and inspect a visible listing using a fresh same-origin link reference. After a scoped lookup, only page reading is offered for up to five observations. Host validation denies unrelated tools. Public product metadata yields up to five merchant-reported offers and per-item amounts only for stated counts. Query strings and fragments stay out of browser-reported links. Previous Windows build fa083f9 passed packaged startup in run 49288145378.
+
+Typecheck, main build and 151 application plus 19 runtime checks passed. 88 focused checks covered the initial inspection change. A temporary headed Chromium fixture verified scroll position, stale and substituted refs, different total and unit-price winners and absent quantities. Simulated inference verified denial of an unrelated tool after reading. These are separate checks. Next implement constrained search and multi-page inspection, test real model decision quality, and verify Windows effects and recovery.
+
 ## Windows browser controls — 00280ea and e985d78
 
 Per-chat isolated windows can remain open for same-origin follow-ups for five minutes. Pause, Take over, Resume and Stop browser are wired through the chat UI. A scoped web_current_page tool refreshes verified visible text for recent or task-scoped local web follow-ups. It refuses changed addresses, stale sessions and cross-chat reads. Sessions are in memory, with same-origin GET/HEAD restrictions. No personal browser profile is used.
