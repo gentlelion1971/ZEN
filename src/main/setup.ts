@@ -555,9 +555,9 @@ export function parseVoiceCheckOutput(stdout: string, exitCode: number | null, s
  *  {"ok": true} or a JSON error). This is the only honest check: file
  *  existence alone cannot tell a broken native dependency from a working
  *  one. Times out after 120 s (a first import can be slow on a cold disk). */
-export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePackageCheck> {
+export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|'provision'): Promise<VoicePackageCheck> {
   const entry = sidecarEntryPoint();
-  if (!entry || entry.kind !== 'python') {
+  if (!entry) {
     return { ok: false, missing: ['voice sidecar (python.exe / voice.py)'], detail: 'Voice sidecar is not installed yet.' };
   }
   const pythonExe = path.join(voicePythonDir(), 'python.exe');
@@ -573,8 +573,13 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
     };
     let child;
     try {
-      child = spawn(pythonExe, [entry.path, '--check'], {
-        cwd: voicePythonDir(),
+      const script=findSidecarScript(process.resourcesPath,app.getAppPath());
+      if(speech&&!script)throw Error('The voice verification sample is unavailable.');
+      const args=speech?['--check-speech',path.join(path.dirname(script!),'voice-check.webm'),
+        ...(speech==='provision'?['--provision']:[])]:['--check'];
+      child = spawn(entry.kind==='python'?pythonExe:entry.path, entry.kind==='python'?[entry.path,...args]:args, {
+        env:{...process.env,VOICE_DATA_DIR:voiceDataDir()},
+        cwd: entry.kind==='python'?voicePythonDir():path.dirname(entry.path),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -590,7 +595,7 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
       }
       finish({
         ok: false,
-        missing: ['voice package check timed out after 120 s (packages may still be installing — check setup-log.txt)'],
+        missing: [`voice check timed out after ${timeoutMs/1000} s (check setup-log.txt)`],
         detail: 'Voice package check timed out.',
       });
     }, timeoutMs);
@@ -608,6 +613,12 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
       clearTimeout(timer);
       const result = parseVoiceCheckOutput(stdout, code, stderr);
       if (result.avVersion) logSetup(`Voice package check: PyAV ${result.avVersion} installed.`);
+      if(speech&&result.ok){
+        if(code!==0||JSON.parse(stdout).speech_verified!==true){
+          const detail='The installed voice engine did not verify speech. Repair Voice in Settings.';
+          return finish({ok:false,missing:[detail],detail});
+        }
+      }
       finish(result);
     });
   });
@@ -619,7 +630,26 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
  *  the package check runs the sidecar's --check mode; fast file checks run
  *  first so the common "packages missing" case answers immediately without
  *  spawning Python. */
-export async function checkVoice(): Promise<VoiceStatus> {
+let verifiedVoice:{key:string;until:number;status:VoiceStatus}|undefined;
+let voiceProbe:Promise<VoiceStatus>|undefined;
+export async function checkVoice(provision=false):Promise<VoiceStatus>{
+  const key=JSON.stringify([voiceDataDir(),sidecarEntryPoint()]);
+  if(!provision&&verifiedVoice?.key===key&&verifiedVoice.until>Date.now())return verifiedVoice.status;
+  if(voiceProbe){
+    const pending=await voiceProbe;
+    if(!provision&&key===JSON.stringify([voiceDataDir(),sidecarEntryPoint()]))return pending;
+    return checkVoice(provision);
+  }
+  verifiedVoice=undefined;
+  voiceProbe=verifyVoice(provision);
+  try{
+    const status=await voiceProbe;
+    if(status.ready)verifiedVoice={key,status,until:Date.now()+60_000};
+    return status;
+  }finally{voiceProbe=undefined;}
+}
+
+async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   const entry = sidecarEntryPoint();
   if (!entry) {
     // Name exactly what is missing, including the paths that were checked
@@ -640,21 +670,21 @@ export async function checkVoice(): Promise<VoiceStatus> {
       detail: formatMissingVoice(missing.length > 0 ? missing : ['voice sidecar (python.exe / voice.py)']),
     };
   }
-  if (entry.kind === 'exe') return { ready: true, mode: 'bundled-exe', detail: 'Bundled voice engine is ready.' };
+
   const missing: string[] = [];
   const pythonExe = path.join(voicePythonDir(), 'python.exe');
-  if (!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
+  if (entry.kind==='python'&&!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
   if (!fs.existsSync(entry.path)) missing.push('voice sidecar script (voice.py)');
   const modelsDir = path.join(voiceDataDir(), 'models');
   missing.push(...missingPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f}`));
   if (missing.length > 0) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(missing) };
   }
-  const packages = await checkVoicePackages();
+  const packages = await checkVoicePackages(provision?300_000:120_000,provision?'provision':'offline');
   if (!packages.ok) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(packages.missing) };
   }
-  return { ready: true, mode: 'embeddable-python', detail: 'Voice engine is installed.' };
+  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition verified with a local sample.' };
 }
 
 /** Run a command with its output captured (never stdio:'ignore'): stdout and
@@ -853,10 +883,13 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     // packages quickly, and a partial first run is repaired this way.
     // The av<19 pin matters on re-runs too: pip downgrades an
     // already-installed av 19 to 18.1.0 instead of leaving it broken.
+    const script=findSidecarScript(process.resourcesPath,app.getAppPath());
+    if(!script)throw Error('Voice installation manifest is unavailable.');
+    const pins=path.join(path.dirname(script),'requirements.txt');
     step(3, 'Installing voice packages (faster-whisper, Piper)… This takes several minutes — the install is still working while no new lines appear.');
     await runCommand(
       pythonExe,
-      ['-m', 'pip', 'install', '--no-warn-script-location', '--disable-pip-version-check', ...VOICE_PIP_PACKAGES],
+      ['-m', 'pip', 'install', '--no-warn-script-location', '--disable-pip-version-check','--only-binary=:all:','-c',pins, ...VOICE_PIP_PACKAGES],
       pyDir, onProgress, 'voice', 'Installing voice packages (faster-whisper, Piper)…', { step: 3, totalSteps: VOICE_INSTALL_TOTAL_STEPS },
     );
     logSetup('Step 3/4 done: voice packages installed (faster-whisper, piper-tts, av<19).');
@@ -878,7 +911,8 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     logSetup(`Step 4/4 done: Piper voice models (${downloadedModels} downloaded, ${skippedModels} already present — skipped).`);
     // Final verification: never report success when a step actually failed.
     // A missing package or model file throws with exactly what is missing.
-    const status = await checkVoice();
+    step(4,'Verifying local speech recognition. Missing Whisper weights may download.');
+    const status = await checkVoice(true);
     if (!status.ready) {
       throw new Error(`Voice install finished but verification failed: ${status.detail} See setup-log.txt in the app data folder.`);
     }

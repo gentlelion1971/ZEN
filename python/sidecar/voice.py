@@ -199,7 +199,21 @@ def _get_stt_model(model_size):
     from faster_whisper import WhisperModel
 
     log("Loading faster-whisper model: %s (cpu, int8)" % model_size)
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    # Reuse a complete existing local snapshot before fetching anything.
+    # New weights belong on the selected resource volume, not the system drive.
+    from faster_whisper.utils import download_model
+    managed = os.path.join(models_dir(), "whisper-cache")
+    for cache in (managed, None):
+        try:
+            snapshot = download_model(model_size, cache_dir=cache, local_files_only=True)
+            if all(os.path.isfile(os.path.join(snapshot, name))
+                   for name in ("config.json", "model.bin", "tokenizer.json")):
+                break
+        except (OSError, ValueError):
+            continue
+    else:
+        snapshot = download_model(model_size, cache_dir=managed)
+    model = WhisperModel(snapshot, device="cpu", compute_type="int8", local_files_only=True)
     _stt_models[model_size] = model
     return model
 
@@ -453,6 +467,28 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+
+    if "--check-speech" in argv:
+        # Never open the microphone. Only the explicit installation path may
+        # fetch missing weights. Routine status checks stay offline.
+        if "--provision" not in argv:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+        ok, _, detail, av_version = check()
+        if ok:
+            stage = "speech model"
+            try:
+                _get_stt_model(DEFAULT_STT_MODEL)
+                stage = "speech decoding and recognition"
+                text, _ = transcribe(argv[argv.index("--check-speech") + 1])
+                words = set(text.lower().replace(".", "").split())
+                ok = len(words.intersection({"quick", "brown", "fox", "lazy", "dog"})) >= 3
+                detail = "Speech sample recognized." if ok else "Speech sample did not match."
+            except Exception as exc:
+                ok = False
+                cause = exc.__cause__ or exc
+                detail = "Could not verify %s (%s). Use Voice setup to repair." % (stage, type(cause).__name__)
+        print(json.dumps({"ok": ok, "speech_verified": ok, "detail": detail, "av_version": av_version}))
+        return 0 if ok else 1
 
     if "--check" in argv:
         ok, _missing, detail, av_version = check()

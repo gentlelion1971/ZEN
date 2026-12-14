@@ -835,8 +835,18 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     setUploads([]);
     setInput('');
     setCameraOpen(false);
+    setRecording(false);
     return ()=>{
       draftEpoch.current++;
+      dictationGenRef.current++;
+      const recorder=mediaRef.current;
+      mediaRef.current=null;
+      if(recorder){
+        recorder.ondataavailable=null;
+        recorder.onstop=null;
+        if(recorder.state!=='inactive')recorder.stop();
+        recorder.stream.getTracks().forEach(track=>track.stop());
+      }
       cameraStreamRef.current?.getTracks().forEach(track=>track.stop());
       cameraStreamRef.current=null;
     };
@@ -936,11 +946,18 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       setRecording(false);
       return;
     }
+    const gen=++dictationGenRef.current;
+    let acquired:MediaStream|undefined;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      acquired=stream;
+      if(gen!==dictationGenRef.current){
+        stream.getTracks().forEach(track=>track.stop());
+        return;
+      }
       const recorder = new MediaRecorder(stream);
       const chunks: Blob[] = [];
-      const gen = ++dictationGenRef.current;
+
       dictationSeqRef.current = 0;
       dictationBusyRef.current = false;
       // The composer text at the start is the base: interim words are
@@ -959,6 +976,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       };
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if(gen!==dictationGenRef.current)return;
         try {
           const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
           const base64 = await blobToBase64(blob);
@@ -977,6 +995,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           }
         } catch (e) {
           if (gen !== dictationGenRef.current) return;
+          setVoiceSetupOffered(true);
           setVoiceError(`Voice input failed: ${e instanceof Error ? e.message : String(e)} Check Settings → Voice to make sure the voice engine is installed.`);
         }
       };
@@ -984,7 +1003,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       recorder.start(2000);
       setRecording(true);
     } catch {
-      setVoiceError('Microphone unavailable — the browser could not access the microphone. Typed input still works.');
+      acquired?.getTracks().forEach(track=>track.stop());
+      if(gen===dictationGenRef.current)setVoiceError('Microphone unavailable. Check microphone permission and device selection.');
     }
   };
 
@@ -1414,7 +1434,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     try {
       const status = await window.agent.voice.status();
       if (!status.ready) {
-        setVoiceError('Voice is not set up yet. You can install it here, or keep typing.');
+        setVoiceError(status.detail);
         setVoiceSetupOffered(true);
         return;
       }

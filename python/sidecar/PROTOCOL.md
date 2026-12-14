@@ -125,3 +125,7 @@ then pipe the same JSON lines into `voice-sidecar.exe`.
 - If the frozen exe fails to start with an import error for `ctranslate2`
   or `onnxruntime`, rebuild with PyInstaller `--collect-all` for the
   missing package (see `scripts/build-sidecar-exe.ps1`).
+
+## Speech readiness
+
+`--check` checks imports only. `--check-speech <path>` runs offline and requires the bundled synthetic WebM sample to be transcribed. Only the explicit installation flow passes `--provision` to obtain missing Whisper weights. Require exit code zero, `ok` and `speech_verified` before reporting success. The probe does not use a microphone. The sample was generated with FFmpeg's Flite slt voice speaking “The quick brown fox jumps over the lazy dog.” and encoded as 48 kHz Opus in WebM.
