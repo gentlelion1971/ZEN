@@ -19,6 +19,7 @@ import type { Worker } from 'tesseract.js';
 // returns the full exports object regardless of static analysability.
 const require = createRequire(import.meta.url);
 const { createWorker } = require('tesseract.js') as typeof import('tesseract.js');
+import {resourceDir} from '../resource-storage.js';
 import * as store from '../store.js';
 
 // OCR languages: English + Simplified and Traditional Chinese.
@@ -38,7 +39,7 @@ const OCR_TIMEOUT_MS = 120_000;
 
 /** Folder holding the OCR language data (eng/chi_sim/chi_tra.traineddata). */
 export function ocrDataDir(): string {
-  return path.join(store.getDataDir(), 'ocr');
+  return resourceDir(store.getDataDir(), 'ocr');
 }
 
 /** True when all OCR language data files are present on disk. The

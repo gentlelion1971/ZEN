@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows phases 1–9 — resource storage and private moves
+
+Windows startup now selects an account-protected fixed NTFS resource location outside the system drive where possible. Image, voice, OCR and GUI installers and workers resolve their paths there for new resources. Existing assets stay in place. Recordings and speech output stay private. Settings reports the cache path and sizes. Large managed downloads check free space and allow deferral on the system disk. Windows private moves use a new restricted folder, SHA-256 verification, SQLite quick_check and atomic pointer replacement. Originals are retained. No real user data was moved.
+
+Typecheck, 148 selected checks (OCR with cached language files after network fetch failed) and 19 acceptance checks passed locally. Packaged CI uses an isolated profile and cannot establish real Windows ACL or drive behavior. Remaining P0 work includes legacy asset migration without duplicate copies, installer and Ollama ownership coordination, explicit resource relocation and rollback, physical Windows validation and full Windows phase acceptance. Linux and macOS paused.
+
 ## Windows preview — concurrent profile import
 
 Acquire the Windows Electron profile lock before setup and focus an existing window on relaunch. Retain exclusive pointer publication with a specific conflict message for competing older clients. Main build and 16 existing checks passed. Two concurrent synthetic imports produced one pointer, one staged profile and an unchanged source. No live profile changes. Next verify packaged startup and physical Windows concurrent launches. Shared storage and transactional relocation remain open.

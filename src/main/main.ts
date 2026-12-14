@@ -1,3 +1,4 @@
+import {initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive } from './profile-migration.js';
@@ -102,7 +103,6 @@ import {
 
 import {
   DATA_LOCATION_FILE,
-  MOVED_NOTE_FILE,
   computeDirSizeAsync,
   copyDirWithProgress,
   defaultDataDir,
@@ -1373,6 +1373,7 @@ function createWindow(): void {
  *  (sizeBytes null while the first computation is still running) and
  *  the renderer is told on `data:info-updated` when fresh values
  *  land. */
+let resourceBytes:number|null=null;
 let cachedDataFolderInfo: { sizeBytes: number; suggestedPath: string; freeBytes: number | null } | null = null;
 let dataFolderInfoRefresh: Promise<void> | null = null;
 
@@ -1382,6 +1383,8 @@ async function refreshDataFolderInfo(): Promise<void> {
     const current = dataDir();
     try {
       const [sizeBytes, drives] = await Promise.all([computeDirSizeAsync(current), listDriveFreeSpaceAsync()]);
+      const shared=resourceInfo().root;
+      if(shared)resourceBytes=await computeDirSizeAsync(shared);
       const suggestedPath = suggestDataDir(drives);
       let freeBytes: number | null = null;
       try {
@@ -1401,6 +1404,7 @@ async function refreshDataFolderInfo(): Promise<void> {
 }
 
 async function getDataFolderInfo(): Promise<{
+  resources: ReturnType<typeof resourceInfo> & {sizeBytes:number|null;freeBytes:number|null};
   path: string;
   /** Null while the background size computation is still running. */
   sizeBytes: number | null;
@@ -1413,6 +1417,7 @@ async function getDataFolderInfo(): Promise<{
   // it here — Settings must open at once even on a slow drive.
   if (!cachedDataFolderInfo) void refreshDataFolderInfo();
   return {
+    resources:{...resourceInfo(),sizeBytes:resourceBytes,freeBytes:resourceInfo().root?freeSpaceOfPath(resourceInfo().root!):null},
     path: current,
     sizeBytes: cachedDataFolderInfo?.sizeBytes ?? null,
     defaultPath: defaultDataDir(),
@@ -1428,7 +1433,14 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
   const current = dataDir();
   const validation = validateMoveTarget(current, target);
   if (validation) return { ok: false, error: validation };
-  const dest = path.resolve(target);
+  let dest=path.resolve(target);
+  if(process.platform==='win32'){
+    try {
+      dest=await createPrivateTarget(target);
+      const error=validateMoveTarget(current,dest);
+      if(error || freeSpaceOfPath(dest)===null)return {ok:false,error:error||'Cannot verify available disk space.'};
+    } catch(error){return {ok:false,error:String(error)};}
+  }
   // Stop everything that touches the data folder first: the scheduler
   // (it writes job runs), the sidecars (voice/image hold model files
   // open), OCR, and the database itself. A file copied while the db is
@@ -1454,21 +1466,16 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
     // using the old folder, so a crash before this line loses nothing.
     const defaultDir = defaultDataDir();
     fs.mkdirSync(defaultDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(defaultDir, DATA_LOCATION_FILE),
-      `${JSON.stringify({ dataDir: dest, movedFrom: current, movedAt: new Date().toISOString() }, null, 2)}\n`,
-    );
-    // Leave a note in the old folder, then clear it — except the note,
-    // and the pointer when the old folder IS the default folder.
-    fs.writeFileSync(
-      path.join(current, MOVED_NOTE_FILE),
-      `ZEN's data was moved to:\n${dest}\n\nThis folder is no longer used. You can delete it to free the space.\n`,
-    );
-    for (const entry of fs.readdirSync(current)) {
-      if (entry === MOVED_NOTE_FILE || entry === DATA_LOCATION_FILE) continue;
-      fs.rmSync(path.join(current, entry), { recursive: true, force: true });
-    }
-    logSetup(`Data folder moved from ${current} to ${dest}. Restarting.`);
+    const db=new Database(path.join(dest,'local-agent.db'),{readonly:true,fileMustExist:true});
+    try {
+      if(db.pragma('quick_check',{simple:true})!=='ok')throw Error('Copied database failed its integrity check.');
+    } finally { db.close(); }
+    const tmp=path.join(defaultDir,'location-'+process.pid+'-'+Date.now()+'.tmp');
+    fs.writeFileSync(tmp,JSON.stringify({dataDir:dest,movedFrom:current,movedAt:new Date().toISOString()}),
+      {flag:'wx',mode:0o600,flush:true});
+    fs.renameSync(tmp,path.join(defaultDir,DATA_LOCATION_FILE));
+    // Preserve the prior profile for rollback. Never recursively erase
+    // arbitrary entries in a user-selected folder.
     app.relaunch();
     app.quit();
     return { ok: true };
@@ -1517,7 +1524,12 @@ function registerIpc(): void {
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
-  ipcMain.handle('data:move', async (_e, target: string) => performDataMove(target));
+  let moving=false;
+  ipcMain.handle('data:move', async (_e, target: string) => {
+    if(moving||abortControllers.size)return {ok:false,error:'Wait for active work to finish before moving data.'};
+    moving=true;
+    try{return await performDataMove(target);}finally{moving=false;}
+  });
 
   // Renderer errors (v0.2.32): window.onerror + unhandledrejection in
   // the renderer forward here, so a blank page arrives with the actual
@@ -3544,6 +3556,23 @@ if (ownsProfile) void app.whenReady().then(async () => {
         fs.writeFileSync(path.join(defaultDir,DATA_LOCATION_FILE),JSON.stringify({dataDir:target}),{flag:'wx'});
       }
     } catch (e) { console.warn('Using default data folder:',String(e)); }
+  }
+  if(process.platform==='win32' && app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')){
+    if(fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))){
+      if(resolveDataDir(defaultDir)===defaultDir){
+        dialog.showErrorBox('ZEN private data unavailable','Reconnect the saved data drive or restore its permissions, then restart ZEN. No replacement profile was created.');
+        app.quit();return;
+      }
+    }
+    try {
+      await initializeResources(defaultDir,dataDir(),async(folder,bytes)=>{
+        const result=await dialog.showMessageBox({type:'question',title:'ZEN storage',
+          message:'Allow large ZEN resource downloads on the system drive?',
+          detail:'This installation needs about '+Math.ceil(bytes/1024**3)+' GB including staging in '+folder+'. This choice is saved for future resources. You can defer setup and continue using existing tools.',
+          buttons:['Defer download','Allow system drive'],defaultId:0,cancelId:0});
+        return result.response===1;
+      });
+    } catch(error){dialog.showErrorBox('ZEN resource storage',String(error));app.quit();return;}
   }
   store.initDb(dataDir());
   setProcessDiagnosticsSink(event=>logSetup('Process '+JSON.stringify(event)));

@@ -31,6 +31,7 @@ import path from 'node:path';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
+import {resourceDir,checkResourceSpace} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
 import { findOllamaBinary } from './ollama-heal.js';
 import { ollamaChatStream } from './ollama.js';
@@ -143,7 +144,7 @@ export const IMAGE_PIP_PACKAGES = [
 
 /** App data folder for image generation (models + temp files). */
 export function imageDataDir(): string {
-  return path.join(resolveDataDir(), 'image');
+  return resourceDir(resolveDataDir(), 'image');
 }
 
 export function imageModelsDir(): string {
@@ -571,6 +572,8 @@ export async function downloadImageModelFiles(
     return;
   }
   const totalBytes = IMAGE_MODEL_FILES.reduce((sum, f) => sum + f.sizeBytes, 0);
+  const remaining=IMAGE_MODEL_FILES.filter(f=>missing.includes(f.path));
+  await checkResourceSpace(dir,remaining.reduce((n,f)=>n+f.sizeBytes,0)+Math.max(...remaining.map(f=>f.sizeBytes)));
   let doneBase = IMAGE_MODEL_FILES.filter((f) => !missing.includes(f.path)).reduce(
     (sum, f) => sum + f.sizeBytes,
     0,
@@ -846,6 +849,7 @@ export function plainImageInstallError(e: unknown): Error {
 export async function installImagePackages(
   onProgress: (p: { stage: string; detail: string; progress: number | null }) => void,
 ): Promise<void> {
+  await checkResourceSpace(voicePythonDir(),5*1024**3);
   const pythonExe = imagePythonExe();
   if (!pythonExe) {
     throw new Error(

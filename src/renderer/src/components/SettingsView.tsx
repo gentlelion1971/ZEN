@@ -85,7 +85,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
    *  opens). */
-  const [dataInfo, setDataInfo] = useState<{ path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
+  const [dataInfo, setDataInfo] = useState<{ resources?:{root?:string;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
   const [dataMoveBusy, setDataMoveBusy] = useState(false);
   const [dataMoveProgress, setDataMoveProgress] = useState<{ copiedBytes: number; totalBytes: number; currentFile: string } | null>(null);
   const [dataMoveMsg, setDataMoveMsg] = useState('');
@@ -324,7 +324,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     const target = await window.agent.data.pickFolder();
     if (!target) return;
     if (dataInfo && !window.confirm(
-      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of ZEN data from\n${dataInfo.path}\nto\n${target}?\n\nZEN copies everything, checks the copy, then restarts. The old folder is kept until the new copy is verified.`,
+      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of ZEN data from\n${dataInfo.path}\nto\n${target}?\n\nZEN copies private data into a new ZEN Private subfolder on Windows, verifies it and restarts. The old folder is retained.`,
     )) return;
     setDataMoveBusy(true);
     setDataMoveProgress(null);
@@ -1345,15 +1345,22 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         {msClientIdMsg && <p>{msClientIdMsg}</p>}
       </div>
       <div className="card">
-        <h3>Data folder</h3>
+        <h3>Shared Models &amp; Runtime</h3>
+        <p className="muted">{dataInfo?.resources?.root ?? 'Resources are stored with your profile.'}</p>
+        {dataInfo?.resources?.root && <p className="muted">
+          {dataInfo.resources.sizeBytes!==null ? formatDataSize(dataInfo.resources.sizeBytes)+' used' : 'Calculating size…'}
+          {dataInfo.resources.freeBytes!==null && ' · '+formatDataSize(dataInfo.resources.freeBytes)+' available'}
+          {dataInfo.resources.legacy.length>0 && ' · Still in your profile — '+dataInfo.resources.legacy.join(', ')}
+        </p>}
+        <p className="muted">ZEN reuses these files across upgrades for this Windows account. Ollama manages its own models separately.</p>
+        <h3>Private Data</h3>
         <p className="muted">
           {dataInfo
-            ? `${dataInfo.path} — ${dataInfo.sizeBytes !== null ? `${formatDataSize(dataInfo.sizeBytes)} of data` : 'calculating size…'} (database, voice, picture and OCR files, attachments, logs).`
+            ? `${dataInfo.path} — ${dataInfo.sizeBytes !== null ? `${formatDataSize(dataInfo.sizeBytes)} of data` : 'calculating size…'} (chats, attachments, recordings, settings and logs).`
             : 'Default application data folder.'}
         </p>
         <p className="muted">
-          The data grows over time (the picture model alone is about 4 GB). If the system drive fills up, Windows itself slows down —
-          moving the data to another disk keeps it safe. ZEN moves everything itself and restarts; nothing is lost if the move is interrupted.
+          On Windows, ZEN creates a ZEN Private subfolder in the selected location, verifies the copy and restarts. The original stays in place for recovery.
         </p>
         {dataMoveProgress && dataMoveBusy && (
           <p>

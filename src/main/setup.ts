@@ -17,6 +17,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { createWriteStream } from 'node:fs';
 import { ollamaBaseUrl } from './ollama.js';
+import {resourceDir,checkResourceSpace} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
 import { describeDownloadError } from './download-errors.js';
 import {
@@ -386,7 +387,7 @@ async function pullModelOnce(model: string, onProgress: (p: SetupProgress) => vo
 // ---- Voice sidecar ----
 
 export function voiceDataDir(): string {
-  return path.join(resolveDataDir(), 'voice');
+  return resourceDir(resolveDataDir(), 'voice');
 }
 
 export function voicePythonDir(): string {
@@ -768,7 +769,8 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
   const dataDir=voiceDataDir();
   const pyDir=voicePythonDir();
   fs.mkdirSync(dataDir,{recursive:true});
-  const stage=await fs.promises.mkdtemp(path.join(os.tmpdir(),'zen-python-'));
+  await checkResourceSpace(dataDir,2*1024**3);
+  const stage=await fs.promises.mkdtemp(path.join(dataDir,'zen-python-'));
   try {
     // 1. Embeddable Python.
     const zipPath = path.join(stage, 'python-embed.zip');
@@ -828,6 +830,7 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
   const dataDir = voiceDataDir();
   const pyDir = voicePythonDir();
   const modelsDir = path.join(dataDir, 'models');
+  await checkResourceSpace(dataDir,3*1024**3);
   fs.mkdirSync(modelsDir, { recursive: true });
   logSetup('=== Voice install started ===');
   try {
@@ -889,7 +892,7 @@ export interface OcrStatus {
 
 /** Folder holding the OCR language data (eng/chi_sim/chi_tra.traineddata). */
 export function ocrDataDir(): string {
-  return path.join(resolveDataDir(), 'ocr');
+  return resourceDir(resolveDataDir(), 'ocr');
 }
 
 /** Whether all OCR language data files are present on disk (English +

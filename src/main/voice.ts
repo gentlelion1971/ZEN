@@ -6,6 +6,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import {resolveDataDir} from './data-dir.js';
 import { sidecarEntryPoint, voiceDataDir } from './setup.js';
 
 interface PendingRequest {
@@ -106,7 +107,9 @@ export class VoiceSidecar {
   /** Synthesize speech to a wav file. Returns the wav path. */
   async speak(text: string, voice = 'zh_CN-huayan-medium'): Promise<string> {
     await this.start();
-    const outPath = path.join(voiceDataDir(), `tts-${Date.now()}.wav`);
+    const privateVoice=path.join(resolveDataDir(),'voice');
+    fs.mkdirSync(privateVoice,{recursive:true});
+    const outPath = path.join(privateVoice, `tts-${Date.now()}.wav`);
     const res = (await this.request({ type: 'speak', text, voice, outPath })) as {
       type?: string;
       audioPath?: string;
