@@ -142,6 +142,15 @@ export async function semanticPlan(base:string,model:string,current:string,previ
   return {...details,historyQuery,requiredEffects,intent:i.intent,goal:details.goal||initialMeta.goal,continuation:scope==='task'&&details.continuation===true,contextScope:scope,plannerModel:model};
  };
  let p = await requestDetails();
+ // A single newly supplied image is a concrete source. Do not translate
+ // the user's instruction or a synthetic camera caption in its place.
+ const photos=offered?.offered.filter(e=>e.current&&e.type==='attachment'&&e.attachment?.kind==='image')??[];
+ if(photos.length===1 && firstInput.currentAttachments.length===1 &&
+    ['chat','vision','translate','file'].includes(p.kind) && !args.instruction &&
+    p.sourceMode!=='all' && p.sourceMode!=='multiple' &&
+    (!p.sourceRefs?.length || p.sourceRefs.every(ref=>ref==='current-message'||ref===photos[0].ref))){
+   p={...p,sourceRefs:[photos[0].ref],sourceMode:'single',instruction:undefined};
+ }
  if (offered && registry) {
   // Repair missing references once, retaining the original intent, model and
   // scoped catalog. Replaying intent or loading larger models cannot grant access.

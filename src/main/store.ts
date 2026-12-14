@@ -468,6 +468,21 @@ export function listMessages(chatId: string, limit = 200): MessageRow[] {
   }));
 }
 
+// Prepare the whole attachment set before publishing a visible user turn.
+export function commitSubmission(chatId:string,content:string,prepare:(id:string)=>MessageAttachment[]):MessageRow {
+  const id=newId();
+  const attachments=prepare(id);
+  const createdAt=nowIso();
+  const db=getDb();
+  db.transaction(()=>{
+    const row=db.prepare("INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, 'user', ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)")
+      .run(id,chatId,content,createdAt,JSON.stringify(attachments),chatId);
+    if(row.changes!==1)throw Error('Chat is no longer available.');
+    touchChat(chatId);
+  })();
+  return {id,chatId,role:'user',content,createdAt,attachments};
+}
+
 export function addMessage(
   chatId: string,
   role: MessageRow['role'],

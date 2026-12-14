@@ -152,7 +152,7 @@ import {
   copyFileToChatAttachments,
   readChatAttachment,
   resolveChatAttachmentPath,
-  saveChatAttachment,
+  saveChatAttachment, chatAttachmentsDir,
   type MessageAttachment,
   type NewAttachmentInput,
 } from './chat-attachments.js';
@@ -1726,7 +1726,9 @@ function registerIpc(): void {
     abortControllers.get(chatId)?.abort();
   });
   ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string) => {
-    await handleChatSend(chatId, text, 'local', attachments,captureId);
+    let accepted:string|null=null;
+    await handleChatSend(chatId,text,'local',attachments,captureId,id=>{accepted=id;});
+    return accepted;
   });
 
   // Chat attachments: read one stored file back as a data URL for display.
@@ -2318,6 +2320,7 @@ async function handleChatSend(
   source: 'local' | 'remote' | 'wechat' = 'local',
   attachmentInputs: NewAttachmentInput[] = [],
   captureId?:string,
+  onCommitted?:(id:string)=>void,
 ): Promise<void> {
   // Legacy media callbacks are process-wide. Serialize chat turns until all
   // execution resources are scoped; never mix two chat execution contexts.
@@ -2379,23 +2382,27 @@ async function handleChatSend(
   const originalConversationLanguage = conversationLanguage;
   let imageTask = readImageTask(store.getSetting(imageTaskKey(chatId), ''));
   const lastUser = [...priorMessages].reverse().find(m => m.role === 'user');
-  const userMessage = store.addMessage(chatId, 'user', text);
-  logSetup(`Turn started (${userMessage.id}); version ${app.getVersion()}`);
-  // Files sent with this message, saved under the message's folder.
-  // The saved PICTURES are listed for the model as a system message
-  // below (absolute paths), so a "use this as your avatar" request can
-  // call avatar_set with a real path instead of guessing one.
-  const savedAttachments: MessageAttachment[] = [];
-  if (attachmentInputs.length > 0) {
-    for (const input of attachmentInputs) {
-      try {
-        savedAttachments.push(saveChatAttachment(dataDir(), userMessage.id, input));
-      } catch (e) {
-        logSetup(`Chat attachment save failed for ${input.filename}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    if (savedAttachments.length > 0) store.updateMessageAttachments(userMessage.id, savedAttachments);
+  let userMessage:ReturnType<typeof store.commitSubmission>;
+  let preparedDir:string|undefined;
+  try {
+    userMessage=store.commitSubmission(chatId,text,id=>{
+      if(!attachmentInputs.length)return [];
+      const root=dataDir();
+      const dir=chatAttachmentsDir(root,id);
+      fs.mkdirSync(path.dirname(dir),{recursive:true});
+      fs.mkdirSync(dir);
+      preparedDir=dir;
+      return attachmentInputs.map(input=>saveChatAttachment(root,id,input));
+    });
+  } catch {
+    if(preparedDir)try{fs.rmSync(preparedDir,{recursive:true,force:true});}catch{logSetup('Incomplete attachment cleanup failed.');}
+    abortControllers.delete(chatId);
+    sendToRenderer('agent:error',chatId,'Could not save this message and all its attachments. Check available storage.');
+    return;
   }
+  onCommitted?.(userMessage.id);
+  const savedAttachments=userMessage.attachments;
+  logSetup(`Turn started (${userMessage.id}); version ${app.getVersion()}`);
   if(captureId && source==='local'){
     try {
       const capture=cameraTurn.take(captureId,savedAttachments);

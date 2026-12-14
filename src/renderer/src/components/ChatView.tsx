@@ -3,7 +3,7 @@ import type { ChatMessage, MessageAttachment } from '../../../preload/preload.js
 import MessageContent from './MessageContent';
 import MessageAttachments from './MessageAttachments';
 import UserMessageContent from './UserMessageContent';
-import { buildPhotoContext, CAMERA_AUTO_QUESTION, splitMessageContext } from './message-context';
+import { splitMessageContext } from './message-context';
 import type { AvatarActivity } from './Avatar';
 import { AVATAR_GREETING_MS, deriveAvatarActivity } from './avatar-state';
 import { createSpeechAmplitude, type SpeechAmplitudeHandle } from './speech-amplitude';
@@ -101,15 +101,6 @@ const ATTACHMENT_THUMBNAIL_PX = 480;
 const UPLOAD_ACCEPT = '.pdf,.doc,.docx,.txt,.md,.csv,.xls,.xlsx,.png,.jpg,.jpeg,.gif,.webp,.bmp,.json,.xml,.yaml,.yml,.java,.py,.js,.ts,.cpp,.c,.h,.log,.sql';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-/** Last-resort bound for one camera-photo round trip. The main process
- *  already bounds the vision fetch (5 min) and the OCR step (150 s), so
- *  8 minutes only ever fires when the main process itself is wedged — but
- *  without it "Looking at the photo…" could stick forever, as it did on
- *  v0.2.14 when the OCR worker crashed at startup. Longer than the
- *  5 min + 150 s worst case on purpose, so a slow-but-working first
- *  camera use (model load + swap) is never cut off early. */
-const CAMERA_UI_TIMEOUT_MS = 480_000;
-
 /** Call mode (v0.2.20) — silence detection and caps for one spoken turn.
  *  The loop is hands-free but forgiving: speech arms the silence timer,
  *  1.5 s of silence after speech ends the turn; 20 s with no speech at
@@ -188,8 +179,6 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const [skillError,setSkillError]=useState('');
   const openSkills=async()=>{setSkillsOpen(true);setSkillError('');try{setSkills(await window.agent.skills.list());}catch(e){setSkillError(String(e));}};
 
-  /** Camera photo is being described by the vision model. */
-  const [analyzing, setAnalyzing] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   /** Background download of the camera's vision model (started at app
    *  startup). Shown in the camera modal and as a slim line above the
@@ -397,6 +386,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     window.agent.chats.messages(chatId).then((msgs) => {
       // v0.2.32: a null list is an empty list — never let it reach the
       // render, where messages are mapped over.
+      if(chatIdRef.current!==chatId)return;
       setMessages(Array.isArray(msgs) ? msgs : []);
       // First visit to a long chat: open the outline so the navigation
       // is visible. A saved preference always wins over this default.
@@ -408,7 +398,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }).catch(() => undefined);
     // Persisted per-turn traces for this chat (v0.2.24) — past turns
     // survive a chat switch and an app restart.
-    window.agent.trace.list(chatId).then((v) => setTraces(Array.isArray(v) ? v : [])).catch(() => undefined);
+    window.agent.trace.list(chatId).then((v) => {if(chatIdRef.current===chatId)setTraces(Array.isArray(v) ? v : []);}).catch(() => undefined);
     window.agent.settings.get('trace-open', '').then((pref) => {
       if (pref === 'true') setTraceOpen(true);
       else if (pref === 'false') setTraceOpen(false);
@@ -472,10 +462,11 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         // The finished turn's persisted trace (v0.2.24) — the live push
         // already carried it, but the reload covers a turn that finished
         // while this chat was in the background.
-        window.agent.trace.list(id).then((v) => setTraces(Array.isArray(v) ? v : [])).catch(() => undefined);
+        window.agent.trace.list(id).then((v) => {if(chatIdRef.current===chatId)setTraces(Array.isArray(v) ? v : []);}).catch(() => undefined);
         window.agent.chats.messages(id).then(
           (msgs) => {
-            setMessages(Array.isArray(msgs) ? msgs : []);
+            if(chatIdRef.current!==chatId)return;
+      setMessages(Array.isArray(msgs) ? msgs : []);
             setStreamState((prev) => finishChatTurn(prev, id));
           },
           () => setStreamState((prev) => finishChatTurn(prev, id)),
@@ -760,28 +751,28 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }
   };
 
-  const send = async (text: string, extraContext = '', extraAttachments: PendingAttachment[] = [], captureId?:string) => {
-    const trimmed = text.trim();
-    const fullText = `${trimmed || (uploads.length ? "Please read and describe the attached files." : "")}${extraContext}`.trim();
-    if (!fullText || busy || uploading || uploadLock.current) return;
-    let id = chatId;
+  const submitting=useRef(false);
+  const send = async (text: string) => {
+    const trimmed=text.trim();
+    const fullText=trimmed || (uploads.length?'Please read and describe the attached files.':'');
+    if(!fullText||busy||uploading||uploadLock.current||submitting.current||cameraOpen)return;
+    submitting.current=true;
+    let id=chatId;
+    const epoch=draftEpoch.current;
+    const optimisticId='draft-'+crypto.randomUUID();
+    try {
     if (!id) {
       const chat = await window.agent.chats.create(trimmed.slice(0, 48) || 'Chat', projectId);
+      if(epoch!==draftEpoch.current)return;
       id = chat.id;
       onChatCreated(id, projectId);
     }
-    const displayText = trimmed || (extraContext ? 'Photo: what do you see?' : 'Please read the uploaded file and summarize it.');
-    // Files sent with this message: the upload (if any) plus extras (the
-    // camera photo). The optimistic message carries them with data URLs
-    // so the thumbnail shows at once; the reload brings the stored ones.
-    const pending: PendingAttachment[] = [
-      ...extraAttachments,
-      ...(captureId?[]:uploads.flatMap(u=>u.attachment?[u.attachment]:[])),
-    ];
+    const displayText=fullText;
+    const pending=uploads.flatMap(u=>u.attachment?[u.attachment]:[]);
     setMessages((m) => [
       ...m,
       {
-        id: `u-${Date.now()}`,
+        id: optimisticId,
         chatId: id!,
         role: 'user',
         content: displayText,
@@ -789,13 +780,13 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         attachments: pending.map(toMessageAttachment),
       },
     ]);
-    if(!captureId){setInput('');setUploads([]);}
+    setInput('');setUploads([]);
     // A new question takes over the trace panel (v0.2.24): the panel
     // follows the running turn until the user picks another one.
     setSelectedTurnId(null);
     setStreamState((prev) => startChatTurn(prev, id!));
     setShowThinking(false);
-    await window.agent.chats.send(
+    const receipt=await window.agent.chats.send(
       id,
       fullText,
       pending.map((p) => ({
@@ -804,12 +795,22 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         base64: p.base64,
         thumbnailBase64: p.thumbnailBase64,
       })),
-      captureId,
     );
+    if(receipt===null && chatIdRef.current===id){
+      setMessages(rows=>rows.filter(row=>row.id!==optimisticId));
+      setInput(current=>current||text);
+      setUploads(current=>[...uploads,...current]);
+      setNotice('Message was not saved. Your attachments are back in the draft.');
+    }
+    } catch(error){
+      if(id)setStreamState(prev=>finishChatTurn(prev,id!));
+      if(chatIdRef.current===id)setNotice('Could not confirm submission. Check chat history before retrying.');
+    } finally {submitting.current=false;}
   };
 
   const onFilesSelected = async (files: File[]) => {
     if (!files.length || busy || uploadLock.current || isCallActive(call)) return;
+    const epoch=draftEpoch.current;
     uploadLock.current = true;
     setUploading(true);
     const issues:string[]=[];
@@ -821,6 +822,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           const base64=dataUrl.split(',')[1]??'';
           const mime=file.type||(/\.png$/i.test(file.name)?'image/png':/\.jpe?g$/i.test(file.name)?'image/jpeg':/\.webp$/i.test(file.name)?'image/webp':/\.gif$/i.test(file.name)?'image/gif':'application/octet-stream');
           const attachment=await makePendingAttachment(file.name,mime,base64);
+          if(epoch!==draftEpoch.current)return;
           setUploads(old=>[...old,{filename:file.name,text:'',truncated:false,method:'pending',attachment}]);
         }catch(e){issues.push(`${file.name}: ${String(e)}`);}
       }
@@ -828,10 +830,26 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }finally{uploadLock.current=false;setUploading(false);if(fileInputRef.current)fileInputRef.current.value='';}
   };
 
+  const draftEpoch=useRef(0);
+  React.useLayoutEffect(()=>{
+    setUploads([]);
+    setInput('');
+    setCameraOpen(false);
+    return ()=>{
+      draftEpoch.current++;
+      cameraStreamRef.current?.getTracks().forEach(track=>track.stop());
+      cameraStreamRef.current=null;
+    };
+  },[chatId,projectId]);
   const openCamera = async () => {
+    const epoch=draftEpoch.current;
     setNotice('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
+      if(epoch!==draftEpoch.current||cameraStreamRef.current){
+        stream.getTracks().forEach(track=>track.stop());
+        return;
+      }
       cameraStreamRef.current = stream;
       setCameraOpen(true);
     } catch {
@@ -847,64 +865,35 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
 
   const takePhoto = async () => {
     const video = videoRef.current;
-    if (!video) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      setNotice('Could not capture the photo.');
+    if(!video||uploadLock.current||submitting.current)return;
+    if(!video.videoWidth||!video.videoHeight||video.readyState<2){
+      setNotice('Wait for the camera preview before taking a photo.');
       return;
     }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    closeCamera();
-    setAnalyzing(true);
-    setNotice('');
-    // The finally below always clears the indicator — but a finally only
-    // runs when the awaited call settles. Race the vision call against a
-    // last-resort timeout so the indicator can never stick forever even
-    // if the main process itself stalls.
-    let uiTimer: ReturnType<typeof setTimeout> | undefined;
+    const epoch=draftEpoch.current;
+    uploadLock.current=true;
+    setUploading(true);
     try {
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-      if (!blob) throw new Error('Could not capture the photo.');
-      const dataUrl = await blobToDataUrl(blob);
-      const base64 = dataUrl.split(',')[1] ?? '';
-      const result = await Promise.race([
-        window.agent.vision.describePhoto({ filename: 'photo.jpg', mimeType: 'image/jpeg', base64 }),
-        new Promise<never>((_resolve, reject) => {
-          uiTimer = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  'Looking at the photo took too long — the camera model may still be loading. Try taking the photo again.',
-                ),
-              ),
-            CAMERA_UI_TIMEOUT_MS,
-          );
-        }),
-      ]);
-      // When the vision model refused the photo (both attempts), the
-      // context says so plainly and the chat model answers from the OCR
-      // text — the refusal itself is never passed through as the answer.
-      // When vision succeeded, the context carries ONLY the vision
-      // description (v0.2.41): the garbled OCR dump poisoned the model
-      // context on the 2026-12-01 MATHCOUNTS photo. OCR stays only as
-      // the vision-failure fallback (see buildPhotoContext).
-      const context = buildPhotoContext(result);
-      // The ORIGINAL capture goes with the question (thumbnail derived
-      // for the bubble); the vision description above is only model context.
-      const photo = await makePendingAttachment('photo.jpg', 'image/jpeg', base64).catch(() => null);
-      if(!photo)throw Error('The camera photo could not be attached.');
-      await send(CAMERA_AUTO_QUESTION, context, [photo],result.captureId);
-    } catch (e) {
-      // The main process only ever throws plain-language messages for the
-      // camera (e.g. "still downloading in the background"), so show the
-      // message as-is — never a raw technical error.
-      setNotice(e instanceof Error ? e.message : String(e));
+      const canvas=document.createElement('canvas');
+      canvas.width=video.videoWidth;
+      canvas.height=video.videoHeight;
+      const ctx=canvas.getContext('2d');
+      if(!ctx)throw Error('Could not capture the photo.');
+      ctx.drawImage(video,0,0);
+      closeCamera();
+      const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',0.92));
+      if(!blob||blob.size>MAX_UPLOAD_BYTES)throw Error('Could not attach the photo. Please retake it.');
+      const filename='photo-'+crypto.randomUUID()+'.jpg';
+      const attachment=await makePendingAttachment(filename,'image/jpeg',(await blobToDataUrl(blob)).split(',')[1]);
+      if(epoch===draftEpoch.current){
+        setUploads(old=>[...old,{filename,text:'',truncated:false,method:'pending',attachment}]);
+        setNotice('');
+      }
+    } catch(error){
+      if(epoch===draftEpoch.current)setNotice(String(error));
     } finally {
-      if (uiTimer !== undefined) clearTimeout(uiTimer);
-      setAnalyzing(false);
+      uploadLock.current=false;
+      setUploading(false);
     }
   };
 
@@ -1544,12 +1533,6 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
             <MessageContent content={streaming} />
           </div>
         )}
-        {analyzing && (
-          <div className="msg assistant">
-            <div className="role">ZEN</div>
-            Looking at the photo…
-          </div>
-        )}
       </div>
       {voiceError && (
         <div style={{ padding: '8px 16px', color: '#dc2626', fontSize: 13 }}>
@@ -1735,7 +1718,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
             <button
               className="icon-btn"
               onClick={() => setMenuOpen((v) => !v)}
-              disabled={busy || uploading || analyzing || inCall}
+              disabled={busy || uploading || inCall}
               title="Add photos & files, camera, web search, email, calendar"
               aria-label="More actions"
             >
@@ -1766,7 +1749,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           <button
             className="icon-btn"
             onClick={() => void openCamera()}
-            disabled={busy || uploading || analyzing || inCall}
+            disabled={busy || uploading || inCall}
             title="Camera"
             aria-label="Camera"
           >
@@ -1778,7 +1761,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
               if (inCall) endCallNow();
               else void beginCall();
             }}
-            disabled={uploading || analyzing || (busy && !inCall)}
+            disabled={uploading || (busy && !inCall)}
             title={inCall ? 'End call' : 'Call — talk with ZEN'}
             aria-label={inCall ? 'End call' : 'Start a call'}
           >
@@ -1827,23 +1810,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Camera</h3>
             <video ref={videoRef} autoPlay playsInline style={{ width: '100%', borderRadius: 8 }} />
-            <p className="muted">Take one photo — ZEN will describe what it sees. Live video is not supported on this machine.</p>
-            {visionStatus && !visionStatus.installed && (
-              <div style={{ marginTop: 8 }}>
-                <p className="muted" style={{ margin: '0 0 4px' }}>
-                  {visionStatus.download.state==='idle'?'Taking a photo starts camera model setup':'Camera model downloading in the background'}
-                  {visionStatus.download.progress !== null ? ` — ${Math.round(visionStatus.download.progress * 100)}%` : ''}
-                  {visionStatus.download.state === 'waiting-retry' || visionStatus.download.state === 'failed'
-                    ? '. The download was interrupted — I\'m retrying automatically. Check your internet connection if this keeps failing.'
-                    : '. ZEN waits up to three minutes for the model before analyzing the photo.'}
-                </p>
-                {visionStatus.download.progress !== null && (
-                  <div className="progress">
-                    <div style={{ width: `${Math.min(100, Math.max(0, Math.round(visionStatus.download.progress * 100)))}%` }} />
-                  </div>
-                )}
-              </div>
-            )}
+            <p className="muted">Take a photo to attach it to your draft. Add your question and press Send when ready.</p>
+            {notice && <p role="alert">{notice}</p>}
             <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
               <button className="btn" onClick={closeCamera}>Cancel</button>
               <button className="btn primary" onClick={() => void takePhoto()}>Take photo</button>
