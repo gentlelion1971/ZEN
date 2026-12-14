@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows task and search recovery — 71ae391 and 2f3fcf2
+
+On feature/zen-integrated-preview, pending actions are saved before dispatch and up to three previous attempts remain separate from new verification. Search can return through the last ten verified results URLs within the same session. Typecheck and 57 rebuilt context, preview and planner checks passed. A serialization probe checked repeated effects and isolation. Main build and headed Chromium fixture passed including return, unchanged two-page coverage, history exhaustion and takeover controls. No physical Windows or live Qwen evidence. At 1cfdef2 runtime CI passed and Windows validation was in progress.
+
+Next inspect the packaged Windows CI outcome, verify task recovery after interruption and extend product detail handling. Run npm run build:main before focused unit checks against dist. Retain the provider and physical desktop gates below.
+
 ## Windows checkpoint at owner-reported 9% remaining
 
 Desktop proposals check named applications, document paths and coordinate pairs before approval. Direct native actions now save bounded receipts and distinguish unverified OS requests from verified completion. Standalone web questions retain web routing with read-only tools. Typecheck, 90 focused checks, 151 application checks and 19 runtime checks passed. No new regression tests. The fetched preview and develop branches had no missing commits. Existing DeepSeek Harness, OpenClaw and Playwright integrations remain in place.
