@@ -462,11 +462,10 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         // The finished turn's persisted trace (v0.2.24) — the live push
         // already carried it, but the reload covers a turn that finished
         // while this chat was in the background.
-        window.agent.trace.list(id).then((v) => {if(chatIdRef.current===chatId)setTraces(Array.isArray(v) ? v : []);}).catch(() => undefined);
+        window.agent.trace.list(id).then((v) => {if(chatIdRef.current===id)setTraces(Array.isArray(v) ? v : []);}).catch(() => undefined);
         window.agent.chats.messages(id).then(
           (msgs) => {
-            if(chatIdRef.current!==chatId)return;
-      setMessages(Array.isArray(msgs) ? msgs : []);
+            if(chatIdRef.current===id)setMessages(Array.isArray(msgs) ? msgs : []);
             setStreamState((prev) => finishChatTurn(prev, id));
           },
           () => setStreamState((prev) => finishChatTurn(prev, id)),
