@@ -17,6 +17,9 @@ export async function productObservations(page:Page){
   const origin=new URL(page.url()).origin;
   const offers:Record<string,unknown>[]=[];
   const queue:unknown[]=[];
+  // Only inherit fields the merchant explicitly declares for the group.
+  // Prices, counts, stock and shipping always belong to an individual offer.
+  const groups=new WeakMap<object,Record<string,unknown>>();
   for(const block of blocks){
     try{queue.push(JSON.parse(block));}catch{/* Incomplete metadata is not evidence. */}
   }
@@ -31,10 +34,20 @@ export async function productObservations(page:Page){
     if(!node||typeof node!=='object')continue;
     if(Array.isArray(node)){queue.push(...node.slice(0,32));continue;}
     const data=node as Record<string,unknown>;
-    for(const key of ['@graph','itemListElement','item','hasVariant','mainEntity']){
+    if(data['@type']==='ProductGroup'){
+      const variants=Array.isArray(data.hasVariant)?data.hasVariant:[data.hasVariant];
+      for(const item of variants.slice(0,32)){
+        if(!item||typeof item!=='object'||queue.length>=256)continue;
+        groups.set(item,data);
+        queue.push(item);
+      }
+    }else if(data.hasVariant&&queue.length<256)queue.push(data.hasVariant);
+    for(const key of ['@graph','itemListElement','item','mainEntity']){
       if(data[key]&&queue.length<256)queue.push(data[key]);
     }
-    if(data['@type']!=='Product'||!label(data.name))continue;
+    const group=groups.get(data);
+    const name=label(data.name)??label(group?.name);
+    if(data['@type']!=='Product'||!name)continue;
     for(const offer of (Array.isArray(data.offers)?data.offers:[data.offers]).slice(0,5)){
       if(offers.length>=5||offer?.['@type']!=='Offer')continue;
       const price=amount(offer.price);
@@ -52,8 +65,15 @@ export async function productObservations(page:Page){
       const count=amount(data.numberOfItems);
       const quantity=count&&Number.isInteger(count)?count:undefined;
       const availability=label(offer.availability)?.split('/').pop();
-      const brand=typeof data.brand==='string'?label(data.brand):label((data.brand as {name?:string})?.name);
-      offers.push({name:label(data.name),brand,color:label(data.color),size:label(data.size),
+      const maker=data.brand??group?.brand;
+      const brand=typeof maker==='string'?label(maker):label((maker as {name?:string})?.name);
+      const size=label(data.size)??label((data.size as {name?:string})?.name);
+      const shipping=offer.shippingDetails;
+      const rate=shipping?.shippingRate;
+      const shippingRate=rate?.currency===currency?amount(rate.value):undefined;
+      const shippingRegion=label(shipping?.shippingDestination?.addressCountry);
+      offers.push({name,brand,color:label(data.color),size,sku:label(data.sku),
+        shippingRate,shippingRegion,
         price,currency,quantity,perItem:quantity?Number((price/quantity).toFixed(4)):undefined,
         availability,url});
     }

@@ -41,6 +41,7 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
   target.searchParams.set(form.name,phrase);
   if(version!==await session.checkpoint()||page.url()!==address)throw Error('The browser changed before search.');
   progress?.('Checking results on the requested site.');
+  session.beginResults();
   const data=await navigateVisible(session.context,target.href,session.signal,session);
   const loaded=new URL(page.url());
   if(loaded.origin!==target.origin||loaded.pathname!==target.pathname||loaded.searchParams.get(form.name)!==phrase)

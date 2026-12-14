@@ -80,7 +80,7 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
     };
     const observation=await (session?session.observe(read):read());
     if(session&&initial)session.remember(initial);
-    return observation;
+    return {...observation,coverage:session?.coverage()};
   }finally{
     context.off('response',record);
     await server.close().catch(()=>{});

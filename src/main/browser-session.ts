@@ -29,6 +29,11 @@ export class BrowserSession {
   private timer?:NodeJS.Timeout;
   private busy=true;
   private verifiedUrl?:string;
+  private results=new Set<string>();
+  coverage(){
+    return {distinctPages:this.results.size,scope:'Observed pages only. Up to five structured offers per page. No guarantee of complete coverage.'};
+  }
+  beginResults(){this.results.clear();}
   private references=new Map<string,{index:number;label:string;href:string}>();
   static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string){
     const session=sessions.get(chat);
@@ -115,7 +120,7 @@ export class BrowserSession {
           session.references.set(ref,anchor);
           return {ref,label:anchor.label};
         });
-        return {...result,links,moved,listedOffers};
+        return {...result,links,moved,listedOffers,coverage:session.coverage()};
       });
     }finally{
       signal?.removeEventListener('abort',stop);
@@ -183,6 +188,7 @@ export class BrowserSession {
   remember(verifiedUrl:string){
     this.signal.throwIfAborted();
     this.verifiedUrl=verifiedUrl;
+    this.results.add(verifiedUrl);
   }
   finish(){
     this.signal.throwIfAborted();
@@ -196,6 +202,7 @@ export class BrowserSession {
     if(session.busy||session.mode!=='idle')throw Error('Resume or stop the current browser session first.');
     if(session.origin!==origin||session.channel!==channel){session.close();return;}
     session.references.clear();
+    session.beginResults();
     session.busy=true;session.mode='running';session.changed();
     return session;
   }
