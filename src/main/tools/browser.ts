@@ -497,15 +497,18 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read fresh visible text from the last verified page in this chat. No navigation or form input.',
-    parameters:{type:'object',properties:{},additionalProperties:false},
+    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Never clicks or submits. Use fresh refs after each observation.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect']},ref:{type:'string'}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
-      if(ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).length)
+      const action=args.action??'read';
+      if(typeof action!=='string'||!['read','up','down','inspect'].includes(action)||
+         (action==='inspect'?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
+         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>k!=='action'&&k!=='ref'))
         return {ok:false,error:'This turn cannot read the browser page.'};
       try{
-        ctx.onProgress?.('Reading the current browser page again.');
-        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal)};
+        ctx.onProgress?.(action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined)};
       }catch{return {ok:false,error:'The page changed or is no longer available.'};}
     }
   };

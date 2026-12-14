@@ -11,8 +11,8 @@ export function browserState(chat:string){
 }
 export function browserControl(chat:string,id:string,command:string){
   const session=sessions.get(chat);
-  if(session?.id!==id)return;
-  if(command==='stop')session.close();
+  if(!session||session.id!==id)return;
+  if(command==='stop'){const active=session.isBusy;session.close();return active;}
   else if(command==='pause'||command==='manual'||command==='resume')session.control(command);
 }
 export function closeBrowsers(chat?:string){
@@ -27,7 +27,8 @@ export class BrowserSession {
   private timer?:NodeJS.Timeout;
   private busy=true;
   private verifiedUrl?:string;
-  static async currentPage(chat:string,id:string,signal?:AbortSignal){
+  private references=new Map<string,{index:number;label:string;href:string}>();
+  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string){
     const session=sessions.get(chat);
     if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
       throw Error('The browser is no longer available for this request.');
@@ -39,15 +40,71 @@ export class BrowserSession {
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
-      return await session.observe(async()=>{
+      const activePage=()=>{
         const pages=session.context.pages();
-        const page=pages[0];
-        if(pages.length!==1||page.url()!==expected)throw Error('The active page changed. Supply the new address to inspect it.');
-        const title=await page.title();
-        const text=await page.locator('body').innerText({timeout:4000});
-        if(page.isClosed()||page.url()!==expected||session.context.pages().length!==1)
-          throw Error('The active page changed while it was being read.');
-        return {title:title.slice(0,200),text:text.slice(0,4000)};
+        if(pages.length!==1||pages[0].url()!==expected)throw Error('The active browser page changed.');
+        return pages[0];
+      };
+      const revision=await session.checkpoint();
+      const page=activePage();
+      let moved=false;
+      if(action==='down'||action==='up'){
+        moved=await page.evaluate(({address,direction})=>{
+          if(location.href!==address)throw Error('Page changed.');
+          const before=scrollY;
+          window.scrollBy({top:direction*Math.floor(innerHeight*.8),behavior:'instant'});
+          return before!==scrollY;
+        },{address:expected,direction:action==='down'?1:-1});
+      }
+      return await session.observe(async()=>{
+        if(page!==activePage())throw Error('The active page changed.');
+        const selected=reference?session.references.get(reference):undefined;
+        if(action==='inspect'&&(!selected||revision!==session.revision))throw Error('Stale page reference.');
+        const view=await page.evaluate(({address,selected})=>{
+          if(location.href!==address)throw Error('Page changed.');
+          const links=document.links;
+          const inView=(node:Element)=>{
+            const rect=node.getBoundingClientRect();
+            return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight&&
+              rect.right>0&&rect.left<innerWidth&&getComputedStyle(node).visibility==='visible';
+          };
+          const label=(a:HTMLAnchorElement)=>a.innerText.trim().replace(/\s+/g,' ').slice(0,120);
+          const anchors=[];
+          for(let index=0;index<Math.min(links.length,500)&&anchors.length<12;index++){
+            const link=links[index];
+            if(!(link instanceof HTMLAnchorElement)||link.origin!==location.origin||!inView(link)||!label(link))continue;
+            anchors.push({index,label:label(link),href:link.href});
+          }
+          let text='';
+          if(selected){
+            const match=anchors.find(a=>a.index===selected.index&&a.href===selected.href&&a.label===selected.label);
+            if(!match)throw Error('Stale page reference.');
+            const link=links[match.index] as HTMLAnchorElement;
+            const card=link.closest<HTMLElement>('article,li,tr,[role="listitem"]')??link.parentElement??link;
+            text=card.innerText.slice(0,1800);
+          }else{
+            const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+            for(let i=0;i<4000&&text.length<2000;i++){
+              const node=walker.nextNode();
+              if(!node)break;
+              const el=node.parentElement;
+              if(!el||!node.textContent?.trim()||el.closest('script,style,textarea,select,[contenteditable]')||!inView(el))continue;
+              text+=node.textContent.trim().slice(0,500)+' ';
+            }
+          }
+          return {title:document.title.slice(0,160),text:text.slice(0,2000),anchors,
+            atTop:scrollY<=0,atBottom:scrollY+innerHeight>=document.documentElement.scrollHeight-1};
+        },{address:expected,selected});
+        if(page!==activePage())throw Error('The page changed during inspection.');
+        const {anchors,...result}=view;
+        session.references.clear();
+        const prefix=randomUUID().slice(0,8);
+        const links=anchors.map((anchor,index)=>{
+          const ref=prefix+'-'+index;
+          session.references.set(ref,anchor);
+          return {ref,label:anchor.label};
+        });
+        return {...result,links,moved};
       });
     }finally{
       signal?.removeEventListener('abort',stop);
@@ -66,6 +123,7 @@ export class BrowserSession {
     }));
     this.changed();
   }
+  get isBusy(){return this.busy;}
   get signal(){return this.controller.signal;}
   private changed(){
     clearTimeout(this.timer);
@@ -91,6 +149,7 @@ export class BrowserSession {
       this.mode=this.busy?'running':'idle';
       this.wake?.();
     }else return;
+    this.references.clear();
     this.revision++;
     this.changed();
   }
@@ -122,6 +181,7 @@ export class BrowserSession {
     if(!session)return;
     if(session.busy||session.mode!=='idle')throw Error('Resume or stop the current browser session first.');
     if(session.origin!==origin||session.channel!==channel){session.close();return;}
+    session.references.clear();
     session.busy=true;session.mode='running';session.changed();
     return session;
   }

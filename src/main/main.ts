@@ -1715,9 +1715,7 @@ function registerIpc(): void {
   onBrowserState((chat,state)=>sendToRenderer('browser:state',chat,state));
   ipcMain.handle('browser:state',(_e,chat:string)=>browserState(chat));
   ipcMain.handle('browser:control',(_e,chat:string,id:string,command:string)=>{
-    const active=browserState(chat);
-    if(active&&active.id===id&&command==='stop'&&active.mode!=='idle')abortControllers.get(chat)?.abort();
-    browserControl(chat,id,command);
+    if(browserControl(chat,id,command))abortControllers.get(chat)?.abort();
   });
   ipcMain.handle('chat:messages', (_e, chatId: string) => store.listMessages(chatId));
   // Activity traces (v0.2.24): persisted per-turn traces for one chat,
@@ -3405,6 +3403,10 @@ async function handleChatSend(
       permissions,
       messages,
       currentRequest: text,
+      pageReader:()=>{
+        const session=browserState(chatId);
+        return session?.mode==='idle'&&kind==='web'?currentPageTool(chatId,session.id):undefined;
+      },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer') ? text : undefined,
       tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS]:ALL_TOOLS) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),

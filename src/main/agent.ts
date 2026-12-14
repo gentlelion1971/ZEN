@@ -132,6 +132,7 @@ export function buildSystemPrompt(
 import { parseNativeAction } from './native-action.js';
 export interface AgentRunOptions {
   browserRequest?:string;
+  pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
   model: string;
   /** Chat id, for the diagnostics log only (never sent to the model). */
@@ -194,6 +195,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const catalog=localToolCatalog(tools);
   let discoverySteps=0;
   let readingPage=false;
+  let reader:ToolDefinition|undefined;
+  let observations=0;
   const scopedLookup=!!opts.browserRequest&&/https?:\/\//i.test(opts.browserRequest);
   const failedCalls=new Set<string>();
   let toolsUnsupported = false;
@@ -251,7 +254,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         logAgentEvent({type:event, step, reason, chatId:opts.chatId ?? null});
     },
     step: async () => {
-      const visible=readingPage?[]:opts.remote?tools:catalog.current();
+      const visible=readingPage?(reader?toOllamaTools([reader]):[]):opts.remote?tools:catalog.current();
       const context=opts.remote?messages:localStepMessages(opts.messages,messages,visible);
       if(!context){
         const value='I stopped because this step exceeded the local context window. I could not verify completion.';
@@ -288,7 +291,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         return {kind:"completed",value:stripToolError(content)};
       }
 
-      if(readingPage)return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
+      if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
       if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(scopedLookup&&call.function.name==='web_lookup')))
         return {kind:'completed',value:'I could not safely combine page inspection with other actions. No action ran in this step.'};
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
@@ -310,7 +313,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
       }
       for (const call of toolCalls) {
-        const def = byName.get(call.function.name);
+        const def = readingPage?reader:byName.get(call.function.name);
         if (!def) {
           const error = `Unknown tool: ${call.function.name}`;
           recordToolResult(call.function.name, false, error);
@@ -352,7 +355,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
           if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')){
             if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
+            if(!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
+            observations++;
+            const page=result.data as {moved?:boolean}|undefined;
+            if(observations>=5||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
           }
           opts.onToolResult?.(def.name,args,result);
           messages.push({ role: 'tool', content: JSON.stringify(result) });
