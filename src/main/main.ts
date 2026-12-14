@@ -58,6 +58,7 @@ import {
   addRemoteModel,
   getModelRegistry,
   getSelectedModelId,
+  getSelectedModel,
   hasRemoteApiKey,
   removeModel,
   resolveSelectedModel,
@@ -2295,7 +2296,11 @@ function startResident(): void {
   const probe = new AbortController();
   startupProbe = probe;
   const signal = AbortSignal.any([probe.signal, AbortSignal.timeout(30000)]);
-  void prepareResident(ollamaBaseUrl(), os.freemem(), signal, fetch, process.platform==='win32')
+  const preferred=store.getSetting('orchestrator-model','automatic');
+  const active=getSelectedModel();
+  const requested=preferred!=='automatic'?preferred:active.kind==='local'?active.ollamaTag:undefined;
+  void prepareResident(ollamaBaseUrl(), os.freemem(), signal, fetch, process.platform==='win32',
+    process.platform==='win32'?requested:undefined)
     .then(tag => { if (!signal.aborted) residentTag = tag; })
     .catch(() => { if (!probe.signal.aborted) logSetup('Optional startup model probe unavailable'); })
     .finally(() => { startupProbe = undefined; });
@@ -2459,13 +2464,17 @@ async function handleChatSend(
     try{installedForTurn = directPlan ? [] : await listOllamaModels();}
     catch(error){if(!canRecover)throw error;installedForTurn=[];}
     let candidates=plannerCandidates(installedForTurn,preferredPlanner,model);
-    if(!directPlan && canRecover && !candidates.length){
+    if(!directPlan && preferredPlanner==='automatic' && canRecover && !candidates.length){
       controller.signal.throwIfAborted();
       const recovered=await ensureChatModelReady(model,detail=>sendToRenderer('agent:thinking',chatId,detail+'\n'),
         {...realHealDeps,releaseImagePipeline:()=>imageSidecar.release()},controller.signal);
       controller.signal.throwIfAborted();
       installedForTurn=await listOllamaModels();
       candidates=plannerCandidates(installedForTurn,preferredPlanner,recovered.model);
+    }
+    if(!directPlan && preferredPlanner!=='automatic' && source==='local' && !remote){
+      if(!candidates.includes(preferredPlanner))throw Error('The selected Front Desk model is unavailable. Choose an installed local model or Automatic in Settings.');
+      candidates=[preferredPlanner];
     }
     skillModel = candidates[0] ?? model;
     const context = conversationLanguage;
