@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows book cover retest — 2c086b3
+
+On feature/zen-integrated-preview the owner trace confirmed vision transcription after four weak OCR passes, but no translation ran. Preserve both output choices separately and offer anonymous recent photo refs for same-chat follow-ups. Main/preload build and 94 focused checks passed after removing premature filename exposure. Temporary simulated vision plans for both screenshot prompts resolved the intended photo and Chinese target. No live device verification. Next verify read_document and translate_image_text both run with qwen3.5:9b on Windows, inspect translated output and follow-up behavior, then address camera latency.
+
 ## Windows photo orientation and identity — 8a19c62
 
 On feature/zen-integrated-preview, drafts now carry a correlation UUID through IPC and storage alongside the main-process attachment ID. For weak OCR on photos up to 12 MP, retry quarter turns on separate canvases before vision. Original bytes remain unchanged. Typecheck and 68 focused tests passed. Real local Tesseract recovered all three lines including 7.5% and July 31 at confidence 95 in all four orientations of the generated leaflet. Translation transport was simulated.
