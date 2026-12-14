@@ -1,3 +1,4 @@
+import {TurnLane} from './turn-lane.js';
 import {browserState,browserControl,closeBrowsers,onBrowserState} from './browser-session.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
@@ -244,6 +245,8 @@ let appQuitting = false;
 let tray: Tray | null = null;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
+const turnLane=new TurnLane();
+let moving=false;
 const abortControllers = new Map<string, AbortController>();
 
 // Background download of the camera's vision model (qwen2.5vl:3b). The
@@ -1560,15 +1563,15 @@ function registerIpc(): void {
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
-  let moving=false;
+
   ipcMain.handle('data:move', async (_e, target: string) => {
-    if(moving||abortControllers.size)return {ok:false,error:'Wait for active work to finish before moving data.'};
+    if(moving||turnLane.depth)return {ok:false,error:'Wait for active work to finish before moving data.'};
     moving=true;
     try{return await performDataMove(target);}finally{moving=false;}
   });
 
   ipcMain.handle('data:choose-resource-drive',async()=>{
-    if(process.platform!=='win32'||moving||abortControllers.size||imageSetupPromise)
+    if(process.platform!=='win32'||moving||turnLane.depth||imageSetupPromise)
       throw Error('Wait for active work to finish before changing drives.');
     moving=true;
     try{
@@ -1579,8 +1582,8 @@ function registerIpc(): void {
         detail:'ZEN uses a protected folder at the drive root. ZEN copies and verifies compatible shared models and retains the originals. Private files and Ollama models stay in place. Installed Python or GUI runtimes may prevent switching.',
         buttons:['Cancel','Use drive and restart'],defaultId:0,cancelId:0});
       if(confirm.response!==1)return;
-      if(abortControllers.size||imageSetupPromise)throw Error('Wait for active work to finish.');
-      if(await chooseResourceDrive(drive,dataDir(),()=>!abortControllers.size&&!imageSetupPromise,
+      if(turnLane.depth||imageSetupPromise)throw Error('Wait for active work to finish.');
+      if(await chooseResourceDrive(drive,dataDir(),()=>!turnLane.depth&&!imageSetupPromise,
         publicResourceCatalog(),(currentFile,copiedBytes,totalBytes)=>{
           sendToRenderer('data:move-progress',{currentFile,copiedBytes,totalBytes});
         })){app.relaunch();app.quit();}
@@ -1588,7 +1591,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('data:separate-models',async()=>{
     const {root,legacy}=resourceInfo();
-    if(!root || moving || abortControllers.size || imageSetupPromise)
+    if(!root || moving || turnLane.depth || imageSetupPromise)
       throw Error('A verified resource drive and an idle ZEN session are required.');
     moving=true;
     try {
@@ -1711,7 +1714,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:create', (_e, title: string, projectId: string | null) => store.createChat(title, projectId));
   ipcMain.handle('chat:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chat:archive', (_e, id: string, archived: boolean) => store.archiveChat(id, archived));
-  ipcMain.handle('chat:delete', (_e, id: string) => {abortControllers.get(id)?.abort();closeBrowsers(id);return store.deleteChat(id);});
+  ipcMain.handle('chat:delete', (_e, id: string) => {turnLane.cancel(id);abortControllers.get(id)?.abort();closeBrowsers(id);return store.deleteChat(id);});
   onBrowserState((chat,state)=>sendToRenderer('browser:state',chat,state));
   ipcMain.handle('browser:state',(_e,chat:string)=>browserState(chat));
   ipcMain.handle('browser:control',(_e,chat:string,id:string,command:string)=>{
@@ -1722,6 +1725,7 @@ function registerIpc(): void {
   // oldest first, with each turn's downloads attached.
   ipcMain.handle('trace:list', (_e, chatId: string) => getTraceStore().tracesForChat(chatId));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
+    turnLane.cancel(chatId);
     closeBrowsers(chatId);
     abortControllers.get(chatId)?.abort();
   });
@@ -2301,7 +2305,7 @@ import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 let startupProbe: AbortController | undefined;
 let residentTag: string | undefined;
 function startResident(): void {
-  if (store.getSetting('setupComplete') !== 'true' || abortControllers.size || startupProbe) return;
+  if (store.getSetting('setupComplete') !== 'true' || turnLane.depth || startupProbe) return;
   const probe = new AbortController();
   startupProbe = probe;
   const signal = AbortSignal.any([probe.signal, AbortSignal.timeout(30000)]);
@@ -2322,9 +2326,25 @@ async function handleChatSend(
   captureId?:string,
   onCommitted?:(id:string)=>void,
 ): Promise<void> {
-  // Legacy media callbacks are process-wide. Serialize chat turns until all
-  // execution resources are scoped; never mix two chat execution contexts.
-  if (abortControllers.size) {sendToRenderer('agent:error',chatId,'ZEN is finishing another request. Stop it or try again when it completes.');return;}
+  if(moving||appQuitting||abortControllers.has(chatId)){
+    sendToRenderer('agent:error',chatId,'This chat is busy. Please wait before submitting again.');
+    return;
+  }
+  const outcome=await turnLane.submit(chatId,async()=>{
+    try{await executeChatSend(chatId,text,source,attachmentInputs,captureId,onCommitted);}
+    finally{abortControllers.delete(chatId);}
+  },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'));
+  if(outcome==='cancelled')sendToRenderer('agent:done',chatId);
+  if(outcome==='full')sendToRenderer('agent:error',chatId,'The local task queue is full or this chat is already waiting.');
+}
+async function executeChatSend(
+  chatId: string,
+  text: string,
+  source: 'local' | 'remote' | 'wechat' = 'local',
+  attachmentInputs: NewAttachmentInput[] = [],
+  captureId?:string,
+  onCommitted?:(id:string)=>void,
+): Promise<void> {
   const turnStartedAt=Date.now();
   startupProbe?.abort();
   const chats = store.listChats(undefined, true);
@@ -3642,7 +3662,7 @@ function startMaintenanceListener(): void {
   const requestPath=path.join(app.getAppPath(),'.zen-maintenance','quit-request.json');
   maintenanceTimer=setInterval(()=>{
     try {
-      if(appQuitting||mainWindow?.isVisible()||abortControllers.size||pendingConfirmations.size||scheduler?.isBusy()||voiceSidecar.isBusy()||imageSetupPromise)return;
+      if(appQuitting||mainWindow?.isVisible()||turnLane.depth||pendingConfirmations.size||scheduler?.isBusy()||voiceSidecar.isBusy()||imageSetupPromise)return;
       const stat=fs.lstatSync(requestPath);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024)return;
       const req=JSON.parse(fs.readFileSync(requestPath,'utf8')) as {nonce?:string;pid?:number;createdAt?:number};
       if(typeof req.nonce!=='string'||!/^[a-f0-9-]{36}$/i.test(req.nonce)||typeof req.pid!=='number'||!Number.isSafeInteger(req.pid)||req.pid<1||typeof req.createdAt!=='number'||Date.now()-req.createdAt>30000||req.createdAt>Date.now()+1000)return;
@@ -3850,6 +3870,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeBrowsers();
   appQuitting = true;
+  turnLane.stop();
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();
   scheduler?.stop();

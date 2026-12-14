@@ -750,12 +750,12 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }
   };
 
-  const submitting=useRef(false);
+  const submitting=useRef(new Set<string|null>());
   const send = async (text: string) => {
     const trimmed=text.trim();
     const fullText=trimmed || (uploads.length?'Please read and describe the attached files.':'');
-    if(!fullText||busy||uploading||uploadLock.current||submitting.current||cameraOpen)return;
-    submitting.current=true;
+    if(!fullText||busy||uploading||uploadLock.current||submitting.current.has(chatId)||cameraOpen)return;
+    submitting.current.add(chatId);
     let id=chatId;
     const epoch=draftEpoch.current;
     const optimisticId='draft-'+crypto.randomUUID();
@@ -804,7 +804,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     } catch(error){
       if(id)setStreamState(prev=>finishChatTurn(prev,id!));
       if(chatIdRef.current===id)setNotice('Could not confirm submission. Check chat history before retrying.');
-    } finally {submitting.current=false;}
+    } finally {submitting.current.delete(chatId);}
   };
 
   const onFilesSelected = async (files: File[]) => {
@@ -874,7 +874,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
 
   const takePhoto = async () => {
     const video = videoRef.current;
-    if(!video||uploadLock.current||submitting.current)return;
+    if(!video||uploadLock.current||submitting.current.has(chatId))return;
     if(!video.videoWidth||!video.videoHeight||video.readyState<2){
       setNotice('Wait for the camera preview before taking a photo.');
       return;
