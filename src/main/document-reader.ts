@@ -12,17 +12,47 @@ import {describePhoto} from './vision.js';
 export interface DocumentPage {label:string;text:string;error?:string;warning?:string;method?:string}
 export interface DocumentRead {sha256:string;pages:DocumentPage[]}
 
-type ImageInput={bytes:Buffer;signal?:AbortSignal;prepareVision?:()=>Promise<void>};
+type ImageOptions={expectedHash?:string;prepareVision?:()=>Promise<string|void>;textOnly?:boolean;stage?:(detail:string)=>void};
+type ImageInput=ImageOptions & {bytes:Buffer;signal?:AbortSignal};
+function readable(text:string){
+  const compact=text.replace(/\s/g,'');
+  const letters=compact.match(/[\p{L}\p{N}]/gu)?.length??0;
+  return letters>=2 && letters>=compact.length*0.45;
+}
+async function extractImage(file:string,label:string,input:ImageInput):Promise<DocumentPage>{
+  const started=Date.now();
+  try{
+    const {text,confidence}=await recognizeImage(input.bytes);
+    input.signal?.throwIfAborted();
+    const usable=Number.isFinite(confidence)&&confidence>=60&&readable(text);
+    input.stage?.(`OCR original, auto deskew, confidence ${confidence}, usable ${usable}, ${Date.now()-started} ms`);
+    if(usable)return {label,text:text.trim(),method:'ocr',warning:'Machine transcription. Check important values against the original.'};
+  }catch{input.signal?.throwIfAborted();input.stage?.('OCR unavailable.');}
+  const retry=Date.now();
+  try{
+    const url=new URL(ollamaBaseUrl());
+    if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname))throw Error('Local vision required');
+    const model=await input.prepareVision?.();
+    input.signal?.throwIfAborted();
+    const result=await describePhoto(file,'Transcribe only visible text, verbatim, including headings, numbers and line breaks. Do not describe, explain, or translate. If unreadable return an empty lines array.',{...input,transcription:true,verifiedModel:model||undefined});
+    input.signal?.throwIfAborted();
+    const text=result.description.trim();
+    input.stage?.(`Vision transcription ${result.model}, usable ${readable(text)}, ${Date.now()-retry} ms`);
+    if(readable(text))return {label,text,method:'vision-transcription',warning:'Vision transcription after inconclusive OCR. Check against the original.'};
+  }catch{input.signal?.throwIfAborted();input.stage?.('Local vision transcription unavailable.');}
+  return {label,text:'',method:'unreadable',error:'No reliable text was extracted. The original is saved. Try a closer, well-lit image.'};
+}
 async function imageEvidence(file:string,label:string,visual?:ImageInput):Promise<DocumentPage> {
+  if(visual?.textOnly)return extractImage(file,label,visual);
   let text='',confidence=0;const warnings:string[]=[];let visionText='';
   try {const r=await recognizeImage(visual?.bytes??file);text=r.text;confidence=r.confidence;warnings.push(`OCR confidence ${confidence}; compare important values with the original.`);}
   catch(e){warnings.push(`OCR failed: ${String(e)}`);}
   if(visual||!text.trim()||confidence<75){
     try {
       const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname))throw new Error('Vision requires local Ollama');
-      await visual?.prepareVision?.();
+      const model=await visual?.prepareVision?.();
       visual?.signal?.throwIfAborted();
-      const v=await describePhoto(file,'Transcribe visible text faithfully, preserving rows and numbers; describe non-text elements separately. Mark unreadable values; do not guess.',visual);
+      const v=await describePhoto(file,'Transcribe visible text faithfully, preserving rows and numbers; describe non-text elements separately. Mark unreadable values; do not guess.',visual?{...visual,verifiedModel:model||undefined}:undefined);
       visionText=[v.description,v.ocrText].filter(Boolean).join('\n');
       if(visionText)warnings.push('Vision interpretation is not a certified transcription. Do not count duplicate OCR/vision values twice.');
       else warnings.push('Vision returned no usable evidence.');
@@ -34,7 +64,7 @@ async function imageEvidence(file:string,label:string,visual?:ImageInput):Promis
   return {label,text:evidence,method:visionText?'ocr+vision':'ocr',warning:warnings.join(' '),...(!evidence.trim()?{error:'No readable content'}:{})};
 }
 
-export async function readDocument(file:string,signal?:AbortSignal,onPage?:(label:string)=>void,options?:{expectedHash?:string;prepareVision?:()=>Promise<void>}):Promise<DocumentRead>{
+export async function readDocument(file:string,signal?:AbortSignal,onPage?:(label:string)=>void,options?:ImageOptions):Promise<DocumentRead>{
   signal?.throwIfAborted();
   const bytes=await fs.promises.readFile(file);
   const sha256=createHash('sha256').update(bytes).digest('hex');
@@ -80,7 +110,7 @@ export async function readDocument(file:string,signal?:AbortSignal,onPage?:(labe
   }else if(ext==='.docx'){
     pages.push({label:'Document',text:await extractDocxText(bytes),method:'docx-text',warning:'Raw text extraction may omit embedded graphics and layout; original retained.'});
   }else if(/\.(png|jpe?g|webp|bmp|gif|tiff?)$/.test(ext)||bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))||bytes.subarray(0,3).equals(Buffer.from([255,216,255]))){
-    pages.push(await imageEvidence(file,'Image',{bytes,signal,prepareVision:options?.prepareVision}));
+    pages.push(await imageEvidence(file,'Image',{...options,bytes,signal}));
   }else{
     let text:string;
     if(bytes[0]===255&&bytes[1]===254)text=bytes.subarray(2).toString('utf16le');

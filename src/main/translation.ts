@@ -266,6 +266,7 @@ export interface TranslateChunkedOptions {
   text: string;
   targetLanguage: string;
   maxChunkTokens?: number;
+  preserveLines?:boolean;
   /** Progress after each finished chunk (done, total). */
   onProgress?: (done: number, total: number) => void;
   /** One translated chunk, in order, as soon as it is ready —
@@ -294,7 +295,10 @@ export function checkTranslationOutput(output:string,source:string):string {
  return clean;
 }
 export async function translateTextChunked(opts: TranslateChunkedOptions): Promise<{ translation: string; chunks: number }> {
-  const chunks = splitTextIntoChunks(opts.text, opts.maxChunkTokens ?? MAX_TRANSLATION_CHUNK_TOKENS);
+  const budget=opts.maxChunkTokens??MAX_TRANSLATION_CHUNK_TOKENS;
+  const chunks:TextChunk[]=opts.preserveLines&&estimateTokens(opts.text)<=budget
+    ? [{text:opts.text,breakAfter:'paragraph'}]
+    : splitTextIntoChunks(opts.preserveLines?opts.text.replace(/\n/g,'\n\n'):opts.text,budget);
   const chat =
     opts.chat ??
     (async (messages: OllamaMessage[], signal?: AbortSignal): Promise<string> => {

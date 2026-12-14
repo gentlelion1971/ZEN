@@ -162,7 +162,7 @@ export async function recognizeImage(imagePath: string | Buffer): Promise<{ text
   });
   try {
     const result = await withTimeout(
-      worker.recognize(imagePath),
+      worker.recognize(imagePath,Buffer.isBuffer(imagePath)?{rotateAuto:true}:{}),
       OCR_TIMEOUT_MS,
       'OCR timed out after 120 seconds.',
     );

@@ -2849,7 +2849,10 @@ async function executeChatSend(
       const url = new URL(ollamaBaseUrl());
       if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname)) throw new Error('Attachments require a local Ollama server.');
       const installed = await listOllamaModels();
-      const docModel = ['qwen3:8b','qwen2.5:7b','qwen3:4b',RESIDENT_MODEL].find(t=>installed.includes(t));
+      const preferred=resolved.entry.kind==='local'?resolved.ollamaTag:undefined;
+      const docModel=[preferred,semantic.plannerModel,'qwen3:8b','qwen2.5:7b','qwen3:4b',RESIDENT_MODEL]
+        .find((tag):tag is string=>!!tag&&!/cloud/i.test(tag)&&installed.includes(tag));
+      if(docModel&&docModel!==preferred)recordTaskEvent('Local document fallback: selected model unavailable locally.');
       if(!docModel)throw new Error('No supported local document model is installed.');
       recordTaskEvent(`Document execution with ${docModel}`);
       for(const entry of executionSources){
@@ -2862,11 +2865,21 @@ async function executeChatSend(
           if(a){
             const fullPath=a.createdFile?(isInsideOutputFolder(a.storedPath)?a.storedPath:null):resolveChatAttachmentPath(dataDir(),a.storedPath);
             if(!fullPath)throw new Error('Invalid attachment reference');
+            const textOnly=a.kind==='image'&&(kind==='translate'||semantic.extractText===true);
+            if(a.kind==='image'){
+              const size=nativeImage.createFromPath(fullPath).getSize();
+              recordTaskEvent(`Image ${attachmentId(a)}, ${size.width}x${size.height}, original ${a.size} bytes`);
+            }
             doc=await readDocument(fullPath,controller.signal,(label)=>recordTaskEvent('Extracted '+label),{
-              expectedHash:a.sha256,
+              expectedHash:a.sha256,textOnly,stage:recordTaskEvent,
               prepareVision:a.kind==='image'&&source==='local'&&!chat.projectId ? async()=>{
                 controller.signal.throwIfAborted();
                 if(!localBase(ollamaBaseUrl()))throw Error('Image analysis requires local Ollama.');
+                const capable=await getInstalledVisionModel(docModel);
+                if(capable){
+                  recordTaskEvent(capable===docModel?'Selected model supports vision.':`Vision fallback ${capable}: selected model lacks confirmed image support.`);
+                  return capable;
+                }
                 const manager=getVisionDownloadManager();
                 if(!await manager.readyOnDemand(180000))throw Error(visionNotReadyMessage(manager.status));
               }:undefined,
@@ -2882,7 +2895,7 @@ async function executeChatSend(
           recordDocumentTool(`read_document (${name})`,!doc.pages.some(p=>p.error),start,doc.pages.some(p=>p.error)?'One or more units could not be extracted':undefined);
         } catch(e){controller.signal.throwIfAborted();total++;failures++;recordDocumentTool(`read_document (${name})`,false,start,String(e));emit(`**${name}: could not read source.** Original retained. ${String(e)}\n\n`);continue;}
         emit(`## ${name}\n\n`);
-        recordTaskEvent(`Content ${entry.id}; SHA-256 ${doc.sha256}; ${doc.pages.length} units`);
+        recordTaskEvent(`Content ${a?attachmentId(a):entry.id}; SHA-256 ${doc.sha256}; ${doc.pages.length} units`);
         for(const page of doc.pages){
           total++;controller.signal.throwIfAborted();
           if(page.error){emit(`**${page.label}: not fully readable.** ${page.error}\n\n`);if(!page.text.trim()){failures++;continue;}}
@@ -2890,6 +2903,34 @@ async function executeChatSend(
           emit(`### ${page.label}\n\n`);
           if(page.warning){sourceWarnings++;recordTaskEvent(`${page.label}: ${page.warning}`);}
           if(!blocks.length){failures++;emit('No extracted content; review the original.\n\n');continue;}
+          if(a?.kind==='image'&&(kind==='translate'||semantic.extractText)){
+            if(semantic.extractText){
+              const fence='`'.repeat(Math.max(3,...Array.from(page.text.matchAll(/`+/g),m=>m[0].length+1)));
+              emit(`**Extracted text** (machine transcription, please verify)\n\n${fence}text\n${page.text}\n${fence}\n\n`);
+            }
+            if(kind==='translate'){
+              const translationStart=Date.now();
+              try{
+                if(!semantic.language?.trim())throw Error('Missing translation language');
+                const {translation}=await translateTextChunked({model:docModel,text:page.text,preserveLines:true,targetLanguage:semantic.language,signal:controller.signal});
+                controller.signal.throwIfAborted();
+                if(!translation.trim())throw Error('No translated text');
+                const figures=(value:string)=>value.normalize('NFKC').match(/\d+(?:[.,]\d+)?\s*%/gu)??[];
+                const normalize=(value:string)=>value.normalize('NFKC').replace(/\s/g,'').replace(/,/g,'.');
+                if(JSON.stringify(figures(page.text).map(normalize).sort())!==JSON.stringify(figures(translation).map(normalize).sort()))throw Error('A percentage could not be verified.');
+                emit('**Translation**\n\n'+translation+'\n\n');
+                recordDocumentTool('translate_image_text',true,translationStart);
+                recordTaskEvent(`Translation from ${attachmentId(a)} via ${docModel}, ${Date.now()-translationStart} ms`);
+              }catch{
+                controller.signal.throwIfAborted();
+                pageOK=false;
+                recordDocumentTool('translate_image_text',false,translationStart,'Translation incomplete or numeric evidence missing.');
+                emit('**Translation incomplete.** The original image was retained.\n\n');
+              }
+            }
+            if(pageOK)completed++;else failures++;
+            continue;
+          }
           for(let n=0;n<blocks.length;n++){
             let answer='';let problem='';const blockStart=Date.now();
             for(let attempt=0;attempt<2;attempt++){

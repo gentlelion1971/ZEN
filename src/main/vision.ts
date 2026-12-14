@@ -66,9 +66,11 @@ export function savePhoto(base64: string, filename: string): string {
  *  vision-dead, and /api/show reports capabilities ['completion'] only.
  *  A vision-dead model no longer counts as "installed", so the
  *  background download of qwen2.5vl:3b starts for it instead. */
-export async function getInstalledVisionModel(): Promise<string | null> {
+export async function getInstalledVisionModel(preferred?:string): Promise<string | null> {
   try {
     const tags = await listOllamaModels();
+    if(preferred&&tags.includes(preferred)&&!/cloud/i.test(preferred)&&
+       (await ollamaShowCapabilities(preferred))?.includes('vision'))return preferred;
     // Only probe tags that match a vision preference — the rest can
     // never be picked anyway.
     const candidates = tags.filter((tag) => {
@@ -247,7 +249,7 @@ export interface VisionResult {
  *  no vision capability, and the model answers as though nothing was
  *  attached. That is caught by the capability check in
  *  getInstalledVisionModel and by the refusal retry below.) */
-async function callVisionOnce(model: string, base64: string, prompt: string, signal?:AbortSignal): Promise<string> {
+async function callVisionOnce(model: string, base64: string, prompt: string, signal?:AbortSignal,transcription=false): Promise<string> {
   let res: Response;
   try {
     res = await fetch(`${ollamaBaseUrl()}/api/chat`, {
@@ -255,6 +257,7 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
+        ...(transcription?{format:{type:'object',required:['lines'],additionalProperties:false,properties:{lines:{type:'array',items:{type:'string'}}}},options:{temperature:0}}:{}),
         messages: [
           {
             role: 'user',
@@ -288,11 +291,17 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
   }
   const data = (await res.json()) as { message?: { content?: string }; error?: string };
   if (data.error) throw new Error(describeVisionError(new Error(data.error)));
-  return (data.message?.content ?? '').trim();
+  const content=(data.message?.content??'').trim();
+  if(!transcription)return content;
+  const lines=JSON.parse(content)?.lines;
+  if(!Array.isArray(lines)||!lines.every(line=>typeof line==='string'))return '';
+  const text=lines.join('\n').trim();
+  if(/^(?:there (?:is|are) |i (?:see|can see) )?no (?:visible |readable |legible )?text\b|^(?:没有|沒有)(?:可见|可見|清晰|可读|可讀)?(?:文字|文本)/iu.test(text))return '';
+  return text;
 }
 
-export async function describePhoto(photoPath: string, prompt: string, input?:{bytes:Buffer;signal?:AbortSignal}): Promise<VisionResult> {
-  const model = await getInstalledVisionModel();
+export async function describePhoto(photoPath: string, prompt: string, input?:{bytes:Buffer;signal?:AbortSignal;transcription?:boolean;verifiedModel?:string}): Promise<VisionResult> {
+  const model = input?.verifiedModel??await getInstalledVisionModel();
   if (!model) throw new VisionNotReadyError();
   input?.signal?.throwIfAborted();
   const base64 = (input?.bytes??fs.readFileSync(photoPath)).toString('base64');
@@ -300,12 +309,12 @@ export async function describePhoto(photoPath: string, prompt: string, input?:{b
   // though the image was attached — retry once with the image
   // re-attached (a transient drop), then fall back to OCR text only
   // and NEVER pass the refusal through as the answer.
-  let description = await callVisionOnce(model, base64, prompt,input?.signal);
+  let description = await callVisionOnce(model, base64, prompt,input?.signal,input?.transcription);
   let visionRefused = false;
-  if (isVisionRefusal(description)) {
+  if (!input?.transcription && isVisionRefusal(description)) {
     logSetup(`Vision model ${model} refused the photo — retrying once with the image re-attached.`);
     try {
-      description = await callVisionOnce(model, base64, prompt,input?.signal);
+      description = await callVisionOnce(model, base64, prompt,input?.signal,input?.transcription);
     } catch (e) {
       // The retry itself failed: treat it as a refusal, not a crash —
       // the OCR fallback below still answers from the photo's text.
