@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Photo extraction retest — 3df6327 and 9364a33
+
+Integrated owner report e5bb2d9 on feature/zen-integrated-preview. Both previous d94e152 workflows passed. The photo planner can correct a provisional computer proposal, bind the original photo and retain extraction plus translation across a missing-language clarification. Verified OCR is attempted before structured vision fallback. Translation receives source text, preserves short multiline input and checks percentage fidelity. Selected local models take precedence when installed and compatible.
+
+Typecheck and main build passed. 94 focused checks plus 151 application and 19 runtime checks passed across the changes. Real Tesseract on a synthetic three-line leaflet recovered SUMMER SAVINGS, Special offer 7.5% and Valid until July 31 at confidence 95. A blank image plus simulated no-text response produced an extraction failure. Transport checks covered the two reported prompts in fresh and continued chats, a wrong initial computer proposal, both clarification languages, stale and cross-chat negatives, and exact source input to simulated translation. No live Qwen, physical camera or real translation quality claim.
+
+Next check Windows CI, evaluate real camera orientation and low-light extraction, compare Qwen and Gemma image payloads, then continue shared execution resources and installer readiness. Existing limitations below still apply.
+
 ## Windows camera composition and waiting status — f06e570 and 9a96a1d
 
 A delayed camera encode now honors an explicit Enter once and discards pending send intent after edits or a chat switch. Chat and project drafts remain separate during chat navigation. Waiting chats show queue position and restore Stop on reentry. Typecheck passed. Headed Chromium with a synthetic video device and simulated IPC exercised two captures, removal, no automatic inference, a thumbnail with the exact translation instruction, Send after chat change, double Enter during delayed encoding, and draft isolation. The 20-job lane and 20-chat SQLite probes passed again. Queue positions advanced from 2 to 1 to running to retired. No new test files added to the suite.
