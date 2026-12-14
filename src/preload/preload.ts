@@ -358,7 +358,7 @@ const api = {
     send: (
       chatId: string,
       text: string,
-      attachments?: { filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
+      attachments?: { draftId?: string; filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
       captureId?:string,
       submissionId?:string,
     ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId,submissionId),

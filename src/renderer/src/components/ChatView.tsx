@@ -82,6 +82,7 @@ interface UploadedFile {
  *  images, a small derived thumbnail. The bubble shows the thumbnail;
  *  clicking opens the original. */
 interface PendingAttachment {
+  draftId?: string;
   filename: string;
   mimeType: string;
   /** Original file bytes. */
@@ -820,6 +821,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         filename: p.filename,
         mimeType: p.mimeType,
         base64: p.base64,
+        draftId: p.draftId,
         thumbnailBase64: p.thumbnailBase64,
       })),
       undefined,submissionId,
@@ -1951,13 +1953,15 @@ async function makePendingAttachment(
   mimeType: string,
   base64: string,
 ): Promise<PendingAttachment> {
+  const draftId=crypto.randomUUID();
   const dataUrl = `data:${mimeType || 'application/octet-stream'};base64,${base64}`;
   if (!mimeType.toLowerCase().startsWith('image/')) {
-    return { filename, mimeType, base64, dataUrl };
+    return { draftId, filename, mimeType, base64, dataUrl };
   }
   const thumbDataUrl = await downscaleImage(dataUrl, ATTACHMENT_THUMBNAIL_PX).catch(() => null);
-  if (!thumbDataUrl) return { filename, mimeType, base64, dataUrl };
+  if (!thumbDataUrl) return { draftId, filename, mimeType, base64, dataUrl };
   return {
+    draftId,
     filename,
     mimeType,
     base64,

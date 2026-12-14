@@ -2875,12 +2875,12 @@ async function executeChatSend(
             const fullPath=a.createdFile?(isInsideOutputFolder(a.storedPath)?a.storedPath:null):resolveChatAttachmentPath(dataDir(),a.storedPath);
             if(!fullPath)throw new Error('Invalid attachment reference');
             const textOnly=a.kind==='image'&&(kind==='translate'||semantic.extractText===true);
-            if(a.kind==='image'){
-              const size=nativeImage.createFromPath(fullPath).getSize();
-              recordTaskEvent(`Image ${attachmentId(a)}, ${size.width}x${size.height}, original ${a.size} bytes`);
+            const size=a.kind==='image'?nativeImage.createFromPath(fullPath).getSize():undefined;
+            if(size){
+              recordTaskEvent(`Image ${attachmentId(a)}${a.draftId?` from draft ${a.draftId}`:''}, ${size.width}x${size.height}, original ${a.size} bytes`);
             }
             doc=await readDocument(fullPath,controller.signal,(label)=>recordTaskEvent('Extracted '+label),{
-              expectedHash:a.sha256,textOnly,stage:recordTaskEvent,
+              dimensions:size,expectedHash:a.sha256,textOnly,stage:recordTaskEvent,
               prepareVision:a.kind==='image'&&source==='local'&&!chat.projectId ? async()=>{
                 controller.signal.throwIfAborted();
                 if(!localBase(ollamaBaseUrl()))throw Error('Image analysis requires local Ollama.');

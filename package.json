@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "@napi-rs/canvas": "0.1.80",
     "better-sqlite3": "^12.4.1",
     "chart.js": "4.6.2",
     "docx": "^9.5.1",

@@ -30,6 +30,7 @@ export interface MessageAttachment {
   size: number;
   sha256?: string;
   attachmentId?: string;
+  draftId?: string;
   /** Path of the ORIGINAL file, relative to the app data dir,
    *  e.g. chat-attachments/<messageId>/photo.jpg. */
   storedPath: string;
@@ -46,6 +47,7 @@ export interface MessageAttachment {
 
 /** A file the renderer is sending with a message (base64, not yet stored). */
 export interface NewAttachmentInput {
+  draftId?: string;
   filename: string;
   mimeType: string;
   /** The ORIGINAL file bytes (never downscaled). */
@@ -119,6 +121,8 @@ export function saveChatAttachment(
     sha256: createHash('sha256').update(buffer).digest('hex'),
     storedPath: path.relative(dataDir, stored).split(path.sep).join('/'),
   };
+  // Correlation only. Storage and selection always use the main process ID.
+  if(typeof input.draftId==="string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.draftId))record.draftId=input.draftId;
   record.attachmentId = attachmentId(record);
   // The thumbnail is a second, smaller file next to the original. The
   // bubble shows it; the original is what opens on click.

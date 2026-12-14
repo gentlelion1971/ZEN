@@ -12,7 +12,7 @@ import {describePhoto} from './vision.js';
 export interface DocumentPage {label:string;text:string;error?:string;warning?:string;method?:string}
 export interface DocumentRead {sha256:string;pages:DocumentPage[]}
 
-type ImageOptions={expectedHash?:string;prepareVision?:()=>Promise<string|void>;textOnly?:boolean;stage?:(detail:string)=>void};
+type ImageOptions={dimensions?:{width:number;height:number};expectedHash?:string;prepareVision?:()=>Promise<string|void>;textOnly?:boolean;stage?:(detail:string)=>void};
 type ImageInput=ImageOptions & {bytes:Buffer;signal?:AbortSignal};
 function readable(text:string){
   const compact=text.replace(/\s/g,'');
@@ -20,13 +20,34 @@ function readable(text:string){
   return letters>=2 && letters>=compact.length*0.45;
 }
 async function extractImage(file:string,label:string,input:ImageInput):Promise<DocumentPage>{
-  const started=Date.now();
   try{
-    const {text,confidence}=await recognizeImage(input.bytes);
-    input.signal?.throwIfAborted();
-    const usable=Number.isFinite(confidence)&&confidence>=60&&readable(text);
-    input.stage?.(`OCR original, auto deskew, confidence ${confidence}, usable ${usable}, ${Date.now()-started} ms`);
-    if(usable)return {label,text:text.trim(),method:'ocr',warning:'Machine transcription. Check important values against the original.'};
+    const size=input.dimensions;
+    const canRotate=size && size.width>0 && size.height>0 && size.width*size.height<=12_000_000;
+    let original:import('@napi-rs/canvas').Image|undefined;
+    for(const degrees of canRotate?[0,-90,90,180]:[0]){
+      input.signal?.throwIfAborted();
+      const started=Date.now();
+      let bytes=input.bytes;
+      if(degrees){
+        // Swap the canvas axes for quarter turns so long lines aren't clipped.
+        const {createCanvas,loadImage}=await import('@napi-rs/canvas');
+        original??=await loadImage(input.bytes);
+        const {width,height}=original;
+        if(width*height>12_000_000)break;
+        const canvas=degrees===180?createCanvas(width,height):createCanvas(height,width);
+        const ctx=canvas.getContext('2d');
+        ctx.translate(canvas.width/2,canvas.height/2);
+        ctx.rotate(degrees*Math.PI/180);
+        ctx.drawImage(original,-width/2,-height/2);
+        bytes=canvas.toBuffer('image/png');
+      }
+      input.signal?.throwIfAborted();
+      const {text,confidence}=await recognizeImage(bytes);
+      input.signal?.throwIfAborted();
+      const usable=Number.isFinite(confidence)&&confidence>=60&&readable(text);
+      input.stage?.(`OCR rotation ${degrees}°, auto deskew, confidence ${confidence}, usable ${usable}, ${Date.now()-started} ms`);
+      if(usable)return {label,text:text.trim(),method:'ocr',warning:'Machine transcription. Check important values against the original.'};
+    }
   }catch{input.signal?.throwIfAborted();input.stage?.('OCR unavailable.');}
   const retry=Date.now();
   try{
