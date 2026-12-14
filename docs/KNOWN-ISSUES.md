@@ -1,6 +1,6 @@
 # Release blockers
 
-- Camera capture now stages a draft. Physical camera input, model readiness, cancellation and cross-session scheduling still require verification. Adjacent-turn equation delivery passed a simulated transport check only. Windows process isolation passed in run 49356946461. The chat switch fix awaits the packaged startup check. Transcription with real weights remains open.
+- Camera capture now stages a draft. Physical camera input, model readiness, cancellation and cross-session scheduling still require verification. Adjacent-turn equation delivery passed a simulated transport check only. Windows process isolation passed in run 49356946461. The chat switch fix passed the packaged test at cca1c4b. Newer queue and image changes need separate verification. Shared chat execution remains serialized, with a 20-turn admission cap and a two-minute queue deadline. Transcription with real weights remains open.
 
 - Visible sessions are isolated in memory and expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and general multi-page interaction remain open. Only unique visible GET search forms and declared same-route numeric pagination with in-session return are supported by the scoped search path.
 

@@ -1,5 +1,15 @@
 # ZEN development checkpoint
 
+## Windows submission and image ownership — 3a0a155, a979f4b and 7f8305c
+
+Previous checkpoint cca1c4b passed Windows process, installed startup and chat gates in run 49358154974. The newer changes below require their own CI result.
+
+A bounded p-limit lane admits local, remote and WeChat turns, serializing legacy global callbacks. The app commits user input and pending state before dispatch. Repeated local IPC submission IDs bind to the original user message. Startup distinguishes queued work from uncertain execution without replay. Empty image messages ask for an instruction. Image processing validates SHA-256 before OCR and vision, shares the same byte buffer, prepares local vision on demand, suppresses low-confidence OCR and propagates cancellation to inference.
+
+Typecheck and main build passed. Existing acceptance suites passed 151 and 19 checks after submission changes. 77 focused checks passed after image binding. Transient 20-job and 20-chat SQLite exercises verified capacity, queue cleanup, cancellation, duplicate rejection, deletion, restart and no replay. A transport probe returned two image payloads out of order and verified correct association and cancellation. These were synthetic checks.
+
+Next verify Windows packaging for this checkpoint. Continue task monitoring and independent resource leases, clean-install voice and camera validation, shopping, provider migration and adaptive setup. Submitted requests are durable but running external effects still require reconciliation. The queue waits up to two minutes. No native hardware or real Qwen evidence.
+
 ## Windows voice and chat recovery — df70a0e and 47e799e
 
 Windows run 49356946461 passed process isolation and release of the intended executable. It subsequently timed out waiting for Send after a chat switch. Fixed the renderer completion listener to compare the event chat ID and always retire the original stream. 14 stream checks passed. Repeat the installed Windows gate.
