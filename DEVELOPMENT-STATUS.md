@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows camera composition and waiting status — f06e570 and 9a96a1d
+
+A delayed camera encode now honors an explicit Enter once and discards pending send intent after edits or a chat switch. Chat and project drafts remain separate during chat navigation. Waiting chats show queue position and restore Stop on reentry. Typecheck passed. Headed Chromium with a synthetic video device and simulated IPC exercised two captures, removal, no automatic inference, a thumbnail with the exact translation instruction, Send after chat change, double Enter during delayed encoding, and draft isolation. The 20-job lane and 20-chat SQLite probes passed again. Queue positions advanced from 2 to 1 to running to retired. No new test files added to the suite.
+
+Next check installed CI on this revision, then address resource-specific concurrency, speech and image readiness on Windows, adaptive setup and remaining gates below. Unsent drafts are in memory only while ChatView remains mounted. Native camera, live model and installer upgrade claims remain open.
+
 ## Windows submission and image ownership — 3a0a155, a979f4b and 7f8305c
 
 Previous checkpoint cca1c4b passed Windows process, installed startup and chat gates in run 49358154974. The newer changes below require their own CI result.
