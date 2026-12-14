@@ -1571,11 +1571,14 @@ function registerIpc(): void {
       if(choice.canceled||!choice.filePaths.length)return;
       const drive=path.parse(choice.filePaths[0]).root;
       const confirm=await dialog.showMessageBox({type:'question',message:'Use '+drive+' for ZEN resources and restart?',
-        detail:'ZEN uses a protected folder at the drive root. The selected folder itself stays untouched. Private files and Ollama models stay in place.',
+        detail:'ZEN uses a protected folder at the drive root. ZEN copies and verifies compatible shared models and retains the originals. Private files and Ollama models stay in place. Installed Python or GUI runtimes may prevent switching.',
         buttons:['Cancel','Use drive and restart'],defaultId:0,cancelId:0});
       if(confirm.response!==1)return;
       if(abortControllers.size||imageSetupPromise)throw Error('Wait for active work to finish.');
-      if(await chooseResourceDrive(drive,dataDir(),()=>!abortControllers.size&&!imageSetupPromise)){app.relaunch();app.quit();}
+      if(await chooseResourceDrive(drive,dataDir(),()=>!abortControllers.size&&!imageSetupPromise,
+        publicResourceCatalog(),(currentFile,copiedBytes,totalBytes)=>{
+          sendToRenderer('data:move-progress',{currentFile,copiedBytes,totalBytes});
+        })){app.relaunch();app.quit();}
     }finally{moving=false;}
   });
   ipcMain.handle('data:separate-models',async()=>{

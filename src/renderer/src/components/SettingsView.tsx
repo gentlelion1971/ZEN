@@ -1357,8 +1357,8 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           setDataMoveBusy(true);setDataMoveMsg('');
           try{await window.agent.data.chooseResourceDrive();}
           catch(e){setDataMoveMsg(String(e));}
-          finally{setDataMoveBusy(false);}
-        }}>Choose drive before installing models…</button>}
+          finally{setDataMoveBusy(false);setDataMoveProgress(null);}
+        }}>Change model drive…</button>}
         {dataInfo?.resources?.root && dataInfo.resources.legacy.some(group=>['image','voice','ocr'].includes(group)) &&
           <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
             if(!window.confirm('Copy verified picture, voice and OCR models to '+dataInfo.resources?.root+'? Original files are retained. Recordings and private files stay in the profile.'))return;

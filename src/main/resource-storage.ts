@@ -57,9 +57,38 @@ async function selectRoot(savedRoot?:string,drive=''){
   return result?.stdout.toString().trim();
 }
 
+type TransferProgress=(file:string,copied:number,total:number)=>void;
+
+function fingerprint(stat:fs.Stats){
+  return [stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join('/');
+}
+
+// Only catalogued weights and metadata are portable. Do not follow links,
+// move virtual environments or substitute unknown destination files.
+function inventory(base:string,catalogs:ResourceCatalog[]){
+  const files=new Map<string,string>();
+  for(const group of groups){
+    const catalog=catalogs.find(c=>c.group===group);
+    const allowed=new Set(catalog?.names.map(name=>path.join(group,name)));
+    function visit(relative:string){
+      const location=path.join(base,relative);
+      const stat=fs.lstatSync(location);
+      if(stat.isDirectory()){
+        for(const name of fs.readdirSync(location).sort())visit(path.join(relative,name));
+      }else{
+        if(!stat.isFile()||stat.nlink!==1||!allowed.has(relative))
+          throw Error('Cannot relocate '+relative+'. Only recognized model files can be transferred. The original drive is unchanged.');
+        files.set(relative,fingerprint(stat));
+      }
+    }
+    if(fs.lstatSync(path.join(base,group),{throwIfNoEntry:false}))visit(group);
+  }
+  return files;
+}
+
 // An installed runtime may contain absolute paths. Never redirect an active
 // cache or migrate provider-owned files as a side effect of drive selection.
-export async function chooseResourceDrive(drive:string,privateDir:string,idle:()=>boolean){
+export async function chooseResourceDrive(drive:string,privateDir:string,idle:()=>boolean,catalogs:ResourceCatalog[],progress:TransferProgress){
   if(!policyFile||process.platform!=='win32'||!/^([a-z]):\\$/i.test(drive))
     throw Error('Choose a local Windows drive.');
   const selected=await selectRoot(undefined,drive);
@@ -70,11 +99,6 @@ export async function chooseResourceDrive(drive:string,privateDir:string,idle:()
   if(root && cacheId)verifyCache(root,cacheId);
   const previous=new Set(legacy);
   for(const group of groups){
-    if(root && fs.existsSync(path.join(root,group))){
-      const location=path.join(root,group);
-      if(!fs.lstatSync(location).isDirectory()||fs.readdirSync(location).length)
-        throw Error('The current drive contains installed resources. Keep it connected. Changing drives requires verified migration.');
-    }
     if(!root){
       const folder=path.join(privateDir,group);
       const paths=group==='voice'?['python','models'].map(name=>path.join(folder,name)):[folder];
@@ -82,6 +106,25 @@ export async function chooseResourceDrive(drive:string,privateDir:string,idle:()
     }
   }
   const id=verifyCache(selected);
+  const source=root;
+  if(source && cacheId){
+    const before=inventory(source,catalogs);
+    const existing=inventory(selected,catalogs);
+    if([...existing.keys()].some(name=>!before.has(name)))
+      throw Error('The destination has a different model inventory. Both caches were retained.');
+    const files=[...before.keys()];
+    const result=await transferResources(source,files,catalogs,selected,id,progress);
+    if(files.some(file=>!result.reused.has(file)))
+      throw Error('A model set is incomplete or differs from the destination. The original drive remains active.');
+    verifyCache(source,cacheId);
+    if(JSON.stringify([...before])!==JSON.stringify([...inventory(source,catalogs)]))
+      throw Error('The source changed during transfer. The original drive remains active.');
+    const after=inventory(selected,catalogs);
+    if(after.size!==before.size||files.some(file=>!after.has(file)||after.get(file)!==result.verified.get(file)))
+      throw Error('The destination changed during transfer. The original drive remains active.');
+  }
+  if(!idle()||source!==root)throw Error('ZEN became busy. The original drive remains active.');
+  verifyCache(selected,id);
   const old={root,cacheId};
   root=selected;
   cacheId=id;
@@ -181,10 +224,27 @@ export interface ResourceCatalog {
 // Only named public model files can bypass the private profile copy. Never
 // infer that an entire voice directory (which can contain recordings and
 // executable Python) is public. Publication is per complete catalog.
-export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],progress?:(file:string,copied:number,total:number)=>void){
+export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],progress?:TransferProgress){
+  if(!root)return new Map<string,string>();
+  const {updated,reused}=await transferResources(source,files,catalogs,root,cacheId,progress);
+  savePolicy(updated);
+  legacy.clear();
+  for(const group of updated)legacy.add(group);
+  return reused;
+}
+
+async function transferResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],
+    root:string,cacheId:string|undefined,progress?:TransferProgress){
   const updated=new Set(legacy);
   const reused=new Map<string,string>();
-  if(!root)return reused;
+  const verified=new Map<string,string>();
+  async function matches(label:string,from:string,to:string){
+    const before=fingerprint(fs.lstatSync(to));
+    if(await digest(from)!==await digest(to)||before!==fingerprint(fs.lstatSync(to)))return false;
+    verified.set(label,before);
+    return true;
+  }
+
   const present=new Set(files);
   for(const {group,names,ready} of catalogs){
     const folder=path.join(source,group);
@@ -196,6 +256,7 @@ export async function importResources(source:string,files:readonly string[],cata
     const fresh=!fs.existsSync(dest);
     if(fresh){
       const bytes=entries.reduce((sum,name)=>sum+fs.statSync(path.join(folder,name)).size,0);
+      if(cacheId)verifyCache(root,cacheId);
       await checkResourceSpace(root,bytes);
       const stage=await fs.promises.mkdtemp(path.join(root,'.import-'+group+'-'));
       let copied=0;
@@ -220,7 +281,7 @@ export async function importResources(source:string,files:readonly string[],cata
             },fs.createWriteStream(to,{flags:'wx',flush:true}));
             progress('Verifying '+label,Math.min(copied,bytes),bytes);
           }else await fs.promises.copyFile(from,to,fs.constants.COPYFILE_EXCL);
-          if(await digest(from)!==await digest(to))throw Error('Resource changed during migration. Original profile retained.');
+          if(!await matches(label,from,to))throw Error('Resource changed during migration. Original profile retained.');
         }
         if(cacheId)verifyCache(root,cacheId);
         if(!ready(stage))throw Error('Copied resources did not pass readiness checks.');
@@ -238,7 +299,7 @@ export async function importResources(source:string,files:readonly string[],cata
     if(!fresh)for(const name of entries){
       progress?.('Verifying cached '+path.join(group,name),0,0);
       const file=path.join(dest,name);
-      if(!fs.existsSync(file)||await digest(path.join(folder,name))!==await digest(file)){
+      if(!fs.existsSync(file)||!await matches(path.join(group,name),path.join(folder,name),file)){
         identical=false;break;
       }
     }
@@ -247,10 +308,7 @@ export async function importResources(source:string,files:readonly string[],cata
     updated.delete(group);
   }
   if(cacheId)verifyCache(root,cacheId);
-  savePolicy(updated);
-  legacy.clear();
-  for(const group of updated)legacy.add(group);
-  return reused;
+  return {updated,reused,verified};
 }
 
 // Called only for a new default-local Windows runtime. Existing providers,
