@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows photo orientation and identity — 8a19c62
+
+On feature/zen-integrated-preview, drafts now carry a correlation UUID through IPC and storage alongside the main-process attachment ID. For weak OCR on photos up to 12 MP, retry quarter turns on separate canvases before vision. Original bytes remain unchanged. Typecheck and 68 focused tests passed. Real local Tesseract recovered all three lines including 7.5% and July 31 at confidence 95 in all four orientations of the generated leaflet. Translation transport was simulated.
+
+Next check PR #1 Windows packaging including native canvas, then compare the same physical camera image in direct OCR, local vision and ZEN after restart. Verify the selected local translation model on actual output. Continue the outstanding Agent Kernel work below. Linux and macOS remain paused.
+
 ## Photo extraction retest — 3df6327 and 9364a33
 
 Integrated owner report e5bb2d9 on feature/zen-integrated-preview. Both previous d94e152 workflows passed. The photo planner can correct a provisional computer proposal, bind the original photo and retain extraction plus translation across a missing-language clarification. Verified OCR is attempted before structured vision fallback. Translation receives source text, preserves short multiline input and checks percentage fidelity. Selected local models take precedence when installed and compatible.
