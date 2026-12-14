@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows task continuity — 1aba10b, 0b18e29 and 50a0ff4
+
+Visible search reports distinct pages and separates merchant variants, known quantities and shipping currencies. Local web and computer agent steps retain bounded receipts and pending effects without tool arguments or page contents. A verified navigation cannot satisfy an unrelated click. Startup marks interrupted tasks stopped and preserves receipts without replay. Chat deletion removes related task settings transactionally and ignores late message and task writes.
+
+Typecheck, main build, 100 focused checks and 151 application plus 19 runtime checks passed across these changes. Real SQLite reopen verified idempotent recovery and isolation of two chats. The headed fixture verified two-page coverage, missing count handling, color and size isolation and conflicting shipping currencies. This does not prove real-site completion. Next verify packaged Windows behavior, extend structured task recovery and browser controls, and run the remaining real-model, provider storage and installer gates.
+
 ## Windows site search and pagination — 4f9a374
 
 Local web actions with one explicit URL can supply a verbatim search phrase to a unique visible GET search form. The host omits hidden inputs and verifies the resulting query. A declared next link must preserve origin, route, search and filters and increment one numeric page parameter. Main build and 88 focused checks passed. The transient headed fixture exercised visible input, omitted hidden fields, page two and rejection of altered search terms. Dynamic, multi-origin and nonstandard forms still need coverage. Next address product variants, tab handling, verified comparison coverage, model-driven multilingual tests and Windows acceptance.
