@@ -1,3 +1,4 @@
+import {defaultWindowsProvider,inspectOllamaStorage} from './ollama-storage.js';
 // First-run setup wizard backend.
 // Checks for Ollama, installs it from the bundled installer when missing
 // (or downloads it when the package was built without one), pulls the
@@ -290,12 +291,13 @@ export async function pullModel(model: string, onProgress: (p: SetupProgress) =>
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(clean)) {
     throw new Error(`"${clean}" is not a valid Ollama model tag.`);
   }
+  if(process.platform==='win32' && defaultWindowsProvider(ollamaBaseUrl())){
+    const {folder}=await inspectOllamaStorage(ollamaBaseUrl());
+    if(!folder)throw Error('Cannot verify the Ollama model drive. Check the running service and OLLAMA_MODELS before downloading.');
+    const sizes:Record<string,number>={'qwen3:1.7b':3,'qwen3:4b':5,'qwen3:8b':8,'qwen3:14b':13,'qwen2.5:7b':8};
+    await checkResourceSpace(folder,(sizes[clean]??9)*1024**3);
+  }
   try {
-    if(process.platform==='win32' && ['http://localhost:11434','http://127.0.0.1:11434'].includes(ollamaBaseUrl())){
-      const folder=process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');
-      const sizes:Record<string,number>={'qwen3:1.7b':3,'qwen3:4b':5,'qwen3:8b':8,'qwen3:14b':13,'qwen2.5:7b':7};
-      if(path.isAbsolute(folder))await checkResourceSpace(folder,(sizes[clean]??9)*1024**3);
-    }
     await pullModelOnce(clean, onProgress);
     return;
   } catch (firstError) {

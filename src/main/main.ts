@@ -1,3 +1,4 @@
+import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
@@ -1386,6 +1387,7 @@ function createWindow(): void {
  *  the renderer is told on `data:info-updated` when fresh values
  *  land. */
 let resourceBytes:number|null=null;
+let ollamaStorage:OllamaStorage|undefined;
 let outputInfo:{folder:string;sizeBytes:number;freeBytes:number|null}|undefined;
 let cachedDataFolderInfo: { sizeBytes: number; suggestedPath: string; freeBytes: number | null } | null = null;
 let dataFolderInfoRefresh: Promise<void> | null = null;
@@ -1398,6 +1400,7 @@ async function refreshDataFolderInfo(): Promise<void> {
       const [sizeBytes, drives] = await Promise.all([computeDirSizeAsync(current), listDriveFreeSpaceAsync()]);
       const output=resolveOutputFolder().folder;
       outputInfo={folder:output,sizeBytes:await computeDirSizeAsync(output),freeBytes:freeSpaceOfPath(output)};
+      if(process.platform==='win32')ollamaStorage=await inspectOllamaStorage(ollamaBaseUrl());
       const shared=resourceInfo().root;
       if(shared)resourceBytes=await computeDirSizeAsync(shared);
       const suggestedPath = suggestDataDir(drives);
@@ -1420,7 +1423,7 @@ async function refreshDataFolderInfo(): Promise<void> {
 
 async function getDataFolderInfo(): Promise<{
   output?:typeof outputInfo;
-  resources: ReturnType<typeof resourceInfo> & {sizeBytes:number|null;freeBytes:number|null};
+  resources: ReturnType<typeof resourceInfo> & {ollamaStorage?:OllamaStorage;sizeBytes:number|null;freeBytes:number|null};
   path: string;
   /** Null while the background size computation is still running. */
   sizeBytes: number | null;
@@ -1434,7 +1437,7 @@ async function getDataFolderInfo(): Promise<{
   if (!cachedDataFolderInfo) void refreshDataFolderInfo();
   return {
     output:outputInfo,
-    resources:{...resourceInfo(),sizeBytes:resourceBytes,freeBytes:resourceInfo().root?freeSpaceOfPath(resourceInfo().root!):null},
+    resources:{...resourceInfo(),ollamaStorage,sizeBytes:resourceBytes,freeBytes:resourceInfo().root?freeSpaceOfPath(resourceInfo().root!):null},
     path: current,
     sizeBytes: cachedDataFolderInfo?.sizeBytes ?? null,
     defaultPath: defaultDataDir(),

@@ -85,7 +85,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
    *  opens). */
-  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{root?:string;canChooseDrive?:boolean;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
+  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{ollamaStorage?:{folder?:string;status:string;models?:number};root?:string;canChooseDrive?:boolean;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
   const [dataMoveBusy, setDataMoveBusy] = useState(false);
   const [dataMoveProgress, setDataMoveProgress] = useState<{ copiedBytes: number; totalBytes: number; currentFile: string } | null>(null);
   const [dataMoveMsg, setDataMoveMsg] = useState('');
@@ -1353,6 +1353,11 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataInfo.resources.legacy.length>0 && ' · Still in your profile — '+dataInfo.resources.legacy.join(', ')}
         </p>}
         <p className="muted">ZEN reuses these files across upgrades for this Windows account. Ollama manages its own models separately.</p>
+        {dataInfo?.resources?.ollamaStorage && <p className="muted">
+          Ollama models — {dataInfo.resources.ollamaStorage.folder ?? 'Location unverified'}
+          {dataInfo.resources.ollamaStorage.status==='matched' && ' · Local files match the service inventory'}
+          {dataInfo.resources.ollamaStorage.status==='configured' && ' · Configured path, no installed models to verify'}
+        </p>}
         {dataInfo?.resources?.canChooseDrive && <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
           setDataMoveBusy(true);setDataMoveMsg('');
           try{await window.agent.data.chooseResourceDrive();}
