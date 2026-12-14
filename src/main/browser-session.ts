@@ -26,6 +26,34 @@ export class BrowserSession {
   private wake?:()=>void;
   private timer?:NodeJS.Timeout;
   private busy=true;
+  private verifiedUrl?:string;
+  static async currentPage(chat:string,id:string,signal?:AbortSignal){
+    const session=sessions.get(chat);
+    if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
+      throw Error('The browser is no longer available for this request.');
+    const expected=session.verifiedUrl;
+    signal?.throwIfAborted();
+    session.busy=true;
+    session.mode='running';
+    session.changed();
+    const stop=()=>session.close();
+    signal?.addEventListener('abort',stop,{once:true});
+    try{
+      return await session.observe(async()=>{
+        const pages=session.context.pages();
+        const page=pages[0];
+        if(pages.length!==1||page.url()!==expected)throw Error('The active page changed. Supply the new address to inspect it.');
+        const title=await page.title();
+        const text=await page.locator('body').innerText({timeout:4000});
+        if(page.isClosed()||page.url()!==expected||session.context.pages().length!==1)
+          throw Error('The active page changed while it was being read.');
+        return {title:title.slice(0,200),text:text.slice(0,4000)};
+      });
+    }finally{
+      signal?.removeEventListener('abort',stop);
+      if(!session.signal.aborted)session.finish();
+    }
+  }
   private revision=0;
   constructor(readonly chat:string,readonly origin:string,readonly channel:string,
     private browser:Browser,readonly context:BrowserContext){
@@ -82,7 +110,8 @@ export class BrowserSession {
       if(version===await this.checkpoint())return observation;
     }
   }
-  finish(){
+  finish(verifiedUrl?:string){
+    if(verifiedUrl)this.verifiedUrl=verifiedUrl;
     this.signal.throwIfAborted();
     this.busy=false;
     if(this.mode==='running')this.mode='idle';

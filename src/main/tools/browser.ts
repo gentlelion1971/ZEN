@@ -487,10 +487,28 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
     ctx.onProgress?.('Checking the page address, title and visible text.');
     await session.checkpoint();
     const data=await navigateVisible(session.context,url,session.signal,session);
-    session.finish();
+    session.finish(data.url);
     return data;
   }catch(error){session.close();throw error;}
   finally{ctx.signal?.removeEventListener('abort',close);}
+}
+
+// A turn-scoped capability. The model receives no session or chat identifier.
+export function currentPageTool(chat:string,id:string):ToolDefinition{
+  return {
+    name:'web_current_page',
+    description:'Read fresh visible text from the last verified page in this chat. No navigation or form input.',
+    parameters:{type:'object',properties:{},additionalProperties:false},
+    requiresConfirmation:false,
+    handler:async(args,ctx)=>{
+      if(ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).length)
+        return {ok:false,error:'This turn cannot read the browser page.'};
+      try{
+        ctx.onProgress?.('Reading the current browser page again.');
+        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal)};
+      }catch{return {ok:false,error:'The page changed or is no longer available.'};}
+    }
+  };
 }
 
 export const browserTools: ToolDefinition[] = [

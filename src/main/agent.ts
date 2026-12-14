@@ -289,7 +289,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       }
 
       if(readingPage)return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
-      if(scopedLookup&&toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_lookup'))
+      if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(scopedLookup&&call.function.name==='web_lookup')))
         return {kind:'completed',value:'I could not safely combine page inspection with other actions. No action ran in this step.'};
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
       if(!opts.remote && catalog.lazy){
@@ -350,7 +350,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             else failedCalls.add(signature);
           }
           recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
-          if(scopedLookup&&def.name==='web_lookup'){
+          if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')){
             if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
             readingPage=true;
           }
