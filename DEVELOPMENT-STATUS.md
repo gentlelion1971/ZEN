@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows phase 4 — denial and approval lifecycle
+
+A declined or expired confirmation terminates the agent batch and cannot be retried by the model during that turn. Earlier files are retained. Queued prompts close by ID on response, cancellation, navigation or window close. Typecheck and 65 focused checks passed. 151 application and 19 runtime checks passed before the window-close cleanup. A simulated two-action denial yielded one inference, one prompt and zero executions. Packaged Windows and live Ollama behavior require separate validation.
+
 ## Windows phases 3–4 — scoped tool discovery and local context budget
 
 The local DeepSeek-based loop now loads up to three model-selected tool schemas at once for large allowed catalogs, with no execution in the discovery step. It reserves space for the current request, latest tool results and reply at each iteration. Earlier oversized observations can become explicit status receipts. A step too large to fit stops without a verified completion claim. Remote behavior unchanged. Main build, 151 application checks, 19 runtime checks and 64 targeted checks passed (overlapping coverage). Simulated 40-tool session kept the request over three calls and ran one selected handler once. Real Ollama routing, timing and desktop verification remain outstanding.

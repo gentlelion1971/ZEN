@@ -21,7 +21,8 @@ export default function App() {
   const [view, setView] = useState<View>('chat');
   const [chatId, setChatId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [confirmQueue,setConfirmQueue]=useState<ConfirmRequest[]>([]);
+  const confirmReq=confirmQueue[0];
   const [toast, setToast] = useState<string | null>(null);
   /** Custom avatar picture (data URL) or null for the built-in default. */
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -89,12 +90,13 @@ export default function App() {
       void window.agent.settings.get('result-validator-enabled','false').then(v=>setVerifierEnabled(v==='true'));
       void window.agent.models.list().then(ml=>setModelEntry(ml?.entries?.find(e=>e.id===ml.selectedId)??null));
     });
-    const offConfirm = window.agent.agent.onConfirm((req) => setConfirmReq(req));
+    const offConfirm = window.agent.agent.onConfirm(req=>setConfirmQueue(q=>[...q,req]));
+    const offClosed=window.agent.agent.onConfirmClosed?.(id=>setConfirmQueue(q=>q.filter(r=>r.id!==id)));
     const offNotify = window.agent.agent.onNotify((title, body) => {
       setToast(`${title}: ${body}`);
       window.setTimeout(() => setToast(null), 6000);
     });
-    return () => { offAvatarChanged(); offConfirm(); offNotify(); offSettings?.(); };
+    return () => { offAvatarChanged(); offConfirm(); offClosed?.(); offNotify(); offSettings?.(); };
   }, []);
 
   useEffect(() => {
@@ -183,17 +185,17 @@ export default function App() {
         )}
       </div>
       {confirmReq && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" key={confirmReq.id}>
           <div className="modal">
             <h3>Confirmation required</h3>
             <p>{confirmReq.summary}</p>
             <details><summary>Technical details (optional)</summary><pre>{JSON.stringify(confirmReq.details, null, 2)}</pre></details>
             <p className="muted">The agent will only proceed if you approve.</p>
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn" onClick={() => { window.agent.agent.confirm(confirmReq.id, false); setConfirmReq(null); }}>
+              <button className="btn" onClick={() => { window.agent.agent.confirm(confirmReq.id, false); }}>
                 Deny
               </button>
-              <button className="btn primary" onClick={() => { window.agent.agent.confirm(confirmReq.id, true); setConfirmReq(null); }}>
+              <button className="btn primary" onClick={() => { window.agent.agent.confirm(confirmReq.id, true); }}>
                 Approve
               </button>
             </div>

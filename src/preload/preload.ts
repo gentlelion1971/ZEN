@@ -389,6 +389,11 @@ const api = {
       ipcRenderer.on('agent:confirm', handler as never);
       return () => ipcRenderer.removeListener('agent:confirm', handler as never);
     },
+    onConfirmClosed: (cb:(id:string)=>void) => {
+      const handler=(_event:unknown,id:string)=>cb(id);
+      ipcRenderer.on('agent:confirm-closed',handler);
+      return ()=>{ipcRenderer.removeListener('agent:confirm-closed',handler);};
+    },
     confirm: (id: string, approved: boolean): Promise<void> => ipcRenderer.invoke('agent:confirm', id, approved),
     onNotify: (cb: (title: string, body: string) => void): (() => void) => {
       const handler = (_e: unknown, title: string, body: string) => cb(title, body);

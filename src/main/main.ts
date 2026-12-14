@@ -1305,17 +1305,21 @@ interface OAuthFlowState {
 let oauthFlow: OAuthFlowState | null = null;
 let oauthFlowId = 0;
 
-function requestConfirmation(req: ConfirmationRequest): Promise<boolean> {
-  return new Promise((resolve) => {
-    pendingConfirmations.set(req.id, resolve);
-    sendToRenderer('agent:confirm', req);
-    // Auto-deny after 5 minutes without an answer.
-    setTimeout(() => {
-      if (pendingConfirmations.has(req.id)) {
-        pendingConfirmations.delete(req.id);
-        resolve(false);
-      }
-    }, 5 * 60_000);
+function requestConfirmation(req: ConfirmationRequest, signal:AbortSignal):Promise<boolean>{
+  if(signal.aborted || !mainWindow || mainWindow.isDestroyed() || pendingConfirmations.has(req.id))return Promise.resolve(false);
+  return new Promise(resolve=>{
+    const cancel=()=>finish(false);
+    const timer=setTimeout(cancel,5*60_000);
+    const finish=(approved:boolean)=>{
+      if(!pendingConfirmations.delete(req.id))return;
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+      resolve(approved===true && !signal.aborted);
+      if(mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())sendToRenderer('agent:confirm-closed',req.id);
+    };
+    pendingConfirmations.set(req.id,finish);
+    signal.addEventListener('abort',cancel,{once:true});
+    sendToRenderer('agent:confirm',req);
   });
 }
 
@@ -1335,13 +1339,20 @@ function createWindow(): void {
   } else {
     void mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   }
+  const denyPending=()=>{for(const finish of pendingConfirmations.values())finish(false);};
+  mainWindow.webContents.on('render-process-gone',denyPending);
+  mainWindow.webContents.on('did-start-navigation',(_event,_url,inPlace,mainFrame)=>{
+    if(mainFrame && !inPlace)denyPending();
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    denyPending();
   });
   // Background running (v0.2.28): closing the window hides the app to
   // the tray instead of quitting, so scheduled jobs keep firing. Only
   // when the setting is on — otherwise closing quits as before.
   mainWindow.on('close', (e) => {
+    denyPending();
     if (!appQuitting && store.getSetting('tray-enabled', 'false') === 'true') {
       e.preventDefault();
       mainWindow?.hide();
@@ -1721,11 +1732,8 @@ function registerIpc(): void {
 
   // Agent confirmations
   ipcMain.handle('agent:confirm', (_e, id: string, approved: boolean) => {
-    const resolve = pendingConfirmations.get(id);
-    if (resolve) {
-      pendingConfirmations.delete(id);
-      resolve(approved);
-    }
+    if(_e.sender!==mainWindow?.webContents)return;
+    pendingConfirmations.get(id)?.(approved===true);
   });
 
   // Projects
@@ -2810,7 +2818,7 @@ async function handleChatSend(
         id:'image-intent-'+userMessage.id,toolName:'image_generate',
         summary:'Create a new picture from this message? “'+text+'”',
         details:{operation:'Generate one local picture',request:text},
-      });
+      },controller.signal);
     }
     if (!authorized || controller.signal.aborted) {
       const message = asked ? 'Drawing cancelled. No picture was generated.' :
@@ -2844,7 +2852,7 @@ async function handleChatSend(
         id:'image-setup-'+userMessage.id, toolName:'image_generate',
         summary:'Install missing local picture components (Python, engine or model, up to several GB) for this request?',
         details:{operation:'install local picture components'},
-      });
+      },controller.signal);
       if (!approved || controller.signal.aborted) {
         const message='Picture setup cancelled. No image was generated.';
         if (!controller.signal.aborted) {
@@ -3348,6 +3356,7 @@ async function handleChatSend(
   try {
     const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
     const evidence = new ActionEvidence(semantic.requiredEffects);
+    let declined=false;
     const answer = await runAgentTurn({
       model,
       think,
@@ -3422,9 +3431,23 @@ async function handleChatSend(
           emitTrace(updated);
         }
       },
-      requestConfirmation,
+      requestConfirmation:async req=>{
+        const approved=await requestConfirmation(req,controller.signal);
+        declined=!approved;
+        return approved;
+      },
       signal: controller.signal,
     });
+    if(declined){
+      const message=/chinese|zh|中文/i.test(conversationLanguage)
+        ? '未獲批准，已停止此操作並跳過餘下步驟。' : answer;
+      const saved=store.addMessage(chatId,'assistant',message);
+      attachCreatedFiles(saved.id);
+      sendToRenderer('agent:token',chatId,message);
+      finishTrace('stopped',undefined,'deterministic');
+      sendToRenderer('agent:done',chatId);
+      return;
+    }
     const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage)) : undefined;
     let finalText = issue || answer || streamed;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);

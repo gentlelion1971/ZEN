@@ -319,11 +319,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           });
           if (!approved) {
             recordToolResult(def.name, false, 'The user did not approve this action.');
-            messages.push({
-              role: 'tool',
-              content: JSON.stringify({ ok: false, error: 'The user did not approve this action.' }),
-            });
-            continue;
+            // A refusal ends the entire proposal, including any later calls
+            // in this batch. The model cannot retry or substitute another tool.
+            return {kind:'completed',value:'Approval was not granted. I stopped before this action and skipped the remaining steps.'};
           }
         }
         opts.signal?.throwIfAborted();
