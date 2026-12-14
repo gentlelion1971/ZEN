@@ -43,6 +43,12 @@ function inventory(root: string, relative = ''): string[] {
   }).sort();
 }
 
+export class ProfileAlreadyActive extends Error {
+  constructor() {
+    super('ZEN already has a profile. The existing profile and the original data were kept. Use the running ZEN window or reopen ZEN.');
+  }
+}
+
 // Publish only after comparing every file and checking SQLite on the copy.
 // The source is the rollback copy. Never write to it or overwrite a ZEN profile.
 export async function importProfile(source: string, current: string, checkDatabase: (file: string) => void) {
@@ -51,11 +57,12 @@ export async function importProfile(source: string, current: string, checkDataba
   if (current === source || current.startsWith(source + path.sep) || source.startsWith(current + path.sep))
     throw Error('Overlapping data locations');
   const location = path.join(current, pointer);
-  if (fs.existsSync(location) || fs.existsSync(path.join(current, database))) throw Error('ZEN already has a profile');
+  if (fs.existsSync(location) || fs.existsSync(path.join(current, database))) throw new ProfileAlreadyActive();
   const files = inventory(source);
   if (!files.includes(database)) throw Error('Missing profile database');
   const stage = fs.mkdtempSync(path.join(current, 'import-'));
   const temp = path.join(current, path.basename(stage) + '.json');
+  let ownsTemp = false;
   try {
     for (const file of files) {
       const dest = path.join(stage, file);
@@ -68,12 +75,23 @@ export async function importProfile(source: string, current: string, checkDataba
     }
     if (JSON.stringify(files) !== JSON.stringify(inventory(source))) throw Error('Profile changed during import');
     checkDatabase(path.join(stage, database));
-    fs.writeFileSync(temp, JSON.stringify({dataDir: stage, migratedAt: new Date().toISOString()}), {flag:'wx', mode:0o600});
-    fs.linkSync(temp, location);
+    if (fs.existsSync(path.join(current, database))) throw new ProfileAlreadyActive();
+    const fd = fs.openSync(temp, 'wx', 0o600);
+    ownsTemp = true;
+    try {
+      fs.writeFileSync(fd, JSON.stringify({dataDir: stage, migratedAt: new Date().toISOString()}));
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    // Preserve atomic no-overwrite publication even with older ZEN processes.
+    try { fs.linkSync(temp, location); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new ProfileAlreadyActive();
+      throw error;
+    }
   } catch (error) {
     fs.rmSync(stage, {recursive: true, force: true});
     throw error;
   } finally {
-    fs.rmSync(temp, {force: true});
+    if (ownsTemp) fs.rmSync(temp, {force: true});
   }
 }

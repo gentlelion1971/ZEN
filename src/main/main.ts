@@ -1,6 +1,6 @@
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
-import { previousProfiles, importProfile } from './profile-migration.js';
+import { previousProfiles, importProfile, ProfileAlreadyActive } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
 import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
@@ -3489,7 +3489,19 @@ function startMaintenanceListener(): void {
     }catch{/* No current authenticated maintenance request. */}
   },1000);maintenanceTimer.unref();
 }
-void app.whenReady().then(async () => {
+// Electron scopes the Windows lock to userData. Acquire it before detecting
+// legacy profiles, prompting, writing setup pointers or opening SQLite.
+const ownsProfile = process.platform !== 'win32' || app.requestSingleInstanceLock();
+if (!ownsProfile) app.quit();
+else if (process.platform === 'win32') {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed() || appQuitting) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
+if (ownsProfile) void app.whenReady().then(async () => {
   const bootstrap=installationBootstrap();
   const defaultDir=defaultDataDir();
   if (!app.commandLine.hasSwitch('user-data-dir')) {
@@ -3515,7 +3527,11 @@ void app.whenReady().then(async () => {
         }
       }
     } catch (error) {
-      dialog.showErrorBox('Profile import stopped', String(error));
+      if (error instanceof ProfileAlreadyActive) {
+        await dialog.showMessageBox({type:'info',title:'ZEN',message:error.message});
+      } else {
+        dialog.showErrorBox('Profile import stopped', String(error));
+      }
       app.quit();
       return;
     }

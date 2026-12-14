@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — concurrent profile import
+
+Acquire the Windows Electron profile lock before setup and focus an existing window on relaunch. Retain exclusive pointer publication with a specific conflict message for competing older clients. Main build and 16 existing checks passed. Two concurrent synthetic imports produced one pointer, one staged profile and an unchanged source. No live profile changes. Next verify packaged startup and physical Windows concurrent launches. Shared storage and transactional relocation remain open.
+
 ## Windows preview — repeated version replies
 
 Integrated d16b541. Removed identity mode from desktop quick replies, withheld version metadata from the routing prompt and prioritized the selected local model. If only a different model is warm and the selected model is installed, normal model management handles the turn. Build and 133 existing checks passed. Simulated identity responses for QFT, browser launch and model change delegated correctly with 8B selected. Live model behavior and Windows desktop effects remain unverified. Next address the P0 storage architecture in AGENTS.md. No data moved.
