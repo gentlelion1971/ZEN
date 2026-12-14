@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows checkpoint at owner-reported 9% remaining
+
+Desktop proposals check named applications, document paths and coordinate pairs before approval. Direct native actions now save bounded receipts and distinguish unverified OS requests from verified completion. Standalone web questions retain web routing with read-only tools. Typecheck, 90 focused checks, 151 application checks and 19 runtime checks passed. No new regression tests. The fetched preview and develop branches had no missing commits. Existing DeepSeek Harness, OpenClaw and Playwright integrations remain in place.
+
+Resume by checking draft PR #1 CI, then verify direct-action receipts and standalone web tool restrictions with the packaged Windows app. Check launch and navigation independently. Continue task recovery, browser takeover, provider migration and real local model trials. Registry HTTP 403 still blocks live Qwen evaluation here. Physical Windows, GPU and upgrade evidence remains outstanding. Linux and macOS remain deferred. No release approved.
+
 ## Front Desk diagnostics — 1c5b43d
 
 Removed process diagnostics from the fixed response-mode list. An explicit delegated tool proposal must bind the process subject to text from this request. Existing fixture transports now supply the updated proposal. Main build and 74 focused checks passed. A transient simulated negative control rejected the old mode, an invented subject and the full polynomial as a diagnostics argument. A Chinese process request passed. Live semantic accuracy, including fallback planning, still requires Ollama. Next verify Windows packaging and complete real model and desktop evaluation.
