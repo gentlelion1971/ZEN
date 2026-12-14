@@ -1577,8 +1577,8 @@ function registerIpc(): void {
           throw Error('A model path is redirected. No settings were changed.');
         return true;
       });
-      const result=await importResources(source,files,groups,file=>{
-        sendToRenderer('data:move-progress',{copiedBytes:0,totalBytes:0,currentFile:file});
+      const result=await importResources(source,files,groups,(file,copiedBytes,totalBytes)=>{
+        sendToRenderer('data:move-progress',{copiedBytes,totalBytes,currentFile:file});
       });
       cachedDataFolderInfo=null;
       void refreshDataFolderInfo();

@@ -1375,7 +1375,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         </p>
         {dataMoveProgress && dataMoveBusy && (
           <p>
-            Moving… {dataMoveProgress.totalBytes > 0 ? `${Math.round((dataMoveProgress.copiedBytes / dataMoveProgress.totalBytes) * 100)}%` : ''} — {dataMoveProgress.currentFile}
+            {dataMoveProgress.totalBytes > 0 ? `${Math.round((dataMoveProgress.copiedBytes / dataMoveProgress.totalBytes) * 100)}% — ` : ''}{dataMoveProgress.currentFile}
           </p>
         )}
         {dataMoveMsg && <p>{dataMoveMsg}</p>}

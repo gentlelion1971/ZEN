@@ -1,6 +1,7 @@
 // Windows public resources are reusable across upgrades of this user's ZEN.
 // No account data, generated content or provider-owned Ollama stores live here.
 import fs from 'node:fs';
+import {pipeline} from 'node:stream/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
@@ -139,7 +140,7 @@ export interface ResourceCatalog {
 // Only named public model files can bypass the private profile copy. Never
 // infer that an entire voice directory (which can contain recordings and
 // executable Python) is public. Publication is per complete catalog.
-export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],progress?:(file:string)=>void){
+export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],progress?:(file:string,copied:number,total:number)=>void){
   const updated=new Set(legacy);
   const reused=new Map<string,string>();
   if(!root)return reused;
@@ -156,18 +157,36 @@ export async function importResources(source:string,files:readonly string[],cata
       const bytes=entries.reduce((sum,name)=>sum+fs.statSync(path.join(folder,name)).size,0);
       await checkResourceSpace(root,bytes);
       const stage=await fs.promises.mkdtemp(path.join(root,'.import-'+group+'-'));
+      let copied=0;
       try{
         for(const name of entries){
-          progress?.(path.join(group,name));
+          const label=path.join(group,name);
+          progress?.('Copying '+label,copied,bytes);
           const from=path.join(folder,name),to=path.join(stage,name);
           await fs.promises.mkdir(path.dirname(to),{recursive:true});
-          await fs.promises.copyFile(from,to,fs.constants.COPYFILE_EXCL);
+          if(progress){
+            const reader=fs.createReadStream(from,{highWaterMark:1024*1024});
+            let last=Date.now();
+            await pipeline(reader,async function* (chunks){
+              for await(const chunk of chunks){
+                yield chunk;
+                copied+=chunk.length;
+                if(Date.now()-last>=250){
+                  last=Date.now();
+                  progress?.('Copying '+label,Math.min(copied,bytes),bytes);
+                }
+              }
+            },fs.createWriteStream(to,{flags:'wx',flush:true}));
+            progress('Verifying '+label,Math.min(copied,bytes),bytes);
+          }else await fs.promises.copyFile(from,to,fs.constants.COPYFILE_EXCL);
           if(await digest(from)!==await digest(to))throw Error('Resource changed during migration. Original profile retained.');
         }
+        if(cacheId)verifyCache(root,cacheId);
         if(!ready(stage))throw Error('Copied resources did not pass readiness checks.');
         await fs.promises.rename(stage,dest);
       } catch(error){
-        await fs.promises.rm(stage,{recursive:true,force:true});
+        if(cacheId)verifyCache(root,cacheId);
+        await fs.promises.rm(stage,{recursive:true,force:true,maxRetries:5,retryDelay:200});
         throw error;
       }
     }
@@ -176,6 +195,7 @@ export async function importResources(source:string,files:readonly string[],cata
     // publishing the profile. A different cached model cannot replace a source.
     let identical=true;
     if(!fresh)for(const name of entries){
+      progress?.('Verifying cached '+path.join(group,name),0,0);
       const file=path.join(dest,name);
       if(!fs.existsSync(file)||await digest(path.join(folder,name))!==await digest(file)){
         identical=false;break;
@@ -185,6 +205,7 @@ export async function importResources(source:string,files:readonly string[],cata
     for(const name of entries)reused.set(path.join(group,name),path.join(dest,name));
     updated.delete(group);
   }
+  if(cacheId)verifyCache(root,cacheId);
   savePolicy(updated);
   legacy.clear();
   for(const group of updated)legacy.add(group);
