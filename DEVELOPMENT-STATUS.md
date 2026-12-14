@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Front Desk selection and benchmark — 4e376b1, 39d2e4a
+
+The passive Windows startup probe now checks the chosen tag. Local planning with an explicit selection cannot silently escalate to another tag. Automatic retains installed fallback candidates. The benchmark uses localTurn for warm calls and reports p50/p95, unrelated proposals and failures. Typecheck and 58 focused checks passed. The live command found no Ollama service at localhost port 11434. Next run node scripts/benchmark-local.mjs --installed 20 on a provisioned Windows runner. It checks the four requested installed candidates without pulling weights. This arithmetic benchmark alone cannot measure broader task quality. Continue browser controls, real multilingual task evaluation and the outstanding release gates.
+
 ## Windows visible lookup — f020e0c
 
 Integrated a narrow, in-process Microsoft Playwright MCP navigation path for explicit local web lookups. The existing bundled engine passed a real Chromium loopback exercise in a virtual display. The integrated adapter verified title, address, readable text, 404 rejection and pre-cancellation. Main build and 88 focused checks passed. See docs/UPSTREAM-INTEGRATION.md for the separate fixture limitations. Previous checkpoint ec15ed7 passed GitHub Windows NSIS installation and packaged fixture checks including conflicting drawing proposals (run 49285425013).
