@@ -1,3 +1,4 @@
+import {ollamaBadRequest} from './ollama.js';
 import {UnrequestedBrowser} from './browser-launch.js';
 import {translationArguments} from './translation.js';
 import {effects, requestedEffects, type ActionEffect} from './action-evidence.js';
@@ -87,7 +88,7 @@ function selectSources(plan:SemanticPlan, registry:ContentRegistry, offered:Cont
   }
 }
 
-async function ask(base:string,model:string,system:string,user:string,format:object,signal:AbortSignal):Promise<string>{ const r=await fetch(`${base}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[{role:'system',content:system},{role:'user',content:user}],options:{num_ctx:8192,num_predict:512,temperature:0}}),signal}); if(r.status>=500||r.status===429)throw new PlannerServiceError(`Planner HTTP ${r.status}. The local model service could not handle this request.`); if(!r.ok)throw new Error(`Planner HTTP ${r.status}`); const j=await r.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string}; if(j.error||j.done===false||j.done_reason==='length')throw Error(j.error||'Incomplete planner output');return j.message?.content??''; }
+async function ask(base:string,model:string,system:string,user:string,format:object,signal:AbortSignal):Promise<string>{ const r=await fetch(`${base}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[{role:'system',content:system},{role:'user',content:user}],options:{num_ctx:8192,num_predict:512,temperature:0}}),signal}); if(r.status===400)throw new PlannerServiceError('Planner HTTP 400. '+await ollamaBadRequest(r)); if(r.status>=500||r.status===429)throw new PlannerServiceError(`Planner HTTP ${r.status}. The local model service could not handle this request.`); if(!r.ok)throw new Error(`Planner HTTP ${r.status}`); const j=await r.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string}; if(j.error||j.done===false||j.done_reason==='length')throw Error(j.error||'Incomplete planner output');return j.message?.content??''; }
 export async function semanticPlan(base:string,model:string,current:string,previous:string,context:string,signal:AbortSignal,feedback='',registry?:ContentRegistry,activeTask?:ActiveTask,history:ContentMessage[]=[],resultFeedback=''):Promise<SemanticPlan>{
  const currentPreview=preview(sourceLines(current));
  // Historical data cannot influence the first semantic decision. In particular,

@@ -121,13 +121,13 @@ async function checkWindowsChat(page,log){
   // Reproduce a resident model proposing a picture then rejecting it.
   await editor.fill('can you draw a cat');
   await editor.press('Enter');
-  await page.getByText(/Create a new picture from this message/).waitFor();
-  await page.getByRole('button',{name:'Approve',exact:true}).click();
-  await page.getByText(/Install missing local picture components/).waitFor();
-  await page.getByRole('button',{name:'Deny',exact:true}).click();
+  await page.getByText(/I could not verify an image request/).last().waitFor();
   await page.getByRole('button',{name:'Send',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Approve',exact:true}).count(),0);
+  assert.equal(await page.getByText(/Install missing local picture components/).count(),0);
   assert.equal(inferences.length,initial+3);
-  console.log('PASS Windows conflicting drawing decisions recovered without resubmission');
+  assert.doesNotMatch(readFileSync(log,'utf8').slice(before.length),/\] Process \{/);
+  console.log('PASS Windows conflicting drawing decisions stopped before approval or setup');
   console.log('PASS attached camera photo reused vision result without history planning');
 }
 

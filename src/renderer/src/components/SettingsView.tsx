@@ -38,6 +38,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [ollama, setOllama] = useState<{ available: boolean; models: string[] } | null>(null);
   const [modelEntries, setModelEntries] = useState<ModelEntry[]>([]);
+  const [frontDesk,setFrontDesk]=useState('automatic');
   const [selectedModelId, setSelectedModelId] = useState('');
   const [remotePresets, setRemotePresets] = useState<RemotePreset[]>([]);
   const [newLocalTag, setNewLocalTag] = useState('');
@@ -186,6 +187,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   };
 
   const load = async () => {
+    setFrontDesk(await safe(()=>window.agent.settings.get('orchestrator-model','automatic'),'automatic'));
     setTheme(parseTheme(await safe(() => window.agent.settings.get('theme', 'dark'), 'dark')));
     setAvatarUrl(await safe(() => window.agent.avatar.get(), null));
     setOllama(await safe(() => window.agent.settings.ollamaStatus(), null));
@@ -818,6 +820,21 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             The same switch also sits in the chat composer, and both always show the same state.
             Your choice is remembered across restarts.
           </p>
+        </div>
+        <div className="field">
+          <label htmlFor="front-desk-model">Front Desk model</label>
+          <select id="front-desk-model" value={frontDesk} onChange={async e=>{
+            const choice=e.currentTarget.value;
+            await window.agent.settings.set('orchestrator-model',choice);
+            setFrontDesk(choice);
+          }}>
+            <option value="automatic">Automatic — prefer the selected local chat model</option>
+            {frontDesk!=='automatic' && !ollama?.models.includes(frontDesk) &&
+              <option disabled value={frontDesk}>{frontDesk} (unavailable)</option>}
+            {(ollama?.models??[]).filter(tag=>!/cloud/i.test(tag)).map(tag=>
+              <option key={tag} value={tag}>{tag}</option>)}
+          </select>
+          <p className="muted">Handles direct answers and planning. Changing this leaves your chat model and Result Validator settings unchanged.</p>
         </div>
         <div className="field">
           <label htmlFor="verifier-switch">Result Validator (experimental)</label>

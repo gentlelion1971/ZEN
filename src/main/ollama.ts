@@ -115,6 +115,25 @@ export function parseOllamaChatEvent(evt: {
 /** Stream one chat turn. Returns the assistant text, any tool calls the
  *  model requested, and the thinking text (empty unless think is on).
  *  Qwen3 emits tool calls in the final message. */
+// Never forward provider bodies, prompts or machine paths into chat or logs.
+export async function ollamaBadRequest(response:Response){
+  const fallback='The model service rejected the request format.';
+  const reader=response.body?.getReader();
+  if(!reader)return fallback;
+  try{
+    const {value}=await reader.read();
+    if(!value||value.length>4096)return fallback;
+    const message=JSON.parse(new TextDecoder().decode(value)).error;
+    if(typeof message!=='string')return fallback;
+    if(/does not support tools|tool calling.*unsupported/i.test(message))return 'This model does not support tool calls.';
+    if(/does not support thinking|think.*unsupported/i.test(message))return 'This model does not support thinking mode.';
+    if(/context length|context window/i.test(message))return 'The request exceeds the model context window.';
+    if(/json schema|invalid format/i.test(message))return 'The model service rejected the structured output schema.';
+    return fallback;
+  }catch{return fallback;}
+  finally{void reader.cancel().catch(()=>{});}
+}
+
 export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
   content: string;
   toolCalls: OllamaToolCall[];
@@ -137,6 +156,7 @@ export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
     }),
     signal: opts.signal,
   });
+  if(res.status===400)throw Error('Ollama chat failed (400). '+await ollamaBadRequest(res));
   if (!res.ok || !res.body) {
     throw new Error(`Ollama chat failed (${res.status}). Is Ollama running with model ${opts.model}?`);
   }
@@ -226,6 +246,10 @@ export function mapOllamaChatError(raw: string): { code: number; userMessage: st
   const match = /Ollama chat failed \((\d+)\)/.exec(raw);
   if (!match) return null;
   const code = Number(match[1]);
+  if(code===400){
+    const detail=raw.split('Ollama chat failed (400). ')[1];
+    return {code,userMessage:'Ollama HTTP 400. '+(detail||'The model service rejected the request.')};
+  }
   if (code === 404) {
     return {
       code,

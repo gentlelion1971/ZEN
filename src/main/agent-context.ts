@@ -23,7 +23,14 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
     select(names:unknown){
       if(!lazy||!Array.isArray(names)||!names.length||names.length>3||
          new Set(names).size!==names.length||!names.every(n=>typeof n==='string'&&byName.has(n)))return false;
-      tools=[discovery,...names.map(n=>byName.get(n)!)];
+      const selected=names.map(n=>byName.get(n)!);
+      // Keep prior definitions when the bounded window has room. Present
+      // actions first so the next inference need not rediscover the same tool.
+      for(const tool of tools){
+        if(tool===discovery||selected.includes(tool)||selected.length>=3)continue;
+        if(schemaCost([...selected,tool,discovery])<=1800)selected.push(tool);
+      }
+      tools=[...selected,discovery];
       return true;
     }
   };

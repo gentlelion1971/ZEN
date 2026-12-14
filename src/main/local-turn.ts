@@ -21,12 +21,15 @@ type LocalResult = FastResponse & {picture?:boolean;math?:boolean;recent?:boolea
 const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
   properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
 
-const navigateSchema={type:'object',required:['name','target','request'],additionalProperties:false,
-  properties:{name:{enum:['computer_open']},target:{type:'string'},application:{type:'string'},request:{type:'string'}}};
+const navigateSchema={type:'object',required:['name'],additionalProperties:false,
+  properties:{name:{enum:['computer_open']},application:{type:'string'}}};
 
 function validateNavigation(raw:unknown,text:string):Navigate|undefined {
   const value=raw as {mode?:string;call?:Navigate & {request:string}};
-  const call=value?.call;
+  const rawCall=value?.call;
+  const urls=text.match(/https?:\/\/[^\s<>"'，。]+/gi)??[];
+  if(urls.length!==1)return;
+  const call=rawCall && {...rawCall,target:rawCall.target??urls[0],request:rawCall.request??text};
   if(value?.mode!=='call'||Object.keys(value).length!==2||call?.name!=='computer_open'||
      call.request!==text||Object.keys(call).some(k=>!['name','target','request','application'].includes(k))||
      typeof call.target!=='string'||!/^https?:\/\//i.test(call.target)||!text.includes(call.target))return;
@@ -162,7 +165,7 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
         schema:website?navigateSchema:coordinates?moveSchema:undefined,
         visual:mode=>{visual=mode;},
         instruction:' ZEN can draw pictures. For a request to create a picture, including polite questions like "can you draw a picture of a cat?", choose image_generate, never a text description or refusal. For roots of unity x^n=1 use unity_roots to solve, unity_diagram for a requested diagram including a follow-up. For other explanatory diagrams use a mermaid fenced block. Formatting feedback is conversation. Never choose a picture for plain math, quoted examples, negations or general capability questions.'+(website
-          ? ' Use mode call with call {name:"computer_open",target,request,application?} only for an explicit command to open one literal HTTP(S) URL. Copy the entire request and URL exactly. Include application only for a named browser, copied exactly. Never call for questions, quotations, examples, negation, ambiguity or multiple steps. Otherwise omit call.'
+          ? ' Use mode call with call {name:"computer_open",application?} only for an explicit command to open one literal HTTP(S) URL. The host binds the URL directly from the request. Include application only for a named browser, copied exactly. Never call for questions, quotations, examples, negation, ambiguity or multiple steps. Otherwise omit call.'
           : coordinates ? ' Use mode call with call {name:"computer_mouse_move",x,y,request} only for a direct, explicit command to move the pointer to a single absolute x,y pair. Copy request verbatim. Never call for examples, negation, questions, relative moves, multiple steps or ambiguity. Omit call for all other modes.':''),
         propose:value=>{proposed=true;if(website)navigate=validateNavigation(value,text);else move=validateMove(value,text);},
       });

@@ -2405,10 +2405,12 @@ async function handleChatSend(
     finally{abortControllers.delete(chatId);}
     return;
   }
+  const preferredPlanner=store.getSetting('orchestrator-model','automatic');
+  const frontDesk=preferredPlanner==='automatic'?model:preferredPlanner;
   let directPlan: SemanticPlan | undefined;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const direct = await localTurn({
-      base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
+      base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
       candidates:()=>recallCandidates(allPriorMessages),
       search:allPriorMessages.length>4 ? query=>searchExchanges(allPriorMessages,query) : undefined,
@@ -2456,7 +2458,6 @@ async function handleChatSend(
       resolved.entry.kind==='local' && localBase(ollamaBaseUrl()) && model && !/cloud/i.test(model);
     try{installedForTurn = directPlan ? [] : await listOllamaModels();}
     catch(error){if(!canRecover)throw error;installedForTurn=[];}
-    const preferredPlanner=store.getSetting('orchestrator-model','automatic');
     let candidates=plannerCandidates(installedForTurn,preferredPlanner,model);
     if(!directPlan && canRecover && !candidates.length){
       controller.signal.throwIfAborted();
@@ -2828,29 +2829,20 @@ async function handleChatSend(
     const operation = follow?.kind==='show' ? 'image_show' : follow?.revision ? 'image_revise' : follow ? 'image_repeat' : 'image_generate';
     const eligible=source==='local' && !chat.projectId && !hasCurrentAttachment &&
       !executionSources.length && semantic.intent==='action' && !!text.trim() && text.length<=4000;
-    let authorized=eligible && !!await imageToolRequest({
+    const authorized=eligible && !!await imageToolRequest({
       base:ollamaBaseUrl(),identity:{appVersion:app.getVersion(),selectedModel:semantic.plannerModel ?? skillModel},
       text,language:conversationLanguage,signal:controller.signal
     },imageTask?.lastUserId===lastUser?.id && !!imageTask,operation);
-    let asked=false;
-    if(!authorized && eligible && operation==='image_generate' && !controller.signal.aborted){
-      // Conflicting model answers must not authorize side effects. Let the
-      // user resolve this one proposal without submitting the prompt again.
-      asked=true;
-      authorized=await requestConfirmation({
-        id:'image-intent-'+userMessage.id,toolName:'image_generate',
-        summary:'Create a new picture from this message? “'+text+'”',
-        details:{operation:'Generate one local picture',request:text},
-      },controller.signal);
-    }
+    // A rejected or conflicting semantic proposal is not a permission request.
+    // Fail closed before any provisioning or GPU allocation. The user can
+    // make a fresh, explicit request; never ask them to approve a guessed task.
     if (!authorized || controller.signal.aborted) {
-      const message = asked ? 'Drawing cancelled. No picture was generated.' :
-        'I could not verify an image request. No image was created or downloaded.';
+      const message = 'I could not verify an image request. No image was created or downloaded.';
       if (!controller.signal.aborted) {
         store.addMessage(chatId,'assistant',message);
         sendToRenderer('agent:token',chatId,message);
       }
-      finishTrace(controller.signal.aborted||asked?'stopped':'error',message,'deterministic');
+      finishTrace(controller.signal.aborted?'stopped':'error',message,'deterministic');
       abortControllers.delete(chatId);
       sendToRenderer('agent:done',chatId);
       return;

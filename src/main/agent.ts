@@ -190,6 +190,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
   const tools=toOllamaTools(opts.tools);
   const catalog=localToolCatalog(tools);
+  let discoverySteps=0;
+  const failedCalls=new Set<string>();
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
   // tool arguments, message bodies, passwords or tokens). Before this, a
@@ -288,6 +290,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         const hidden=toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name));
         if(discovery||hidden.length){
           const names=discovery?.function.arguments?.names??[...new Set(hidden.map(c=>c.function.name))];
+          if(++discoverySteps>2){
+            return {kind:'completed',value:'I stopped because tool selection repeated without an action. I could not verify completion.'};
+          }
           const loaded=catalog.select(names);
           opts.onThinking?.(loaded?'Loaded tool definitions. No action ran in this step.\n':'Requested tool definitions were unavailable.\n');
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({
@@ -310,6 +315,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
         opts.signal?.throwIfAborted();
         const args = call.function.arguments ?? {};
+        const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
+        if(!opts.remote && failedCalls.has(signature))
+          return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
         if (def.requiresConfirmation) {
           const approved = await opts.requestConfirmation({
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -330,6 +338,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if (def.name === 'computer_open' || def.name === 'computer_launch_app')
             parseNativeAction({...args, name:def.name}, opts.currentRequest ?? '');
           const result = await def.handler(args, ctx);
+          if(!opts.remote){
+            if(result.ok){discoverySteps=0;failedCalls.clear();}
+            else failedCalls.add(signature);
+          }
           recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
           opts.onToolResult?.(def.name,args,result);
           messages.push({ role: 'tool', content: JSON.stringify(result) });
@@ -341,6 +353,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           }
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
+          if(!opts.remote)failedCalls.add(signature);
           recordToolResult(def.name, false, error);
           messages.push({
             role: 'tool',
