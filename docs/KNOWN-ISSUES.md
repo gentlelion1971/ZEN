@@ -1,6 +1,6 @@
 # Release blockers
 
-- Visible sessions are isolated in memory and expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and multi-page interaction remain open.
+- Visible sessions are isolated in memory and expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and general multi-page interaction remain open. Only unique visible GET search forms and declared same-route numeric pagination are supported by the scoped search path.
 
 - Orchestrator V2 still needs real multilingual model comparisons, durable action recovery and visible browser shopping acceptance. Inventory matches identify candidate Ollama stores only. External service relocation, nonportable runtime migration and NTFS recovery remain open.
 

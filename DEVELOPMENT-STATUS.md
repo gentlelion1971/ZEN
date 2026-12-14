@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows site search and pagination — 4f9a374
+
+Local web actions with one explicit URL can supply a verbatim search phrase to a unique visible GET search form. The host omits hidden inputs and verifies the resulting query. A declared next link must preserve origin, route, search and filters and increment one numeric page parameter. Main build and 88 focused checks passed. The transient headed fixture exercised visible input, omitted hidden fields, page two and rejection of altered search terms. Dynamic, multi-origin and nonstandard forms still need coverage. Next address product variants, tab handling, verified comparison coverage, model-driven multilingual tests and Windows acceptance.
+
 ## Windows page inspection — 1d4ff09 and 9037a99
 
 Bounded web observations can scroll and inspect a visible listing using a fresh same-origin link reference. After a scoped lookup, only page reading is offered for up to five observations. Host validation denies unrelated tools. Public product metadata yields up to five merchant-reported offers and per-item amounts only for stated counts. Query strings and fragments stay out of browser-reported links. Previous Windows build fa083f9 passed packaged startup in run 49288145378.
