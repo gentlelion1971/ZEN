@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {promisify} from 'node:util';
+import {digest} from './profile-migration.js';
 import {execFile} from './background-process.js';
 
 type Group='image'|'voice'|'ocr'|'gui-runtime';
@@ -57,6 +58,7 @@ function savePolicy(){
 }
 
 export async function initializeResources(profile:string,privateDir:string,confirm:NonNullable<typeof confirmDisk>){
+  legacy.clear();
   policyFile=path.join(profile,'resource-location.json');
   confirmDisk=confirm;
   const saved=fs.existsSync(policyFile)?JSON.parse(fs.readFileSync(policyFile,'utf8')):undefined;
@@ -125,4 +127,61 @@ if(!$actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.Sec
     {windowsHide:true,timeout:10000,env:{...process.env,ZEN_PRIVATE_TARGET:target}})
     .catch(()=>{throw Error('Choose a writable local NTFS folder without an existing ZEN Private subfolder.');});
   return target;
+}
+
+export interface ResourceCatalog {
+  group:'image'|'ocr'|'voice';
+  names:string[];
+  ready:(folder:string)=>boolean;
+}
+
+// Only named public model files can bypass the private profile copy. Never
+// infer that an entire voice directory (which can contain recordings and
+// executable Python) is public. Publication is per complete catalog.
+export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[]){
+  const reused=new Map<string,string>();
+  if(!root)return reused;
+  const present=new Set(files);
+  for(const {group,names,ready} of catalogs){
+    const folder=path.join(source,group);
+    if(!ready(folder))continue;
+    legacy.add(group);
+    const entries=names.filter(name=>present.has(path.join(group,name)));
+    if(!entries.length)continue;
+    const dest=path.join(root,group);
+    const fresh=!fs.existsSync(dest);
+    if(fresh){
+      const bytes=entries.reduce((sum,name)=>sum+fs.statSync(path.join(folder,name)).size,0);
+      await checkResourceSpace(root,bytes);
+      const stage=await fs.promises.mkdtemp(path.join(root,'.import-'+group+'-'));
+      try{
+        for(const name of entries){
+          const from=path.join(folder,name),to=path.join(stage,name);
+          await fs.promises.mkdir(path.dirname(to),{recursive:true});
+          await fs.promises.copyFile(from,to,fs.constants.COPYFILE_EXCL);
+          if(await digest(from)!==await digest(to))throw Error('Resource changed during migration. Original profile retained.');
+        }
+        if(!ready(stage))throw Error('Copied resources did not pass readiness checks.');
+        await fs.promises.rename(stage,dest);
+      } catch(error){
+        await fs.promises.rm(stage,{recursive:true,force:true});
+        throw error;
+      }
+    }
+    if(!ready(dest))continue;
+    // The profile importer checks source and destination hashes again before
+    // publishing the profile. A different cached model cannot replace a source.
+    let identical=true;
+    if(!fresh)for(const name of entries){
+      const file=path.join(dest,name);
+      if(!fs.existsSync(file)||await digest(path.join(folder,name))!==await digest(file)){
+        identical=false;break;
+      }
+    }
+    if(!identical)continue;
+    for(const name of entries)reused.set(path.join(group,name),path.join(dest,name));
+    legacy.delete(group);
+  }
+  savePolicy();
+  return reused;
 }

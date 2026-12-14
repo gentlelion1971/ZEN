@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows legacy resource import
+
+When a protected cache is available, import now separates catalogued SD, Piper and OCR assets and verifies their hashes before publishing the private profile. Reuse matching cached files. Keep unknown content, recordings and existing Python environments private. Added private and shared disk checks. 148 selected checks passed using cached OCR fixtures. Two synthetic imports using a mocked disk selector kept the same cached file identity and separate recordings. Native Windows permissions and actual model readiness still need physical validation. Continue Windows phases 1–9 only.
+
 ## Windows phases 1–9 — resource storage and private moves
 
 Windows startup now selects an account-protected fixed NTFS resource location outside the system drive where possible. Image, voice, OCR and GUI installers and workers resolve their paths there for new resources. Existing assets stay in place. Recordings and speech output stay private. Settings reports the cache path and sizes. Large managed downloads check free space and allow deferral on the system disk. Windows private moves use a new restricted folder, SHA-256 verification, SQLite quick_check and atomic pointer replacement. Originals are retained. No real user data was moved.

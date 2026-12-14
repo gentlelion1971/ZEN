@@ -7,7 +7,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from './background-process
 import fs from 'node:fs';
 import path from 'node:path';
 import {resolveDataDir} from './data-dir.js';
-import { sidecarEntryPoint, voiceDataDir } from './setup.js';
+import { sidecarEntryPoint, voiceDataDir, voicePythonDir } from './setup.js';
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -34,7 +34,7 @@ export class VoiceSidecar {
       if (entry.kind === 'exe') {
         this.child = spawn(entry.path, [], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       } else {
-        const pythonExe = path.join(dataDir, 'python', 'python.exe');
+        const pythonExe = path.join(voicePythonDir(), 'python.exe');
         this.child = spawn(pythonExe, [entry.path], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       }
       this.child.stdout.setEncoding('utf8');

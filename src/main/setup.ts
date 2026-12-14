@@ -391,6 +391,8 @@ export function voiceDataDir(): string {
 }
 
 export function voicePythonDir(): string {
+  const existing=path.join(resolveDataDir(),'voice','python');
+  if(process.platform==='win32' && fs.existsSync(path.join(existing,'python.exe')))return existing;
   return path.join(voiceDataDir(), 'python');
 }
 
@@ -766,8 +768,8 @@ export function ensurePortablePython(onProgress:(p:SetupProgress)=>void):Promise
 async function preparePython(onProgress:(p:SetupProgress)=>void){
   const step = (n:number,detail:string,progress:number|null=null) =>
     onProgress({stage:'voice',detail,progress,step:n,totalSteps:VOICE_INSTALL_TOTAL_STEPS});
-  const dataDir=voiceDataDir();
   const pyDir=voicePythonDir();
+  const dataDir=path.dirname(pyDir);
   fs.mkdirSync(dataDir,{recursive:true});
   await checkResourceSpace(dataDir,2*1024**3);
   const stage=await fs.promises.mkdtemp(path.join(dataDir,'zen-python-'));
@@ -830,7 +832,8 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
   const dataDir = voiceDataDir();
   const pyDir = voicePythonDir();
   const modelsDir = path.join(dataDir, 'models');
-  await checkResourceSpace(dataDir,3*1024**3);
+  await checkResourceSpace(pyDir,3*1024**3);
+  if(path.dirname(pyDir)!==dataDir)await checkResourceSpace(dataDir,256*1024**2);
   fs.mkdirSync(modelsDir, { recursive: true });
   logSetup('=== Voice install started ===');
   try {

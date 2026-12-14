@@ -1,4 +1,4 @@
-import {initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
+import {importResources,initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive } from './profile-migration.js';
@@ -33,7 +33,7 @@ import * as store from './store.js';
 import { deleteSecret, getSecret, isEncryptionAvailable, setSecret } from './credentials.js';
 import {
   DEFAULT_MODEL,
-  PIPER_VOICES,
+  PIPER_VOICES, OCR_DATA_URLS, piperModelFileNames,
   checkOllama,
   checkVoice,
   getSetupStatus,
@@ -169,7 +169,7 @@ import {
   repairImagePackages,
   repairShadowedTransformers,
   unloadOllamaModels,
-  IMAGE_MODEL_NAME,
+  IMAGE_MODEL_NAME, IMAGE_MODEL_FILES, IMAGE_MODEL_DIR_NAME, IMAGE_EXPECTED_SIZES_FILE, IMAGE_PREPROCESSOR_ROOT_PATH,
   type ImageDownloadProgress,
 } from './image-model.js';
 import { Scheduler } from './scheduler.js';
@@ -3516,6 +3516,17 @@ else if (process.platform === 'win32') {
 if (ownsProfile) void app.whenReady().then(async () => {
   const bootstrap=installationBootstrap();
   const defaultDir=defaultDataDir();
+  let storageReady=false;
+  const prepareStorage=async(privateDir:string)=>{
+      await initializeResources(defaultDir,privateDir,async(folder,bytes)=>{
+        const result=await dialog.showMessageBox({type:'question',title:'ZEN storage',
+          message:'Allow large ZEN resource downloads on the system drive?',
+          detail:'This installation needs about '+Math.ceil(bytes/1024**3)+' GB including staging in '+folder+'. This choice is saved for future resources. You can defer setup and continue using existing tools.',
+          buttons:['Defer download','Allow system drive'],defaultId:0,cancelId:0});
+        return result.response===1;
+      });
+      storageReady=true;
+  };
   if (!app.commandLine.hasSwitch('user-data-dir')) {
     try {
       const previous = previousProfiles(app.getPath('appData'), defaultDir);
@@ -3528,13 +3539,27 @@ if (ownsProfile) void app.whenReady().then(async () => {
         });
         if (choice.response > previous.length) { app.quit(); return; }
         if (choice.response < previous.length) {
-          await importProfile(previous[choice.response], defaultDir, file => {
+          const source=previous[choice.response];
+          const separate=process.platform==='win32' && app.isPackaged;
+          const model=path.join('models',IMAGE_MODEL_DIR_NAME);
+          const ocr=OCR_DATA_URLS.map(e=>e.code+'.traineddata');
+          const voices=piperModelFileNames().map(name=>path.join('models',name));
+          await importProfile(source, defaultDir, file => {
             const db = new Database(file, {readonly: true, fileMustExist: true});
             try {
               if (db.pragma('quick_check', {simple: true}) !== 'ok') throw Error('Database check failed');
               for (const table of ['messages', 'settings', 'chats']) db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get();
             } finally { db.close(); }
-          });
+          },separate?async files=>{
+            await prepareStorage(source);
+            const complete=(dir:string,names:string[])=>names.every(n=>(fs.statSync(path.join(dir,n),{throwIfNoEntry:false})?.size??0)>0);
+            return importResources(source,files,[
+              {group:'image',names:[...IMAGE_MODEL_FILES.map(f=>f.path),IMAGE_EXPECTED_SIZES_FILE,IMAGE_PREPROCESSOR_ROOT_PATH].map(n=>path.join(model,n)),
+                ready:dir=>imageModelReady(path.join(dir,model))},
+              {group:'ocr',names:ocr,ready:dir=>complete(dir,ocr)},
+              {group:'voice',names:voices,ready:dir=>complete(dir,voices)},
+            ]);
+          }:undefined);
           cachedDataDir = null;
         }
       }
@@ -3565,13 +3590,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
       }
     }
     try {
-      await initializeResources(defaultDir,dataDir(),async(folder,bytes)=>{
-        const result=await dialog.showMessageBox({type:'question',title:'ZEN storage',
-          message:'Allow large ZEN resource downloads on the system drive?',
-          detail:'This installation needs about '+Math.ceil(bytes/1024**3)+' GB including staging in '+folder+'. This choice is saved for future resources. You can defer setup and continue using existing tools.',
-          buttons:['Defer download','Allow system drive'],defaultId:0,cancelId:0});
-        return result.response===1;
-      });
+      if(!storageReady)await prepareStorage(dataDir());
     } catch(error){dialog.showErrorBox('ZEN resource storage',String(error));app.quit();return;}
   }
   store.initDb(dataDir());

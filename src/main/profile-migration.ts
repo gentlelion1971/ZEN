@@ -27,7 +27,7 @@ export function previousProfiles(appData: string, current: string): string[] {
   return [...found];
 }
 
-async function digest(file: string) {
+export async function digest(file: string) {
   const hash = createHash('sha256');
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
@@ -51,7 +51,8 @@ export class ProfileAlreadyActive extends Error {
 
 // Publish only after comparing every file and checking SQLite on the copy.
 // The source is the rollback copy. Never write to it or overwrite a ZEN profile.
-export async function importProfile(source: string, current: string, checkDatabase: (file: string) => void) {
+export async function importProfile(source: string, current: string, checkDatabase: (file: string) => void,
+  prepare?: (files:readonly string[])=>Promise<Map<string,string>>) {
   source = fs.realpathSync(source);
   current = fs.realpathSync(current);
   if (current === source || current.startsWith(source + path.sep) || source.startsWith(current + path.sep))
@@ -60,17 +61,22 @@ export async function importProfile(source: string, current: string, checkDataba
   if (fs.existsSync(location) || fs.existsSync(path.join(current, database))) throw new ProfileAlreadyActive();
   const files = inventory(source);
   if (!files.includes(database)) throw Error('Missing profile database');
+  const shared=await prepare?.(files)??new Map<string,string>();
+  const privateBytes=files.reduce((size,file)=>shared.has(file)?size:size+fs.statSync(path.join(source,file)).size,0);
+  const disk=fs.statfsSync(current);
+  if(disk.bavail*disk.bsize<privateBytes+100*1024**2)throw Error('Not enough space to import the private profile. Original data was preserved.');
   const stage = fs.mkdtempSync(path.join(current, 'import-'));
   const temp = path.join(current, path.basename(stage) + '.json');
   let ownsTemp = false;
   try {
     for (const file of files) {
+      if(shared.has(file))continue;
       const dest = path.join(stage, file);
       await fs.promises.mkdir(path.dirname(dest), {recursive: true});
       await fs.promises.copyFile(path.join(source, file), dest, fs.constants.COPYFILE_EXCL);
     }
     for (const file of files) {
-      if (await digest(path.join(source, file)) !== await digest(path.join(stage, file)))
+      if (await digest(path.join(source, file)) !== await digest(shared.get(file)??path.join(stage, file)))
         throw Error('Data changed while importing. Close the previous app and retry.');
     }
     if (JSON.stringify(files) !== JSON.stringify(inventory(source))) throw Error('Profile changed during import');
