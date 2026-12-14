@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows phase 3 — semantic recall (b255642)
+
+After a same-chat search miss, local chat can select one exchange by meaning from up to 24 previews within the last 80 rows and the model budget. Selection and answer share a 15-second deadline without tools. Standalone turns bypass recall. Typecheck, 48 focused checks, main build and 151 application plus 19 runtime checks passed. A simulated English-to-Chinese lookup recovered the selected pair and rejected three invalid or absent references. Real multilingual accuracy and timing remain unverified. Next measure recall on Windows with Ollama, verify desktop effects and exercise storage migration and recovery on the packaged installer. Release remains blocked.
+
 ## Windows phase 4 — denial and approval lifecycle
 
 A declined or expired confirmation terminates the agent batch and cannot be retried by the model during that turn. Earlier files are retained. Queued prompts close by ID on response, cancellation, navigation or window close. Typecheck and 65 focused checks passed. 151 application and 19 runtime checks passed before the window-close cleanup. A simulated two-action denial yielded one inference, one prompt and zero executions. Packaged Windows and live Ollama behavior require separate validation.
