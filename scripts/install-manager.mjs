@@ -251,10 +251,17 @@ export function windowsZenProcesses(dest,force=false){
      Write-Output $p.Id
    } catch {if(!$p.HasExited){throw}}
  }`;
- const out=probe('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
-   ZEN_MAINTENANCE_EXE:exe,ZEN_MAINTENANCE_FORCE:force?'1':'0'
+ // A cold Windows PowerShell host can exceed the generic discovery deadline.
+ // Never replay a possibly partial force operation after timeout.
+ const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
+   env:{...process.env,ZEN_MAINTENANCE_EXE:exe,ZEN_MAINTENANCE_FORCE:force?'1':'0'},
+   encoding:'utf8',windowsHide:true,timeout:45000,maxBuffer:4*1024*1024
  });
- if(out===null)throw Error('Cannot verify or close the installed ZEN processes. The update was stopped.');
+ if(result.status!==0||result.error){
+   const reason=result.error?.code??('exit '+result.status);
+   throw Error('Cannot verify or close the installed ZEN processes ('+reason+'). The update was stopped.');
+ }
+ const out=result.stdout.trim();
  const ids=out?out.split(/\s+/).map(Number):[];
  if(ids.some(id=>!Number.isSafeInteger(id)||id<=0))throw Error('Invalid ZEN process identifier');
  if(force&&ids.length)log('Force-closed installed ZEN processes: '+ids.join(', '));
