@@ -270,7 +270,31 @@ export function getSetting(key: string, fallback = ''): string {
   return row ? row.value : fallback;
 }
 
+// Restore receipts only. A crash may occur after an external effect but
+// before its receipt, so recovery must never enqueue or replay an action.
+export function recoverInterruptedTurns():number{
+  const d=getDb();
+  return d.transaction(()=>{
+    const rows=d.prepare("SELECT key,value FROM settings WHERE key GLOB 'active-task:*'").all() as {key:string;value:string}[];
+    const update=d.prepare('UPDATE settings SET value=? WHERE key=?');
+    let recovered=0;
+    for(const row of rows){
+      let task;
+      try{task=JSON.parse(row.value);}catch{continue;}
+      if(task?.status!=='running'||!Array.isArray(task.requestIds)||typeof task.goal!=='string')continue;
+      task.status='stopped';
+      task.failure='ZEN restarted during this task. Verify prior effects before continuing. No actions were replayed.';
+      update.run(JSON.stringify(task),row.key);
+      recovered++;
+    }
+    return recovered;
+  })();
+}
+
 export function setSetting(key: string, value: string): void {
+  // Late tool completions cannot restore a deleted chat's task memory.
+  const scoped=/^(?:image-task-v1|active-task|result-validation):(.+)$/.exec(key);
+  if(scoped&&!getDb().prepare('SELECT 1 FROM chats WHERE id=?').get(scoped[1]))return;
   getDb()
     .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(key, value);
@@ -383,9 +407,12 @@ export function archiveChat(id: string, archived: boolean): void {
 
 export function deleteChat(id: string): void {
   const d = getDb();
-  d.prepare('DELETE FROM settings WHERE key = ?').run(`image-task-v1:${id}`);
-  d.prepare('DELETE FROM messages WHERE chat_id = ?').run(id);
-  d.prepare('DELETE FROM chats WHERE id = ?').run(id);
+  d.transaction(()=>{
+    d.prepare('DELETE FROM settings WHERE key IN (?,?,?)').run(
+      'image-task-v1:'+id,'active-task:'+id,'result-validation:'+id);
+    d.prepare('DELETE FROM messages WHERE chat_id = ?').run(id);
+    d.prepare('DELETE FROM chats WHERE id = ?').run(id);
+  })();
 }
 
 export function touchChat(id: string): void {
@@ -450,8 +477,8 @@ export function addMessage(
   const id = newId();
   const now = nowIso();
   getDb()
-    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(id, chatId, role, content, now, JSON.stringify(attachments));
+    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)')
+    .run(id, chatId, role, content, now, JSON.stringify(attachments),chatId);
   touchChat(chatId);
   return { id, chatId, role, content, createdAt: now, attachments };
 }

@@ -3738,6 +3738,10 @@ if (ownsProfile) void app.whenReady().then(async () => {
       }
     }
   }else store.initDb(dataDir());
+  if(process.platform==='win32'){
+    const interrupted=store.recoverInterruptedTurns();
+    if(interrupted)logSetup('Recovered '+interrupted+' interrupted task records without replay.');
+  }
   setProcessDiagnosticsSink(event=>logSetup('Process '+JSON.stringify(event)));
   logSetup(`Runtime started; version ${app.getVersion()}; pid ${process.pid}`);
   if (bootstrap && store.getSetting('setupComplete')!=='true') {
