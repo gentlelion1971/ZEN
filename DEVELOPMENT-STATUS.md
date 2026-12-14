@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows model relocation (0c9b465)
+
+Change model drive now transfers recognized, complete shared image, OCR and voice catalogs. It checks hashes, readiness and both inventories before switching, retains originals and reuses identical copies after interruption. Conflicts, links, unknown files and nonportable runtimes block switching. Ollama remains separate. Typecheck, main build, 151 application and 19 runtime checks passed. Synthetic files with mocked drive selection exercised late interruption, conflict, retry, hardlink refusal and private profile isolation. Next verify real NTFS and installed runtime handling, interrupted staging recovery and Ollama ownership. Live inference, desktop effects and installer acceptance remain release gates.
+
 ## Windows drive choice (984d3d9)
 
 Settings can override automatic placement before installation using the protected fixed secondary NTFS drive selector. Changing drives restarts ZEN and leaves provider-owned Ollama and private files in place. Installed shared resource groups block switching until a verified transfer is available. Typecheck, installer syntax, 42 focused checks, 151 application and 19 runtime checks passed. Simulated selection verified busy rejection, policy rollback on a locked rename, successful selection and refusal with installed assets. Next verify real Windows ACLs and restart, implement populated-cache relocation and verify provider ownership. Release still requires real inference and desktop effects.
