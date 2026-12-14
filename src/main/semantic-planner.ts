@@ -1,8 +1,8 @@
 import {ollamaBadRequest} from './ollama.js';
-import {UnrequestedBrowser} from './browser-launch.js';
+import {defaultBrowser,UnrequestedBrowser} from './browser-launch.js';
 import {targetLanguageValue,translationArguments} from './translation.js';
 import {effects, requestedEffects, type ActionEffect} from './action-evidence.js';
-import {nativeActionSchema,parseNativeAction,type NativeAction} from './native-action.js';
+import {browserRequest,browserRequestSchema,nativeActionSchema,parseNativeAction,type NativeAction} from './native-action.js';
 import type { TaskKind } from './orchestrator.js';
 import {catalogForPlanner,resolveExecutionSources,selectedText,taskForPrompt,type ActiveTask,type ContentRegistry,type ContentMessage} from './content-registry.js';
 import {linkedChat,recentDiscussion,scopedRegistry,contextScopes,type ContextScope,type SourceMode} from './context-manager.js';
@@ -128,7 +128,27 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  if(scope==='standalone' && i.intent==='question' && i.kind==='web' && !firstInput.currentAttachments.length)
    return {...parseSemanticPlan(JSON.stringify({kind:'web',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='question' && !['file','vision','computer'].includes(i.kind) && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta};
- if(scope==='standalone' && i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length && i.nativeAction && requiredEffects.length <= 1){const action=parseNativeAction(i.nativeAction, current);if(action)return {kind:'computer',effort:'small',nativeAction:action,...initialMeta};}
+ const browserEffects=requiredEffects.length<=1||requiredEffects.join(',')==='launch,navigate';
+ if(i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length &&
+    browserEffects && requiredEffects.every(effect=>['launch','navigate','open'].includes(effect)) &&
+    ['standalone','recent'].includes(scope) && !i.continuation && i.effort==='small' &&
+    (!i.nativeAction || (i.nativeAction.name==='computer_open' && !/https?:[/][/]/i.test(current) && /^https?:[/][/]/i.test(i.nativeAction.target)))){
+   const raw=await ask(base,model,
+     'Consider only this current request. Choose launch for a direct browser launch without a destination, visit for a direct request to open one named website homepage, and other for everything else including questions about capabilities, negations, follow-ups needing history, searches, and additional tasks. For visit quote the site brand alone exactly from the request. Otherwise site is empty. Copy an explicitly named browser into application or leave it empty. Never invent a URL.',
+     JSON.stringify({request:current}),browserRequestSchema,signal);
+   const action=browserRequest(JSON.parse(raw),current);
+   if(action&&(!requiredEffects.includes('navigate')||action.target))
+     return {...initialMeta,kind:'computer',effort:'small',nativeAction:action,contextScope:'standalone',requiredEffects:[action.target?'navigate':'launch']};
+ }
+ if(i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length && i.nativeAction && requiredEffects.length<=1){
+   const recentLaunch=scope==='recent'&&!i.continuation&&i.nativeAction.name==='computer_launch_app'&&
+     !i.nativeAction.target&&typeof i.nativeAction.application==='string'&&defaultBrowser(i.nativeAction.application)&&
+     requiredEffects.every(effect=>effect==='launch');
+   if(scope==='standalone'||recentLaunch){
+     const action=parseNativeAction(i.nativeAction,current);
+     if(action)return {...initialMeta,kind:'computer',effort:'small',nativeAction:action,contextScope:'standalone'};
+   }
+ }
  if(scope==='standalone' && (i.kind==='chat'||i.kind==='computer') && i.intent!=='preference' && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:i.kind,effort:i.effort})),...initialMeta};
  const translation=i.kind==='translate';
  const args=translation?translationArguments(current):{};

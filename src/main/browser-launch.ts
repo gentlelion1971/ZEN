@@ -43,6 +43,10 @@ export function validateBrowserArguments(request: string, application?: string, 
   const labels = request.replace(/https?:\/\/\S+/gi, ' ');
   if (application && defaultBrowser(application) && !target && !/\bbrowser\b|浏览器|瀏覽器/i.test(labels))
     throw new UnrequestedBrowser();
+  validateBrowserChoice(labels,application);
+}
+
+export function validateBrowserChoice(labels:string,application?:string) {
   for (const b of browsers) {
     const explicit = [b.name, b.exe, ...b.aliases].some(n =>
       new RegExp('\\b' + n.replace('.', '\\.') + '\\b', 'i').test(labels));
