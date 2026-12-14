@@ -8,8 +8,9 @@ export class TurnLane {
   get depth(){return this.run.activeCount+this.run.pendingCount;}
   cancel(chat:string){this.waiting.get(chat)?.abort();}
   stop(){for(const controller of this.waiting.values())controller.abort();}
+  canSubmit(chat:string){return !this.waiting.has(chat)&&this.depth<20;}
   async submit(chat:string,execute:()=>Promise<void>,onWaiting:()=>void){
-    if(this.waiting.has(chat)||this.depth>=20)return 'full';
+    if(!this.canSubmit(chat))return 'full';
     const controller=new AbortController();
     this.waiting.set(chat,controller);
     const timer=setTimeout(()=>controller.abort(),120_000);

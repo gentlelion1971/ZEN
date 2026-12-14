@@ -758,7 +758,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     submitting.current.add(chatId);
     let id=chatId;
     const epoch=draftEpoch.current;
-    const optimisticId='draft-'+crypto.randomUUID();
+    const submissionId=crypto.randomUUID();
+    const optimisticId='draft-'+submissionId;
     try {
     if (!id) {
       const chat = await window.agent.chats.create(trimmed.slice(0, 48) || 'Chat', projectId);
@@ -794,6 +795,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         base64: p.base64,
         thumbnailBase64: p.thumbnailBase64,
       })),
+      undefined,submissionId,
     );
     if(receipt===null && chatIdRef.current===id){
       setMessages(rows=>rows.filter(row=>row.id!==optimisticId));

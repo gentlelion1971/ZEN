@@ -157,6 +157,9 @@ export function initDb(dataDir: string, requireExisting=false): Database.Databas
       content TEXT NOT NULL, created_at TEXT NOT NULL,
       attachments TEXT NOT NULL DEFAULT '[]'
     );
+    CREATE TABLE IF NOT EXISTS pending_submissions (
+      chat_id TEXT PRIMARY KEY, message_id TEXT UNIQUE NOT NULL, phase TEXT NOT NULL
+    );
     CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, created_at);
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL DEFAULT '',
@@ -278,6 +281,16 @@ export function recoverInterruptedTurns():number{
     const rows=d.prepare("SELECT key,value FROM settings WHERE key GLOB 'active-task:*'").all() as {key:string;value:string}[];
     const update=d.prepare('UPDATE settings SET value=? WHERE key=?');
     let recovered=0;
+    const pending=d.prepare('SELECT chat_id,message_id,phase FROM pending_submissions').all() as {chat_id:string;message_id:string;phase:string}[];
+    for(const item of pending){
+      const last=listMessages(item.chat_id,1)[0];
+      if(last?.id===item.message_id){
+        addMessage(item.chat_id,'assistant',item.phase==='queued'
+          ? 'ZEN restarted before execution. Your message was saved. No action was started.'
+          : 'ZEN restarted during execution. Check any prior effects before retrying. Nothing was replayed.');
+      }
+      finishSubmission(item.message_id);
+    }
     for(const row of rows){
       let task;
       try{task=JSON.parse(row.value);}catch{continue;}
@@ -410,6 +423,7 @@ export function deleteChat(id: string): void {
   d.transaction(()=>{
     d.prepare('DELETE FROM settings WHERE key IN (?,?,?)').run(
       'image-task-v1:'+id,'active-task:'+id,'result-validation:'+id);
+    d.prepare('DELETE FROM pending_submissions WHERE chat_id=?').run(id);
     d.prepare('DELETE FROM messages WHERE chat_id = ?').run(id);
     d.prepare('DELETE FROM chats WHERE id = ?').run(id);
   })();
@@ -469,8 +483,7 @@ export function listMessages(chatId: string, limit = 200): MessageRow[] {
 }
 
 // Prepare the whole attachment set before publishing a visible user turn.
-export function commitSubmission(chatId:string,content:string,prepare:(id:string)=>MessageAttachment[]):MessageRow {
-  const id=newId();
+export function commitSubmission(chatId:string,content:string,prepare:(id:string)=>MessageAttachment[],id=newId()):MessageRow {
   const attachments=prepare(id);
   const createdAt=nowIso();
   const db=getDb();
@@ -478,9 +491,20 @@ export function commitSubmission(chatId:string,content:string,prepare:(id:string
     const row=db.prepare("INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, 'user', ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)")
       .run(id,chatId,content,createdAt,JSON.stringify(attachments),chatId);
     if(row.changes!==1)throw Error('Chat is no longer available.');
+    db.prepare("INSERT INTO pending_submissions(chat_id,message_id,phase) VALUES (?,?,'queued')").run(chatId,id);
     touchChat(chatId);
   })();
   return {id,chatId,role:'user',content,createdAt,attachments};
+}
+
+export function startSubmission(id:string){
+  return getDb().prepare("UPDATE pending_submissions SET phase='running' WHERE message_id=? AND phase='queued'").run(id).changes===1;
+}
+export function finishSubmission(id:string){
+  return getDb().prepare('DELETE FROM pending_submissions WHERE message_id=?').run(id).changes===1;
+}
+export function hasSubmission(chatId:string,id:string){
+  return !!getDb().prepare("SELECT 1 FROM messages WHERE chat_id=? AND id=? AND role='user'").get(chatId,id);
 }
 
 export function addMessage(

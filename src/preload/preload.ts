@@ -360,7 +360,8 @@ const api = {
       text: string,
       attachments?: { filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
       captureId?:string,
-    ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId),
+      submissionId?:string,
+    ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId,submissionId),
     browserState:(chat:string):Promise<BrowserState>=>ipcRenderer.invoke('browser:state',chat),
     browserControl:(chat:string,id:string,command:string):Promise<void>=>ipcRenderer.invoke('browser:control',chat,id,command),
     onBrowserState:(cb:(chat:string,state:BrowserState)=>void)=>{

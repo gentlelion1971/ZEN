@@ -1729,9 +1729,9 @@ function registerIpc(): void {
     closeBrowsers(chatId);
     abortControllers.get(chatId)?.abort();
   });
-  ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string) => {
+  ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string,submissionId?:string) => {
     let accepted:string|null=null;
-    await handleChatSend(chatId,text,'local',attachments,captureId,id=>{accepted=id;});
+    await handleChatSend(chatId,text,'local',attachments,captureId,id=>{accepted=id;},submissionId);
     return accepted;
   });
 
@@ -2325,26 +2325,62 @@ async function handleChatSend(
   attachmentInputs: NewAttachmentInput[] = [],
   captureId?:string,
   onCommitted?:(id:string)=>void,
+  submissionId?:string,
 ): Promise<void> {
-  if(moving||appQuitting||abortControllers.has(chatId)){
-    sendToRenderer('agent:error',chatId,'This chat is busy. Please wait before submitting again.');
+  const receiptId=typeof submissionId==='string'&&/^[a-f0-9-]{36}$/i.test(submissionId)
+    ? 'request-'+createHash('sha256').update(JSON.stringify([chatId,submissionId])).digest('hex') : undefined;
+  if(receiptId&&store.hasSubmission(chatId,receiptId)){
+    onCommitted?.(receiptId);
     return;
   }
+  if(moving||appQuitting||abortControllers.has(chatId)||!turnLane.canSubmit(chatId)){
+    sendToRenderer('agent:error',chatId,'This chat or the local task queue is busy. Please try again.');
+    return;
+  }
+  const selection=()=>JSON.stringify([getSelectedModelId(),store.getSetting('local-only','false'),ollamaBaseUrl()]);
+  const selected=selection();
+  let userMessage:ReturnType<typeof store.commitSubmission>;
+  let preparedDir:string|undefined;
+  try {
+    userMessage=store.commitSubmission(chatId,text,id=>{
+      if(!attachmentInputs.length)return [];
+      const root=dataDir();
+      const dir=chatAttachmentsDir(root,id);
+      fs.mkdirSync(path.dirname(dir),{recursive:true});
+      fs.mkdirSync(dir);
+      preparedDir=dir;
+      return attachmentInputs.map(input=>saveChatAttachment(root,id,input));
+    },receiptId);
+  } catch {
+    if(preparedDir)try{fs.rmSync(preparedDir,{recursive:true,force:true});}catch{logSetup('Incomplete attachment cleanup failed.');}
+    sendToRenderer('agent:error',chatId,'Could not save this message and all its attachments. Check available storage.');
+    return;
+  }
+  onCommitted?.(userMessage.id);
+  const count=attachmentInputs.length;
   const outcome=await turnLane.submit(chatId,async()=>{
-    try{await executeChatSend(chatId,text,source,attachmentInputs,captureId,onCommitted);}
-    finally{abortControllers.delete(chatId);}
+    if(!store.startSubmission(userMessage.id))return;
+    try{
+      if(selection()!==selected){
+        store.addMessage(chatId,'assistant','Model settings changed while waiting. This request was saved without executing.');
+        sendToRenderer('agent:done',chatId);
+        return;
+      }
+      await executeChatSend(chatId,text,source,userMessage,count,captureId);
+    } finally {
+      abortControllers.delete(chatId);
+      store.finishSubmission(userMessage.id);
+    }
   },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'));
-  if(outcome==='cancelled')sendToRenderer('agent:done',chatId);
-  if(outcome==='full')sendToRenderer('agent:error',chatId,'The local task queue is full or this chat is already waiting.');
+  if(outcome!=='finished'){
+    if(store.finishSubmission(userMessage.id))store.addMessage(chatId,'assistant','Stopped before execution. Your message was saved.');
+    sendToRenderer('agent:done',chatId);
+  }
 }
 async function executeChatSend(
-  chatId: string,
-  text: string,
-  source: 'local' | 'remote' | 'wechat' = 'local',
-  attachmentInputs: NewAttachmentInput[] = [],
-  captureId?:string,
-  onCommitted?:(id:string)=>void,
-): Promise<void> {
+  chatId:string,text:string,source:'local'|'remote'|'wechat',
+  userMessage:store.MessageRow,attachmentCount:number,captureId?:string,
+):Promise<void>{
   const turnStartedAt=Date.now();
   startupProbe?.abort();
   const chats = store.listChats(undefined, true);
@@ -2366,7 +2402,7 @@ async function executeChatSend(
   }
   let model = resolved.entry.kind === 'local' ? (resolved.ollamaTag ?? DEFAULT_MODEL) : (resolved.modelName ?? DEFAULT_MODEL);
   let remote =
-    resolved.entry.kind === 'remote' && store.getSetting('local-only','false')!=='true' && !attachmentInputs.length && !store.listMessages(chatId,-1).some(m=>(m.attachments??[]).some(a=>!a.createdFile))
+    resolved.entry.kind === 'remote' && store.getSetting('local-only','false')!=='true' && !attachmentCount && !store.listMessages(chatId,-1).some(m=>(m.attachments??[]).some(a=>!a.createdFile))
       ? {
           label: resolved.entry.label,
           baseUrl: resolved.baseUrl ?? '',
@@ -2391,42 +2427,23 @@ async function executeChatSend(
   // it in Settings, and only then does the orchestrator turn it on for
   // turns that warrant it. Never routes to a remote model — remote is
   // opt-in only, via the model selected in Settings (resolved above).
-  const allPriorMessages = store.listMessages(chatId, -1);
+  const allPriorMessages = store.listMessages(chatId, -1).filter(m=>m.id!==userMessage.id);
   const priorMessages = allPriorMessages.slice(-12);
   const taskKey = `active-task:${chatId}`;
   const previousTask = readActiveTask(store.getSetting(taskKey,''));
-  const hasCurrentAttachment = attachmentInputs.length > 0;
+  const hasCurrentAttachment = attachmentCount > 0;
   const languageKey = `conversation-language:${chatId}`;
   const defaultResponseLanguage = store.getSetting('default-response-language', 'auto');
   let conversationLanguage = store.getSetting(languageKey, '') || (defaultResponseLanguage === 'auto' ? '' : defaultResponseLanguage);
   const originalConversationLanguage = conversationLanguage;
   let imageTask = readImageTask(store.getSetting(imageTaskKey(chatId), ''));
   const lastUser = [...priorMessages].reverse().find(m => m.role === 'user');
-  let userMessage:ReturnType<typeof store.commitSubmission>;
-  let preparedDir:string|undefined;
-  try {
-    userMessage=store.commitSubmission(chatId,text,id=>{
-      if(!attachmentInputs.length)return [];
-      const root=dataDir();
-      const dir=chatAttachmentsDir(root,id);
-      fs.mkdirSync(path.dirname(dir),{recursive:true});
-      fs.mkdirSync(dir);
-      preparedDir=dir;
-      return attachmentInputs.map(input=>saveChatAttachment(root,id,input));
-    });
-  } catch {
-    if(preparedDir)try{fs.rmSync(preparedDir,{recursive:true,force:true});}catch{logSetup('Incomplete attachment cleanup failed.');}
-    abortControllers.delete(chatId);
-    sendToRenderer('agent:error',chatId,'Could not save this message and all its attachments. Check available storage.');
-    return;
-  }
-  onCommitted?.(userMessage.id);
   const savedAttachments=userMessage.attachments;
   logSetup(`Turn started (${userMessage.id}); version ${app.getVersion()}`);
   if(captureId && source==='local'){
     try {
       const capture=cameraTurn.take(captureId,savedAttachments);
-      if(!capture||attachmentInputs.length!==1)throw Error('The photo could not be matched to this capture. Please take it again.');
+      if(!capture||attachmentCount!==1)throw Error('The photo could not be matched to this capture. Please take it again.');
       const question=text.split('\n\n',1)[0];
       if(chat.title==='New chat')store.renameChat(chatId,question.slice(0,48));
       const saved=store.addMessage(chatId,'assistant',capture.answer);
@@ -2494,7 +2511,7 @@ async function executeChatSend(
   let installedForTurn: string[];
   try {
     if(hasCurrentAttachment || allPriorMessages.some(m=>m.attachments.length)){const url=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(url.hostname))throw new Error('Document conversations require a local Ollama endpoint.');}
-    if(savedAttachments.length!==attachmentInputs.length)throw Error('One or more current attachments could not be saved; no partial upload was processed.');
+    if(savedAttachments.length!==attachmentCount)throw Error('One or more current attachments could not be saved; no partial upload was processed.');
     const canRecover=process.platform==='win32' && source==='local' && !chat.projectId &&
       resolved.entry.kind==='local' && localBase(ollamaBaseUrl()) && model && !/cloud/i.test(model);
     try{installedForTurn = directPlan ? [] : await listOllamaModels();}
