@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Windows voice and chat recovery — df70a0e and 47e799e
+
+Windows run 49356946461 passed process isolation and release of the intended executable. It subsequently timed out waiting for Send after a chat switch. Fixed the renderer completion listener to compare the event chat ID and always retire the original stream. 14 stream checks passed. Repeat the installed Windows gate.
+
+Reproduced faster-whisper 1.2.1 failing on PyAV 19.0.0. Version 18.1.0 decoded the synthetic sample. Windows wheel dry run, typecheck and 50 focused checks passed. Managed and frozen paths now share constraints. Routine readiness requires offline synthetic recognition. Missing weights correctly failed the check. Model download returned HTTP 403 here. Speech recognition success, microphone input, packaged installs, rollback and Windows GPU remain unverified. A separate mocked translation check selected the photo for empty, instruction-only and mixed refs.
+
+Next check Windows CI, then continue shared scheduling, verified model provisioning, camera and speech acceptance on native Windows. Keep the Windows-only scope.
+
 ## Windows camera and conversation checkpoint — 7cd5686, 8c1cdc7, ccad0b0
 
 Fast-forwarded feature/zen-integrated-preview through owner requirements ed5a8a5. Run 49291838780 failed in the Windows-only process inspection before force close. The old probe suppressed its cause. The separate 45s inspection deadline and failure code are a mitigation pending Windows evidence. 32 portable installer checks passed.
