@@ -1,3 +1,4 @@
+import {boundSearch,searchSite} from '../browser-search.js';
 // Browser tools: web lookup, web search, form filling/submission, price comparison.
 // Uses Playwright Chromium for page loads and form automation, and the
 // DuckDuckGo Lite page (no API key) for web search.
@@ -451,7 +452,7 @@ export const browserService = {
 
 // Only a user-supplied target in local main chat may start a visible session.
 // No personal profile, remote debugging port or model-supplied commands.
-async function visibleLookup(ctx:ToolContext,url:string,request:string){
+async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string){
   if(!ctx.permissions.canRunBrowser)throw Error('Browser automation is disabled.');
   const target=new URL(url);
   if(target.username||target.password)throw Error('Credentials in URLs are not allowed.');
@@ -486,7 +487,8 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
     ctx.signal?.throwIfAborted();
     ctx.onProgress?.('Checking the page address, title and visible text.');
     await session.checkpoint();
-    const data=await navigateVisible(session.context,url,session.signal,session);
+    const landing=await navigateVisible(session.context,url,session.signal,session);
+    const data=query?await searchSite(session,query,ctx.onProgress):landing;
     session.finish();
     return data;
   }catch(error){session.close();throw error;}
@@ -497,17 +499,17 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Never clicks or submits. Use fresh refs after each observation.',
-    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect']},ref:{type:'string'}},additionalProperties:false},
+    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Use next for the declared next results page only when comparing multiple listings. No arbitrary clicks or form submission. Use fresh refs after each observation.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next']},ref:{type:'string'}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
-      if(typeof action!=='string'||!['read','up','down','inspect'].includes(action)||
+      if(typeof action!=='string'||!['read','up','down','inspect','next'].includes(action)||
          (action==='inspect'?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
          ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>k!=='action'&&k!=='ref'))
         return {ok:false,error:'This turn cannot read the browser page.'};
       try{
-        ctx.onProgress?.(action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        ctx.onProgress?.(action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
         return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined)};
       }catch{return {ok:false,error:'The page changed or is no longer available.'};}
     }
@@ -536,8 +538,11 @@ export const browserTools: ToolDefinition[] = [
       if (urlError) return { ok: false, error: urlError };
       try {
         const request=ctx.browserRequest;
+        if(args.siteQuery!==undefined&&(!request||literals?.length!==1||url!==literals[0]))
+          return {ok:false,error:'Site search needs one explicit address.'};
+        const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url);
         const data=request && /https?:\/\//i.test(request)
-          ? await visibleLookup(ctx,url,request)
+          ? await visibleLookup(ctx,url,request,query)
           : await browserService.fetchPageText(url);
         return { ok: true, data };
       } catch (error) {

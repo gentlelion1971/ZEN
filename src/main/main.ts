@@ -3404,6 +3404,10 @@ async function handleChatSend(
       permissions,
       messages,
       currentRequest: text,
+      allowSiteSearch:process.platform==='win32'&&source==='local'&&!remote&&!chat.projectId&&
+        kind==='web'&&permissions.canRunBrowser&&permissions.canBrowseWeb&&
+        (semantic.intent==='action'||semantic.intent==='correction')&&
+        (text.match(/https?:\/\//ig)?.length===1),
       pageReader:()=>{
         const session=browserState(chatId);
         return session?.mode==='idle'&&kind==='web'?currentPageTool(chatId,session.id):undefined;

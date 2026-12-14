@@ -132,6 +132,7 @@ export function buildSystemPrompt(
 import { parseNativeAction } from './native-action.js';
 export interface AgentRunOptions {
   browserRequest?:string;
+  allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
   model: string;
@@ -192,6 +193,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
   const tools=toOllamaTools(opts.tools);
+  if(opts.allowSiteSearch&&opts.browserRequest&&!opts.remote){
+    const lookup=tools.find(tool=>tool.function.name==='web_lookup');
+    if(lookup){
+      lookup.function.description='Read the exact URL provided by the user. For an explicit search on that site include siteQuery, a public search phrase quoted verbatim from the request. Never include private or sensitive information.';
+      lookup.function.parameters={type:'object',properties:{siteQuery:{type:'string',maxLength:120}},additionalProperties:false};
+    }
+  }
   const catalog=localToolCatalog(tools);
   let discoverySteps=0;
   let readingPage=false;
@@ -325,6 +333,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
         opts.signal?.throwIfAborted();
         const args = call.function.arguments ?? {};
+        if(def.name==='web_lookup'&&args.siteQuery!==undefined&&!opts.allowSiteSearch)
+          return {kind:'completed',value:'I could not verify a site search request. No search ran.'};
         const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};

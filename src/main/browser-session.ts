@@ -1,3 +1,4 @@
+import {nextResults} from './browser-search.js';
 import {productObservations} from './product-observations.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
@@ -41,6 +42,14 @@ export class BrowserSession {
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
+      if(action==='next'){
+        session.references.clear();
+        try{return await nextResults(session,expected);}
+        catch(error){
+          if(session.context.pages()[0]?.url()!==expected)session.close();
+          throw error;
+        }
+      }
       const activePage=()=>{
         const pages=session.context.pages();
         if(pages.length!==1||pages[0].url()!==expected)throw Error('The active browser page changed.');
