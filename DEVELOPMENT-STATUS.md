@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows drive choice (984d3d9)
+
+Settings can override automatic placement before installation using the protected fixed secondary NTFS drive selector. Changing drives restarts ZEN and leaves provider-owned Ollama and private files in place. Installed shared resource groups block switching until a verified transfer is available. Typecheck, installer syntax, 42 focused checks, 151 application and 19 runtime checks passed. Simulated selection verified busy rejection, policy rollback on a locked rename, successful selection and refusal with installed assets. Next verify real Windows ACLs and restart, implement populated-cache relocation and verify provider ownership. Release still requires real inference and desktop effects.
+
 ## Windows P0 storage (70223fd)
 
 Settings now reports bytes copied per model set, verification and cache reuse. Cache identity is checked before publishing, persisting policy and cleaning failed staging. Cleanup retries transient locks. Typecheck, 42 focused checks and main build passed. Two synthetic profile transfers with mocked volume selection showed byte totals, cached file reuse and private recording retention. Next verify real NTFS lock recovery, interrupted transfer and storage location overrides. Windows release remains blocked on those checks and real model and desktop acceptance.
