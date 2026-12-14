@@ -1,5 +1,7 @@
 # Release blockers
 
+- Visible MCP lookup currently closes after one explicit URL. Same-origin read restrictions can limit dynamic pages. Persistent shopping, pause and takeover, full browser selection, Windows sandbox launch and site-level verification remain open.
+
 - Orchestrator V2 still needs real multilingual model comparisons, durable action recovery and visible browser shopping acceptance. Inventory matches identify candidate Ollama stores only. External service relocation, nonportable runtime migration and NTFS recovery remain open.
 
 - Windows console flashes, foreground targeting and actual Edge navigation require native observation. Launch success cannot verify a page load. The Linux GIO fixture checks argument delivery only.

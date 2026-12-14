@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows visible lookup — f020e0c
+
+Integrated a narrow, in-process Microsoft Playwright MCP navigation path for explicit local web lookups. The existing bundled engine passed a real Chromium loopback exercise in a virtual display. The integrated adapter verified title, address, readable text, 404 rejection and pre-cancellation. Main build and 88 focused checks passed. See docs/UPSTREAM-INTEGRATION.md for the separate fixture limitations. Previous checkpoint ec15ed7 passed GitHub Windows NSIS installation and packaged fixture checks including conflicting drawing proposals (run 49285425013).
+
+Next implement bounded persistent scoped observations and user controls, then exercise the live shopping workflow and real local inference. This lookup currently closes after reading one page. Windows Edge and Chrome sandboxing, provider migration, desktop effects and final release evidence remain open.
+
 ## Windows Orchestrator V2 — 4abb9ca and f47b913
 
 Integrated the intent of 1075c08 and dd0375b after reviewing both patches. Automatic planning prioritizes the selected local tag, Settings exposes the independent Front Desk choice, and conflicting image proposals end without approval or provisioning. The direct navigation schema now binds the user's single URL locally. Repeated discovery and failed calls are bounded. HTTP 400 responses use sanitized categories. Result Validator remains independent. Merged develop 841122a (same patch as d16b541) and owner instructions 8f896f9.
