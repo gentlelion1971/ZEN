@@ -2361,6 +2361,13 @@ async function handleChatSend(
   const outcome=await turnLane.submit(chatId,async()=>{
     if(!store.startSubmission(userMessage.id))return;
     try{
+      if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
+        const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
+        store.addMessage(chatId,'assistant',reply);
+        sendToRenderer('agent:token',chatId,reply);
+        sendToRenderer('agent:done',chatId);
+        return;
+      }
       if(selection()!==selected){
         store.addMessage(chatId,'assistant','Model settings changed while waiting. This request was saved without executing.');
         sendToRenderer('agent:done',chatId);
@@ -2854,7 +2861,15 @@ async function executeChatSend(
           if(a){
             const fullPath=a.createdFile?(isInsideOutputFolder(a.storedPath)?a.storedPath:null):resolveChatAttachmentPath(dataDir(),a.storedPath);
             if(!fullPath)throw new Error('Invalid attachment reference');
-            doc=await readDocument(fullPath,controller.signal,(label)=>recordTaskEvent('Extracted '+label));
+            doc=await readDocument(fullPath,controller.signal,(label)=>recordTaskEvent('Extracted '+label),{
+              expectedHash:a.sha256,
+              prepareVision:a.kind==='image'&&source==='local'&&!chat.projectId ? async()=>{
+                controller.signal.throwIfAborted();
+                if(!localBase(ollamaBaseUrl()))throw Error('Image analysis requires local Ollama.');
+                const manager=getVisionDownloadManager();
+                if(!await manager.readyOnDemand(180000))throw Error(visionNotReadyMessage(manager.status));
+              }:undefined,
+            });
             if(a.sha256 && a.sha256!==doc.sha256)throw new Error('Original file checksum mismatch');
             const manifestDir=path.join(dataDir(),'document-index');
             await fs.promises.mkdir(manifestDir,{recursive:true});

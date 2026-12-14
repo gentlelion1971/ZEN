@@ -753,8 +753,9 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const submitting=useRef(new Set<string|null>());
   const send = async (text: string) => {
     const trimmed=text.trim();
-    const fullText=trimmed || (uploads.length?'Please read and describe the attached files.':'');
-    if(!fullText||busy||uploading||uploadLock.current||submitting.current.has(chatId)||cameraOpen)return;
+    const imagesOnly=uploads.length>0&&uploads.every(u=>u.attachment?.mimeType.startsWith('image/'));
+    const fullText=trimmed || (uploads.length&&!imagesOnly?'Please read and describe the attached files.':'');
+    if((!fullText&&!imagesOnly)||busy||uploading||uploadLock.current||submitting.current.has(chatId)||cameraOpen)return;
     submitting.current.add(chatId);
     let id=chatId;
     const epoch=draftEpoch.current;

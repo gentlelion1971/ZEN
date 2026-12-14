@@ -155,7 +155,7 @@ async function getWorker(): Promise<Worker> {
 
 /** Extract the printed text of an image file, plus tesseract's confidence
  *  (0-100). Returns full text with original extracted whitespace. */
-export async function recognizeImage(imagePath: string): Promise<{ text: string; confidence: number }> {
+export async function recognizeImage(imagePath: string | Buffer): Promise<{ text: string; confidence: number }> {
   const worker = await getWorker().catch((error: unknown) => {
     cachedWorker = null;
     throw error;

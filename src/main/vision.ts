@@ -247,7 +247,7 @@ export interface VisionResult {
  *  no vision capability, and the model answers as though nothing was
  *  attached. That is caught by the capability check in
  *  getInstalledVisionModel and by the refusal retry below.) */
-async function callVisionOnce(model: string, base64: string, prompt: string): Promise<string> {
+async function callVisionOnce(model: string, base64: string, prompt: string, signal?:AbortSignal): Promise<string> {
   let res: Response;
   try {
     res = await fetch(`${ollamaBaseUrl()}/api/chat`, {
@@ -265,7 +265,8 @@ async function callVisionOnce(model: string, base64: string, prompt: string): Pr
         stream: false,
         think: false,
       }),
-      signal: AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS),
+      redirect:'error',
+      signal: signal?AbortSignal.any([signal,AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS)]):AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS),
     });
   } catch (e) {
     // Fetch aborted by the timeout, or the connection dropped: plain
@@ -290,20 +291,21 @@ async function callVisionOnce(model: string, base64: string, prompt: string): Pr
   return (data.message?.content ?? '').trim();
 }
 
-export async function describePhoto(photoPath: string, prompt: string): Promise<VisionResult> {
+export async function describePhoto(photoPath: string, prompt: string, input?:{bytes:Buffer;signal?:AbortSignal}): Promise<VisionResult> {
   const model = await getInstalledVisionModel();
   if (!model) throw new VisionNotReadyError();
-  const base64 = fs.readFileSync(photoPath).toString('base64');
+  input?.signal?.throwIfAborted();
+  const base64 = (input?.bytes??fs.readFileSync(photoPath)).toString('base64');
   // A vision-dead model answers "you have not provided a photo" even
   // though the image was attached — retry once with the image
   // re-attached (a transient drop), then fall back to OCR text only
   // and NEVER pass the refusal through as the answer.
-  let description = await callVisionOnce(model, base64, prompt);
+  let description = await callVisionOnce(model, base64, prompt,input?.signal);
   let visionRefused = false;
   if (isVisionRefusal(description)) {
-    logSetup(`Vision model ${model} refused the photo ("${description.slice(0, 80)}") — retrying once with the image re-attached.`);
+    logSetup(`Vision model ${model} refused the photo — retrying once with the image re-attached.`);
     try {
-      description = await callVisionOnce(model, base64, prompt);
+      description = await callVisionOnce(model, base64, prompt,input?.signal);
     } catch (e) {
       // The retry itself failed: treat it as a refusal, not a crash —
       // the OCR fallback below still answers from the photo's text.
@@ -327,7 +329,8 @@ export async function describePhoto(photoPath: string, prompt: string): Promise<
   // data, a broken OCR worker, or a slow worker still returns the
   // vision description, with empty OCR text.
   let ocrText = '';
-  if (visionRefused) {
+  input?.signal?.throwIfAborted();
+  if (visionRefused && !input) {
     try {
       ocrText = (await withTimeout(recognizeImage(photoPath), VISION_OCR_TIMEOUT_MS)).text;
     } catch {
