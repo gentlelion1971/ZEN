@@ -1,6 +1,6 @@
 # Release blockers
 
-- Visible MCP lookup currently closes after one explicit URL. Same-origin read restrictions can limit dynamic pages. Persistent shopping, pause and takeover, full browser selection, Windows sandbox launch and site-level verification remain open.
+- Visible sessions are isolated in memory and expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and multi-page interaction remain open.
 
 - Orchestrator V2 still needs real multilingual model comparisons, durable action recovery and visible browser shopping acceptance. Inventory matches identify candidate Ollama stores only. External service relocation, nonportable runtime migration and NTFS recovery remain open.
 

@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows browser controls — 00280ea and e985d78
+
+Per-chat isolated windows can remain open for same-origin follow-ups for five minutes. Pause, Take over, Resume and Stop browser are wired through the chat UI. A scoped web_current_page tool refreshes verified visible text for recent or task-scoped local web follow-ups. It refuses changed addresses, stale sessions and cross-chat reads. Sessions are in memory, with same-origin GET/HEAD restrictions. No personal browser profile is used.
+
+Typecheck, 88 focused checks on the controls and 151 application plus 19 runtime checks passed. Real headed Chromium loopback using a temporary virtual display exercised pause, takeover, resume, fresh observations, same-site reuse, stale sessions, changed URL rejection and stop. This used the container fixture with Chromium sandbox disabled. Windows production keeps sandboxing enabled. Next verify packaged controls and real model routing, implement bounded action references and multi-page comparison, then finish Windows storage and recovery gates.
+
 ## Front Desk selection and benchmark — 4e376b1, 39d2e4a
 
 The passive Windows startup probe now checks the chosen tag. Local planning with an explicit selection cannot silently escalate to another tag. Automatic retains installed fallback candidates. The benchmark uses localTurn for warm calls and reports p50/p95, unrelated proposals and failures. Typecheck and 58 focused checks passed. The live command found no Ollama service at localhost port 11434. Next run node scripts/benchmark-local.mjs --installed 20 on a provisioned Windows runner. It checks the four requested installed candidates without pulling weights. This arithmetic benchmark alone cannot measure broader task quality. Continue browser controls, real multilingual task evaluation and the outstanding release gates.
