@@ -41,9 +41,53 @@ function selector(){
 
 function savePolicy(selected=legacy){
   if(!policyFile)return;
-  const tmp=policyFile+'.'+process.pid+'.'+Date.now()+'.tmp';
+  const tmp=policyFile+'.'+randomUUID()+'.tmp';
   fs.writeFileSync(tmp,JSON.stringify({root,cacheId,approved,legacy:[...selected]}),{flag:'wx',mode:0o600,flush:true});
-  fs.renameSync(tmp,policyFile);
+  try{fs.renameSync(tmp,policyFile);}
+  catch(error){
+    try{fs.unlinkSync(tmp);}catch{/* Preserve the original publication error. */}
+    throw error;
+  }
+}
+
+async function selectRoot(savedRoot?:string,drive=''){
+  const powershell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+  const result=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(selector(),'utf16le').toString('base64')],
+    {windowsHide:true,timeout:10000,env:{...process.env,ZEN_REQUESTED_DRIVE:drive,ZEN_SAVED_ROOT:savedRoot||''}}).catch(()=>null);
+  return result?.stdout.toString().trim();
+}
+
+// An installed runtime may contain absolute paths. Never redirect an active
+// cache or migrate provider-owned files as a side effect of drive selection.
+export async function chooseResourceDrive(drive:string,privateDir:string,idle:()=>boolean){
+  if(!policyFile||process.platform!=='win32'||!/^([a-z]):\\$/i.test(drive))
+    throw Error('Choose a local Windows drive.');
+  const selected=await selectRoot(undefined,drive);
+  if(!selected||path.win32.parse(selected).root.toLowerCase()!==drive.toLowerCase())
+    throw Error('Choose a writable fixed NTFS drive other than the system drive with at least 12 GiB free.');
+  if(!idle())throw Error('Wait for active work to finish.');
+  if(selected===root)return false;
+  if(root && cacheId)verifyCache(root,cacheId);
+  const previous=new Set(legacy);
+  for(const group of groups){
+    if(root && fs.existsSync(path.join(root,group))){
+      const location=path.join(root,group);
+      if(!fs.lstatSync(location).isDirectory()||fs.readdirSync(location).length)
+        throw Error('The current drive contains installed resources. Keep it connected. Changing drives requires verified migration.');
+    }
+    if(!root){
+      const folder=path.join(privateDir,group);
+      const paths=group==='voice'?['python','models'].map(name=>path.join(folder,name)):[folder];
+      if(paths.some(dir=>fs.existsSync(dir)&&fs.readdirSync(dir).length>0))previous.add(group);
+    }
+  }
+  const id=verifyCache(selected);
+  const old={root,cacheId};
+  root=selected;
+  cacheId=id;
+  try{savePolicy(previous);}catch(error){root=old.root;cacheId=old.cacheId;throw error;}
+  for(const group of previous)legacy.add(group);
+  return true;
 }
 
 export async function initializeResources(profile:string,privateDir:string,confirm:NonNullable<typeof confirmDisk>){
@@ -59,10 +103,7 @@ export async function initializeResources(profile:string,privateDir:string,confi
     if(saved?saved.legacy?.includes(group):existing)legacy.add(group);
   }
   if(saved && !saved.root && approved)return;
-  const powershell=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  const result=await promisify(execFile)(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(selector(),'utf16le').toString('base64')],
-    {windowsHide:true,timeout:10000,env:{...process.env,ZEN_SAVED_ROOT:saved?.root||''}}).catch(()=>null);
-  const selected=result?.stdout.toString().trim();
+  const selected=await selectRoot(saved?.root);
   if(saved?.root && selected!==saved.root)throw Error('Reconnect the ZEN resource drive and check folder permissions. The saved location was preserved.');
   root=selected||undefined;
   if(root){
@@ -74,7 +115,7 @@ export async function initializeResources(profile:string,privateDir:string,confi
 export function resourceDir(privateDir:string,group:Group){
   return path.join(root && !legacy.has(group)?root:privateDir,group);
 }
-export function resourceInfo(){return {root,legacy:[...legacy]};}
+export function resourceInfo(){return {root,legacy:[...legacy],canChooseDrive:!!policyFile && process.platform==='win32'};}
 
 export async function checkResourceSpace(folder:string,bytes:number){
   if(!confirmDisk)return;

@@ -305,6 +305,7 @@ const api = {
       ipcRenderer.invoke('data:info'),
     suggest: (): Promise<string> => ipcRenderer.invoke('data:suggest'),
     pickFolder: (): Promise<string | null> => ipcRenderer.invoke('data:pick-folder'),
+    chooseResourceDrive: (): Promise<void> => ipcRenderer.invoke('data:choose-resource-drive'),
     separateModels: (): Promise<number> => ipcRenderer.invoke('data:separate-models'),
     openOutput: (): Promise<string> => ipcRenderer.invoke('data:open-output'),
     move: (target: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('data:move', target),

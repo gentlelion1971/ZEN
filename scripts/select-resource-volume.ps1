@@ -8,6 +8,7 @@ $drives=[IO.DriveInfo]::GetDrives() | Where-Object {
 } | Sort-Object AvailableFreeSpace -Descending
 foreach($disk in $drives){
   try {
+    if($env:ZEN_REQUESTED_DRIVE -and ($disk.Name -ne $env:ZEN_REQUESTED_DRIVE -or $disk.AvailableFreeSpace -lt 12GB)){continue}
     $target=[IO.Path]::Combine($disk.Name,$name)
     if($env:ZEN_SAVED_ROOT -and $env:ZEN_SAVED_ROOT -ne $target){continue}
     if(![IO.Directory]::Exists($target)){

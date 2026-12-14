@@ -85,7 +85,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
    *  opens). */
-  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{root?:string;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
+  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{root?:string;canChooseDrive?:boolean;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
   const [dataMoveBusy, setDataMoveBusy] = useState(false);
   const [dataMoveProgress, setDataMoveProgress] = useState<{ copiedBytes: number; totalBytes: number; currentFile: string } | null>(null);
   const [dataMoveMsg, setDataMoveMsg] = useState('');
@@ -1353,6 +1353,12 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataInfo.resources.legacy.length>0 && ' · Still in your profile — '+dataInfo.resources.legacy.join(', ')}
         </p>}
         <p className="muted">ZEN reuses these files across upgrades for this Windows account. Ollama manages its own models separately.</p>
+        {dataInfo?.resources?.canChooseDrive && <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
+          setDataMoveBusy(true);setDataMoveMsg('');
+          try{await window.agent.data.chooseResourceDrive();}
+          catch(e){setDataMoveMsg(String(e));}
+          finally{setDataMoveBusy(false);}
+        }}>Choose drive before installing models…</button>}
         {dataInfo?.resources?.root && dataInfo.resources.legacy.some(group=>['image','voice','ocr'].includes(group)) &&
           <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
             if(!window.confirm('Copy verified picture, voice and OCR models to '+dataInfo.resources?.root+'? Original files are retained. Recordings and private files stay in the profile.'))return;

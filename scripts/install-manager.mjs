@@ -304,7 +304,7 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
      const script=fs.readFileSync(path.join(source,'scripts','select-resource-volume.ps1'),'utf8');
      const saved=json(path.join(process.env.APPDATA||os.homedir(),'ZEN','resource-location.json'));
      if(saved?.approved && !saved.root)return {ready:false,reason:'Saved system disk preference preserved. Continue setup in ZEN.'};
-     const shared=probe('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{ZEN_SAVED_ROOT:saved?.root||''});
+     const shared=probe('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{ZEN_REQUESTED_DRIVE:'',ZEN_SAVED_ROOT:saved?.root||''});
      if(!shared||!path.isAbsolute(shared))return {ready:false,reason:'No verified secondary resource volume. Continue in ZEN to choose whether to use the system disk.'};
      modelDir=path.join(shared,'ollama','models');
    }

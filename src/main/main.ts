@@ -1,4 +1,4 @@
-import {type ResourceCatalog,importResources,initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
+import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive, identifyProfile, verifyProfile } from './profile-migration.js';
@@ -1562,6 +1562,22 @@ function registerIpc(): void {
     try{return await performDataMove(target);}finally{moving=false;}
   });
 
+  ipcMain.handle('data:choose-resource-drive',async()=>{
+    if(process.platform!=='win32'||moving||abortControllers.size||imageSetupPromise)
+      throw Error('Wait for active work to finish before changing drives.');
+    moving=true;
+    try{
+      const choice=await dialog.showOpenDialog({title:'Choose a drive for ZEN models',properties:['openDirectory']});
+      if(choice.canceled||!choice.filePaths.length)return;
+      const drive=path.parse(choice.filePaths[0]).root;
+      const confirm=await dialog.showMessageBox({type:'question',message:'Use '+drive+' for ZEN resources and restart?',
+        detail:'ZEN uses a protected folder at the drive root. The selected folder itself stays untouched. Private files and Ollama models stay in place.',
+        buttons:['Cancel','Use drive and restart'],defaultId:0,cancelId:0});
+      if(confirm.response!==1)return;
+      if(abortControllers.size||imageSetupPromise)throw Error('Wait for active work to finish.');
+      if(await chooseResourceDrive(drive,dataDir(),()=>!abortControllers.size&&!imageSetupPromise)){app.relaunch();app.quit();}
+    }finally{moving=false;}
+  });
   ipcMain.handle('data:separate-models',async()=>{
     const {root,legacy}=resourceInfo();
     if(!root || moving || abortControllers.size || imageSetupPromise)
