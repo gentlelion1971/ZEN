@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows storage recovery — missing or replaced drives
+
+Windows startup requires an existing nonempty database at a configured private location, with SQLite create disabled. Retry reloads the saved paths without requiring restart. New Windows imports and moves bind the pointer to a profile marker. A protected cache marker guards against drive-letter reuse. Older unmarked private profiles retain compatibility and cannot establish identity from a marker. Typecheck and 28 selected checks passed, plus 151 application and 19 runtime checks before the private marker change. A synthetic replacement folder was rejected and the original accepted. Native drive removal, ACL changes, and full restart require Windows verification.
+
 ## Windows Settings — storage visibility and verified separation
 
 Settings shows shared, private and generated output locations, including measured output and cache sizes and free space. Separate existing models copies recognized compatible picture, Piper and OCR assets to the protected cache with file progress. Originals retained. Verified npm build and 160 selected checks with cached OCR data, plus synthetic two-profile reuse. Still open: physical Windows ACL and migration verification, user-selected alternate cache drives, output relocation with preserved links, independent Ollama relocation, and remaining phases 3–9.

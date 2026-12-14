@@ -1,7 +1,7 @@
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
-import { previousProfiles, importProfile, ProfileAlreadyActive } from './profile-migration.js';
+import { previousProfiles, importProfile, ProfileAlreadyActive, identifyProfile, verifyProfile } from './profile-migration.js';
 import { ActionEvidence } from './action-evidence.js';
 import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
@@ -103,6 +103,7 @@ import {
 
 import {
   DATA_LOCATION_FILE,
+  readDataLocation,
   computeDirSizeAsync,
   copyDirWithProgress,
   defaultDataDir,
@@ -1476,7 +1477,8 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
       if(db.pragma('quick_check',{simple:true})!=='ok')throw Error('Copied database failed its integrity check.');
     } finally { db.close(); }
     const tmp=path.join(defaultDir,'location-'+process.pid+'-'+Date.now()+'.tmp');
-    fs.writeFileSync(tmp,JSON.stringify({dataDir:dest,movedFrom:current,movedAt:new Date().toISOString()}),
+    const profileId=process.platform==='win32'?identifyProfile(dest):undefined;
+    fs.writeFileSync(tmp,JSON.stringify({dataDir:dest,profileId,movedFrom:current,movedAt:new Date().toISOString()}),
       {flag:'wx',mode:0o600,flush:true});
     fs.renameSync(tmp,path.join(defaultDir,DATA_LOCATION_FILE));
     // Preserve the prior profile for rollback. Never recursively erase
@@ -3617,17 +3619,37 @@ if (ownsProfile) void app.whenReady().then(async () => {
     } catch (e) { console.warn('Using default data folder:',String(e)); }
   }
   if(process.platform==='win32' && !app.commandLine.hasSwitch('user-data-dir')){
-    if(fs.existsSync(path.join(defaultDir,DATA_LOCATION_FILE))){
-      if(resolveDataDir(defaultDir)===defaultDir){
-        dialog.showErrorBox('ZEN private data unavailable','Reconnect the saved data drive or restore its permissions, then restart ZEN. No replacement profile was created.');
-        app.quit();return;
+    for(;;){
+      try {
+        const pointer=path.join(defaultDir,DATA_LOCATION_FILE);
+        const configured=fs.lstatSync(pointer,{throwIfNoEntry:false});
+        const location=configured?readDataLocation(defaultDir):null;
+        if(configured && (!configured.isFile() || !location))
+          throw Error('The saved private data location could not be read.');
+        const folder=location?.dataDir??defaultDir;
+        if(location){
+          if(location.profileId!==undefined)verifyProfile(folder,location.profileId);
+          const file=path.join(folder,'local-agent.db');
+          const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+          if(!stat?.isFile() || stat.size===0)
+            throw Error('The saved private database is unavailable in '+folder+'. No replacement was created.');
+        }
+        cachedDataDir=folder;
+        if(!storageReady)await prepareStorage(folder);
+        store.initDb(folder,!!location);
+        break;
+      } catch(error){
+        store.closeDb();
+        storageReady=false;
+        cachedDataDir=null;
+        const result=await dialog.showMessageBox({type:'warning',title:'ZEN storage',
+          message:'ZEN could not open the saved storage location.',
+          detail:(error instanceof Error?error.message:String(error))+'\nReconnect the original drive or restore access, then retry. Your saved paths were kept.',
+          buttons:['Retry','Quit'],defaultId:0,cancelId:1});
+        if(result.response!==0){app.quit();return;}
       }
     }
-    try {
-      if(!storageReady)await prepareStorage(dataDir());
-    } catch(error){dialog.showErrorBox('ZEN resource storage',String(error));app.quit();return;}
-  }
-  store.initDb(dataDir());
+  }else store.initDb(dataDir());
   setProcessDiagnosticsSink(event=>logSetup('Process '+JSON.stringify(event)));
   logSetup(`Runtime started; version ${app.getVersion()}; pid ${process.pid}`);
   if (bootstrap && store.getSetting('setupComplete')!=='true') {

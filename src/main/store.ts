@@ -139,11 +139,11 @@ function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function initDb(dataDir: string): Database.Database {
+export function initDb(dataDir: string, requireExisting=false): Database.Database {
   dataDirPath = dataDir;
-  fs.mkdirSync(dataDir, { recursive: true });
+  if(!requireExisting)fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'local-agent.db');
-  db = new Database(file);
+  db = new Database(file,{fileMustExist:requireExisting});
   db.pragma('journal_mode = WAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

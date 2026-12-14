@@ -1,10 +1,25 @@
 // The only runtime adapter that recognizes earlier profile names.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const database = 'local-agent.db';
 const pointer = 'data-location.json';
+const profileMarker='.zen-profile-id';
+export function identifyProfile(folder:string){
+  const profileId=randomUUID();
+  const temp=path.join(folder,profileId+'.tmp');
+  fs.writeFileSync(temp,profileId,{flag:'wx',flush:true,mode:0o600});
+  fs.renameSync(temp,path.join(folder,profileMarker));
+  return profileId;
+}
+export function verifyProfile(folder:string,expected:string){
+  const marker=path.join(folder,profileMarker);
+  const stat=fs.lstatSync(marker,{throwIfNoEntry:false});
+  if(!stat?.isFile() || stat.size!==36 || fs.readFileSync(marker,'utf8')!==expected)
+    throw Error('The private folder does not match this profile. Reconnect the original drive.');
+}
+
 const profiles = ['OpenBuddy', 'local-agent-app', 'openbuddy'];
 const volatile = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
   'SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort', pointer]);
@@ -82,10 +97,11 @@ export async function importProfile(source: string, current: string, checkDataba
     if (JSON.stringify(files) !== JSON.stringify(inventory(source))) throw Error('Profile changed during import');
     checkDatabase(path.join(stage, database));
     if (fs.existsSync(path.join(current, database))) throw new ProfileAlreadyActive();
+    const profileId=process.platform==='win32'?identifyProfile(stage):undefined;
     const fd = fs.openSync(temp, 'wx', 0o600);
     ownsTemp = true;
     try {
-      fs.writeFileSync(fd, JSON.stringify({dataDir: stage, migratedAt: new Date().toISOString()}));
+      fs.writeFileSync(fd, JSON.stringify({dataDir: stage, profileId, migratedAt: new Date().toISOString()}));
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     // Preserve atomic no-overwrite publication even with older ZEN processes.

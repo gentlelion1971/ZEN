@@ -43,6 +43,7 @@ export function defaultDataDir(): string {
 }
 
 export interface DataLocation {
+  profileId?: string;
   dataDir: string;
   movedFrom?: string;
   movedAt?: string;

@@ -2,6 +2,7 @@
 // No account data, generated content or provider-owned Ollama stores live here.
 import fs from 'node:fs';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {digest} from './profile-migration.js';
 import {execFile} from './background-process.js';
@@ -10,6 +11,20 @@ type Group='image'|'voice'|'ocr'|'gui-runtime';
 const groups:Group[]=['image','voice','ocr','gui-runtime'];
 const GiB=1024**3;
 let root:string|undefined;
+let cacheId:string|undefined;
+
+function verifyCache(folder:string,expected?:string){
+  const marker=path.join(folder,'.zen-cache-id');
+  if(!expected && !fs.existsSync(marker)){
+    fs.writeFileSync(marker,randomUUID(),{flag:'wx',flush:true,mode:0o600});
+  }
+  const stat=fs.lstatSync(marker);
+  if(!stat.isFile()||stat.size!==36)throw Error('The resource folder identifier is invalid.');
+  const actual=fs.readFileSync(marker,'utf8');
+  if(!/^[0-9a-f-]{36}$/i.test(actual) || (expected && expected!==actual))
+    throw Error('The saved drive letter now points to a different resource folder. Reconnect the original drive.');
+  return actual;
+}
 let policyFile:string|undefined;
 let approved=false;
 let pendingConsent:Promise<boolean>|undefined;
@@ -26,12 +41,13 @@ function selector(){
 function savePolicy(selected=legacy){
   if(!policyFile)return;
   const tmp=policyFile+'.'+process.pid+'.'+Date.now()+'.tmp';
-  fs.writeFileSync(tmp,JSON.stringify({root,approved,legacy:[...selected]}),{flag:'wx',mode:0o600,flush:true});
+  fs.writeFileSync(tmp,JSON.stringify({root,cacheId,approved,legacy:[...selected]}),{flag:'wx',mode:0o600,flush:true});
   fs.renameSync(tmp,policyFile);
 }
 
 export async function initializeResources(profile:string,privateDir:string,confirm:NonNullable<typeof confirmDisk>){
   legacy.clear();
+  root=undefined;cacheId=undefined;
   policyFile=path.join(profile,'resource-location.json');
   confirmDisk=confirm;
   const saved=fs.existsSync(policyFile)?JSON.parse(fs.readFileSync(policyFile,'utf8')):undefined;
@@ -48,7 +64,10 @@ export async function initializeResources(profile:string,privateDir:string,confi
   const selected=result?.stdout.toString().trim();
   if(saved?.root && selected!==saved.root)throw Error('Reconnect the ZEN resource drive and check folder permissions. The saved location was preserved.');
   root=selected||undefined;
-  if(root && !saved?.root)savePolicy();
+  if(root){
+    cacheId=verifyCache(root,saved?.cacheId);
+    if(!saved?.cacheId)savePolicy();
+  }
 }
 
 export function resourceDir(privateDir:string,group:Group){
@@ -58,6 +77,9 @@ export function resourceInfo(){return {root,legacy:[...legacy]};}
 
 export async function checkResourceSpace(folder:string,bytes:number){
   if(!confirmDisk)return;
+  if(root && cacheId && folder.toLowerCase().startsWith(root.toLowerCase())){
+    verifyCache(root,cacheId);
+  }
   let parent=folder;
   while(!fs.existsSync(parent)){
     const next=path.dirname(parent);
