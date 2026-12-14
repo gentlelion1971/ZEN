@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows P0 storage (70223fd)
+
+Settings now reports bytes copied per model set, verification and cache reuse. Cache identity is checked before publishing, persisting policy and cleaning failed staging. Cleanup retries transient locks. Typecheck, 42 focused checks and main build passed. Two synthetic profile transfers with mocked volume selection showed byte totals, cached file reuse and private recording retention. Next verify real NTFS lock recovery, interrupted transfer and storage location overrides. Windows release remains blocked on those checks and real model and desktop acceptance.
+
 ## Windows phase 3 — semantic recall (b255642)
 
 After a same-chat search miss, local chat can select one exchange by meaning from up to 24 previews within the last 80 rows and the model budget. Selection and answer share a 15-second deadline without tools. Standalone turns bypass recall. Typecheck, 48 focused checks, main build and 151 application plus 19 runtime checks passed. A simulated English-to-Chinese lookup recovered the selected pair and rejected three invalid or absent references. Real multilingual accuracy and timing remain unverified. Next measure recall on Windows with Ollama, verify desktop effects and exercise storage migration and recovery on the packaged installer. Release remains blocked.
