@@ -305,6 +305,8 @@ const api = {
       ipcRenderer.invoke('data:info'),
     suggest: (): Promise<string> => ipcRenderer.invoke('data:suggest'),
     pickFolder: (): Promise<string | null> => ipcRenderer.invoke('data:pick-folder'),
+    separateModels: (): Promise<number> => ipcRenderer.invoke('data:separate-models'),
+    openOutput: (): Promise<string> => ipcRenderer.invoke('data:open-output'),
     move: (target: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('data:move', target),
     onMoveProgress: (cb: (p: { copiedBytes: number; totalBytes: number; currentFile: string }) => void): (() => void) => {
       const handler = (_e: unknown, p: { copiedBytes: number; totalBytes: number; currentFile: string }) => cb(p);

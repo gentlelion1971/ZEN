@@ -23,10 +23,10 @@ function selector(){
   return fs.readFileSync(new URL('../../scripts/select-resource-volume.ps1',import.meta.url),'utf8');
 }
 
-function savePolicy(){
+function savePolicy(selected=legacy){
   if(!policyFile)return;
-  const tmp=policyFile+'.'+process.pid+'.tmp';
-  fs.writeFileSync(tmp,JSON.stringify({root,approved,legacy:[...legacy]}),{flag:'wx',mode:0o600});
+  const tmp=policyFile+'.'+process.pid+'.'+Date.now()+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify({root,approved,legacy:[...selected]}),{flag:'wx',mode:0o600,flush:true});
   fs.renameSync(tmp,policyFile);
 }
 
@@ -117,14 +117,15 @@ export interface ResourceCatalog {
 // Only named public model files can bypass the private profile copy. Never
 // infer that an entire voice directory (which can contain recordings and
 // executable Python) is public. Publication is per complete catalog.
-export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[]){
+export async function importResources(source:string,files:readonly string[],catalogs:ResourceCatalog[],progress?:(file:string)=>void){
+  const updated=new Set(legacy);
   const reused=new Map<string,string>();
   if(!root)return reused;
   const present=new Set(files);
   for(const {group,names,ready} of catalogs){
     const folder=path.join(source,group);
     if(!ready(folder))continue;
-    legacy.add(group);
+    updated.add(group);
     const entries=names.filter(name=>present.has(path.join(group,name)));
     if(!entries.length)continue;
     const dest=path.join(root,group);
@@ -135,6 +136,7 @@ export async function importResources(source:string,files:readonly string[],cata
       const stage=await fs.promises.mkdtemp(path.join(root,'.import-'+group+'-'));
       try{
         for(const name of entries){
+          progress?.(path.join(group,name));
           const from=path.join(folder,name),to=path.join(stage,name);
           await fs.promises.mkdir(path.dirname(to),{recursive:true});
           await fs.promises.copyFile(from,to,fs.constants.COPYFILE_EXCL);
@@ -159,9 +161,11 @@ export async function importResources(source:string,files:readonly string[],cata
     }
     if(!identical)continue;
     for(const name of entries)reused.set(path.join(group,name),path.join(dest,name));
-    legacy.delete(group);
+    updated.delete(group);
   }
-  savePolicy();
+  savePolicy(updated);
+  legacy.clear();
+  for(const group of updated)legacy.add(group);
   return reused;
 }
 

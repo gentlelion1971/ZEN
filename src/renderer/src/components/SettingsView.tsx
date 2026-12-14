@@ -85,7 +85,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
    *  opens). */
-  const [dataInfo, setDataInfo] = useState<{ resources?:{root?:string;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
+  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{root?:string;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
   const [dataMoveBusy, setDataMoveBusy] = useState(false);
   const [dataMoveProgress, setDataMoveProgress] = useState<{ copiedBytes: number; totalBytes: number; currentFile: string } | null>(null);
   const [dataMoveMsg, setDataMoveMsg] = useState('');
@@ -338,7 +338,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     } catch {
       // The app restarts on a successful move, which closes the IPC
       // channel before the call resolves — that is the success path.
-      setDataMoveMsg('Moving — ZEN is restarting…');
+      setDataMoveMsg('The connection closed before ZEN confirmed the move. Check the saved location after restarting.');
     } finally {
       setDataMoveBusy(false);
     }
@@ -1353,6 +1353,17 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataInfo.resources.legacy.length>0 && ' · Still in your profile — '+dataInfo.resources.legacy.join(', ')}
         </p>}
         <p className="muted">ZEN reuses these files across upgrades for this Windows account. Ollama manages its own models separately.</p>
+        {dataInfo?.resources?.root && dataInfo.resources.legacy.some(group=>['image','voice','ocr'].includes(group)) &&
+          <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
+            if(!window.confirm('Copy verified picture, voice and OCR models to '+dataInfo.resources?.root+'? Original files are retained. Recordings and private files stay in the profile.'))return;
+            setDataMoveBusy(true);setDataMoveProgress(null);setDataMoveMsg('Checking installed models…');
+            try{
+              const count=await window.agent.data.separateModels();
+              setDataMoveMsg(count?'Verified '+count+' model files in shared storage. Originals retained.':'No complete compatible model sets were available to transfer.');
+              setDataInfo(await window.agent.data.info());
+            }catch(e){setDataMoveMsg(String(e));}
+            finally{setDataMoveBusy(false);setDataMoveProgress(null);}
+          }}>Separate existing models…</button>}
         <h3>Private Data</h3>
         <p className="muted">
           {dataInfo
@@ -1372,7 +1383,10 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataMoveBusy ? 'Moving…' : 'Move data folder…'}
         </button>{' '}
         <button className="btn" onClick={() => window.agent.app.openDataFolder()}>Open data folder</button>
-        <p className="muted">Moving requires an app restart. The “ZEN Files” output folder stays where it is — it already lives on the disk with the most free space.</p>
+        <h3>Generated Output Files</h3>
+        {dataInfo?.output && <p className="muted">{dataInfo.output.folder} · {formatDataSize(dataInfo.output.sizeBytes)} used
+          {dataInfo.output.freeBytes!==null && ' · '+formatDataSize(dataInfo.output.freeBytes)+' available'}</p>}
+        <button className="btn" onClick={async()=>{const error=await window.agent.data.openOutput();if(error)setDataMoveMsg(error);}}>Open output folder</button>
       </div>
       <div className="card">
         <h3>Per-project permissions</h3>

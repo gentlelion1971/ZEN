@@ -1,4 +1,4 @@
-import {importResources,initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
+import {type ResourceCatalog,importResources,initializeResources,resourceInfo,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive } from './profile-migration.js';
@@ -1374,6 +1374,7 @@ function createWindow(): void {
  *  the renderer is told on `data:info-updated` when fresh values
  *  land. */
 let resourceBytes:number|null=null;
+let outputInfo:{folder:string;sizeBytes:number;freeBytes:number|null}|undefined;
 let cachedDataFolderInfo: { sizeBytes: number; suggestedPath: string; freeBytes: number | null } | null = null;
 let dataFolderInfoRefresh: Promise<void> | null = null;
 
@@ -1383,6 +1384,8 @@ async function refreshDataFolderInfo(): Promise<void> {
     const current = dataDir();
     try {
       const [sizeBytes, drives] = await Promise.all([computeDirSizeAsync(current), listDriveFreeSpaceAsync()]);
+      const output=resolveOutputFolder().folder;
+      outputInfo={folder:output,sizeBytes:await computeDirSizeAsync(output),freeBytes:freeSpaceOfPath(output)};
       const shared=resourceInfo().root;
       if(shared)resourceBytes=await computeDirSizeAsync(shared);
       const suggestedPath = suggestDataDir(drives);
@@ -1404,6 +1407,7 @@ async function refreshDataFolderInfo(): Promise<void> {
 }
 
 async function getDataFolderInfo(): Promise<{
+  output?:typeof outputInfo;
   resources: ReturnType<typeof resourceInfo> & {sizeBytes:number|null;freeBytes:number|null};
   path: string;
   /** Null while the background size computation is still running. */
@@ -1417,6 +1421,7 @@ async function getDataFolderInfo(): Promise<{
   // it here — Settings must open at once even on a slow drive.
   if (!cachedDataFolderInfo) void refreshDataFolderInfo();
   return {
+    output:outputInfo,
     resources:{...resourceInfo(),sizeBytes:resourceBytes,freeBytes:resourceInfo().root?freeSpaceOfPath(resourceInfo().root!):null},
     path: current,
     sizeBytes: cachedDataFolderInfo?.sizeBytes ?? null,
@@ -1495,6 +1500,19 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
   }
 }
 
+function publicResourceCatalog():ResourceCatalog[]{
+  const model=path.join('models',IMAGE_MODEL_DIR_NAME);
+  const ocr=OCR_DATA_URLS.map(e=>e.code+'.traineddata');
+  const voices=piperModelFileNames().map(name=>path.join('models',name));
+  const complete=(dir:string,names:string[])=>names.every(n=>(fs.statSync(path.join(dir,n),{throwIfNoEntry:false})?.size??0)>0);
+  return [
+    {group:'image',names:[...IMAGE_MODEL_FILES.map(f=>f.path),IMAGE_EXPECTED_SIZES_FILE,IMAGE_PREPROCESSOR_ROOT_PATH].map(n=>path.join(model,n)),
+      ready:dir=>imageModelReady(path.join(dir,model))},
+    {group:'ocr',names:ocr,ready:dir=>complete(dir,ocr)},
+    {group:'voice',names:voices,ready:dir=>complete(dir,voices)},
+  ];
+}
+
 function registerIpc(): void {
   if(process.platform==='win32')setOcrDataProvider(()=>getOcrDownloadManager().readyOnDemand(60000));
   // App
@@ -1530,6 +1548,31 @@ function registerIpc(): void {
     moving=true;
     try{return await performDataMove(target);}finally{moving=false;}
   });
+
+  ipcMain.handle('data:separate-models',async()=>{
+    const {root,legacy}=resourceInfo();
+    if(!root || moving || abortControllers.size || imageSetupPromise)
+      throw Error('A verified resource drive and an idle ZEN session are required.');
+    moving=true;
+    try {
+      const source=fs.realpathSync(dataDir());
+      const groups=publicResourceCatalog().filter(c=>legacy.includes(c.group));
+      const files=groups.flatMap(c=>c.names.map(n=>path.join(c.group,n))).filter(name=>{
+        const file=path.join(source,name);
+        if(!fs.existsSync(file))return false;
+        if(!fs.lstatSync(file).isFile() || fs.realpathSync(file)!==file)
+          throw Error('A model path is redirected. No settings were changed.');
+        return true;
+      });
+      const result=await importResources(source,files,groups,file=>{
+        sendToRenderer('data:move-progress',{copiedBytes:0,totalBytes:0,currentFile:file});
+      });
+      cachedDataFolderInfo=null;
+      void refreshDataFolderInfo();
+      return result.size;
+    }finally{moving=false;}
+  });
+  ipcMain.handle('data:open-output',()=>shell.openPath(resolveOutputFolder().folder));
 
   // Renderer errors (v0.2.32): window.onerror + unhandledrejection in
   // the renderer forward here, so a blank page arrives with the actual
@@ -3541,9 +3584,6 @@ if (ownsProfile) void app.whenReady().then(async () => {
         if (choice.response < previous.length) {
           const source=previous[choice.response];
           const separate=process.platform==='win32';
-          const model=path.join('models',IMAGE_MODEL_DIR_NAME);
-          const ocr=OCR_DATA_URLS.map(e=>e.code+'.traineddata');
-          const voices=piperModelFileNames().map(name=>path.join('models',name));
           await importProfile(source, defaultDir, file => {
             const db = new Database(file, {readonly: true, fileMustExist: true});
             try {
@@ -3552,13 +3592,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
             } finally { db.close(); }
           },separate?async files=>{
             await prepareStorage(source);
-            const complete=(dir:string,names:string[])=>names.every(n=>(fs.statSync(path.join(dir,n),{throwIfNoEntry:false})?.size??0)>0);
-            return importResources(source,files,[
-              {group:'image',names:[...IMAGE_MODEL_FILES.map(f=>f.path),IMAGE_EXPECTED_SIZES_FILE,IMAGE_PREPROCESSOR_ROOT_PATH].map(n=>path.join(model,n)),
-                ready:dir=>imageModelReady(path.join(dir,model))},
-              {group:'ocr',names:ocr,ready:dir=>complete(dir,ocr)},
-              {group:'voice',names:voices,ready:dir=>complete(dir,voices)},
-            ]);
+            return importResources(source,files,publicResourceCatalog());
           }:undefined);
           cachedDataDir = null;
         }

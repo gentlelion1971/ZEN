@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows Settings — storage visibility and verified separation
+
+Settings shows shared, private and generated output locations, including measured output and cache sizes and free space. Separate existing models copies recognized compatible picture, Piper and OCR assets to the protected cache with file progress. Originals retained. Verified npm build and 160 selected checks with cached OCR data, plus synthetic two-profile reuse. Still open: physical Windows ACL and migration verification, user-selected alternate cache drives, output relocation with preserved links, independent Ollama relocation, and remaining phases 3–9.
+
 ## Windows installer and Ollama coordination
 
 Both installer and desktop use scripts/select-resource-volume.ps1. Configure OLLAMA_MODELS only for fresh default-local setups without evidence of an existing provider/store or configuration. Keep default private profiles account-local, preserve existing pointers and check estimated disk space before standard local pulls. System-drive approval can be deferred. No active provider restarts or existing model moves. Typecheck and 151 application plus 19 runtime acceptance checks passed. Source installer syntax checked. Windows volume/ACL, real provider environment and system-only flow need physical validation. Remaining work includes storage controls and verified migration/rollback for existing providers.
