@@ -76,7 +76,7 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       if(page.url()!==observed)throw Error('The page changed while it was being read.');
       const reported=new URL(observed);
       reported.search='';reported.hash='';
-      return {url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
+      return {navigationVerified:true,url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
     };
     const observation=await (session?session.observe(read):read());
     if(session&&initial)session.remember(initial);

@@ -1,10 +1,15 @@
+import type {ActionEvidence} from './action-evidence.js';
+export type ActionReceipt={tool:string;outcome:'failed'|'verified'|'reported';pages?:number};
 import type { TaskKind } from './orchestrator.js';
 import type { MessageAttachment } from './chat-attachments.js';
 export interface ContentMessage {id:string;chatId?:string;role:string;content:string;attachments?:MessageAttachment[]}
 export interface ContentEntry {id:string;ref:string;messageId:string;role:string;type:'text'|'attachment';current:boolean;text?:string;attachment?:MessageAttachment}
 export interface ContentRegistry {entries:ContentEntry[];offered:ContentEntry[];current:ContentEntry;omitted:number}
-export interface ActiveTask {kind:TaskKind;goal:string;requestIds:string[];sourceIds:string[];status:'running'|'done'|'stopped'|'error';lastResultId?:string;failure?:string;fileSearch?:{folder:string;query:string;scanned?:number;complete?:boolean;matches?:string[]};sourceInstruction?:string}
-export function readActiveTask(raw:string):ActiveTask|undefined {try{const t=JSON.parse(raw);if(t&&typeof t.goal==='string'&&Array.isArray(t.requestIds)&&Array.isArray(t.sourceIds)&&typeof t.kind==='string')return t;}catch{}return undefined;}
+export interface ActiveTask {
+  ledger?:ActionReceipt[];
+  progress?:ReturnType<ActionEvidence['snapshot']>;
+  kind:TaskKind;goal:string;requestIds:string[];sourceIds:string[];status:'running'|'done'|'stopped'|'error';lastResultId?:string;failure?:string;fileSearch?:{folder:string;query:string;scanned?:number;complete?:boolean;matches?:string[]};sourceInstruction?:string}
+export function readActiveTask(raw:string):ActiveTask|undefined {try{const t=JSON.parse(raw);if(t&&typeof t.goal==='string'&&Array.isArray(t.requestIds)&&Array.isArray(t.sourceIds)&&typeof t.kind==='string'){if(!Array.isArray(t.ledger))delete t.ledger;return t;}}catch{}return undefined;}
 // Old upload versions appended parser/OCR metadata to user messages. Preserve
 // stored rows; expose only user-authored text as planner/chat context when an
 // actual attachment exists. File content remains accessible via its own reference.
@@ -42,9 +47,13 @@ export function selectContent(registry:ContentRegistry,refs:string[]):ContentEnt
 }
 export function taskForPlan(previous:ActiveTask|undefined,plan:{kind:TaskKind;goal?:string;continuation?:boolean;instruction?:string},user:ContentMessage,selected:ContentEntry[]):ActiveTask{
  const old=plan.continuation&&previous?.kind===plan.kind?previous:undefined;
- return {kind:plan.kind,goal:plan.goal?.trim()||old?.goal||excerpt(user.content,1000),requestIds:[...new Set([...(old?.requestIds??[]),user.id])],sourceIds:selected.length?selected.map(x=>x.id):(old?.sourceIds??[]),status:'running',fileSearch:old?.fileSearch,sourceInstruction:plan.instruction||(old&&selected.some(e=>old.sourceIds.includes(e.id))?old.sourceInstruction:undefined)};
+ return {ledger:old?.ledger?.slice(-12),kind:plan.kind,goal:plan.goal?.trim()||old?.goal||excerpt(user.content,1000),requestIds:[...new Set([...(old?.requestIds??[]),user.id])],sourceIds:selected.length?selected.map(x=>x.id):(old?.sourceIds??[]),status:'running',fileSearch:old?.fileSearch,sourceInstruction:plan.instruction||(old&&selected.some(e=>old.sourceIds.includes(e.id))?old.sourceInstruction:undefined)};
 }
-export function taskForPrompt(task:ActiveTask|undefined,history:ContentMessage[]){if(!task)return undefined;return {kind:task.kind,goal:excerpt(task.goal,700),status:task.status,fileSearch:task.fileSearch,failure:task.failure?excerpt(task.failure,400):undefined,recentInstructions:task.requestIds.slice(-4).map(id=>{const m=history.find(x=>x.id===id);return m?excerpt(conversationText(m),500):undefined;}).filter(Boolean),previousResult:excerpt(history.find(x=>x.id===task.lastResultId)?.content??'',500)};}
+export function taskForPrompt(task:ActiveTask|undefined,history:ContentMessage[]){if(!task)return undefined;
+ const original=task.requestIds.length>4?history.find(row=>row.role==='user'&&row.id===task.requestIds[0]):undefined;
+ return {kind:task.kind,goal:excerpt(task.goal,700),status:task.status,
+  originalRequest:original?excerpt(conversationText(original),500):undefined,
+  recentActions:task.ledger?.slice(-6),progress:task.progress,fileSearch:task.fileSearch,failure:task.failure?excerpt(task.failure,400):undefined,recentInstructions:task.requestIds.slice(-4).map(id=>{const m=history.find(x=>x.id===id);return m?excerpt(conversationText(m),500):undefined;}).filter(Boolean),previousResult:excerpt(history.find(x=>x.id===task.lastResultId)?.content??'',500)};}
 /** Operational compatibility only: not a second semantic planner. */
 export function resolveExecutionSources(plan:{kind:TaskKind;sourceRefs?:string[];sourceMode?:string},registry:ContentRegistry):ContentEntry[]{
  let refs=plan.sourceRefs??[];

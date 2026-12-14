@@ -17,7 +17,7 @@ import {createSelfManagementTools} from './tools/self-management.js';
 import {readDocument, type DocumentRead} from './document-reader.js';
 import {createHash} from 'node:crypto';
 import {plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
-import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask} from './content-registry.js';
+import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask,type ActionReceipt} from './content-registry.js';
 import {partitionText} from './document-coverage.js';
 import { readSkills, draftSkill, chooseSkill, type Skill } from './skills.js';
 // Electron main process: window, IPC, tool registry, agent chat flow,
@@ -3394,6 +3394,12 @@ async function handleChatSend(
   try {
     const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
     const evidence = new ActionEvidence(semantic.requiredEffects);
+    const saveReceipt=(receipt:ActionReceipt)=>{
+      if(kind!=='computer'&&kind!=='web')return;
+      activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),progress:evidence.snapshot()};
+      try{store.setSetting(taskKey,JSON.stringify(activeTask));}
+      catch{logSetup('Unable to save action progress.');}
+    };
     let declined=false;
     const answer = await runAgentTurn({
       model,
@@ -3468,10 +3474,21 @@ async function handleChatSend(
       },
       onToolResult: (name,args,result) => {
         evidence.record(name, result);
+        if(result.ok){
+          const data=result.data as {navigationVerified?:boolean;verified?:boolean;outcomeVerified?:boolean;coverage?:{distinctPages?:number}}|undefined;
+          const flags=[data?.navigationVerified,data?.verified,data?.outcomeVerified];
+          const pages=data?.coverage?.distinctPages;
+          saveReceipt({tool:name,outcome:flags.includes(true)&&!flags.includes(false)?'verified':'reported',
+            pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined});
+        }
         if(name==='computer_search_files'){try{activeTask=noteFileSearch(activeTask,args,result);store.setSetting(taskKey,JSON.stringify(activeTask));}catch(e){logSetup('Search state could not be saved: '+String(e));}}
       },
       onTraceEvent: (event) => {
-        if (!event.ok) evidence.fail();
+        if(!event.ok){
+          evidence.fail();
+          const known=event.name==='web_current_page'||ALL_TOOLS.some(tool=>tool.name===event.name);
+          saveReceipt({tool:known?event.name:'unknown',outcome:'failed'});
+        }
         const running = runningTraces.get(chatId);
         if (running) {
           const updated = traceAddTool(running, event);

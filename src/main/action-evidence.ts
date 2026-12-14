@@ -35,12 +35,17 @@ export class ActionEvidence {
 
   constructor(required: ActionEffect[] = []) { this.remaining = [...required]; }
 
+  snapshot(){
+    return {verified:this.verified.slice(-32),pending:this.remaining.slice(),unverified:this.unverified.slice(-32),failures:this.failures};
+  }
+
   record(name: string, result: unknown) {
     const r = result as {ok?: boolean; data?: {navigationVerified?: boolean; outcomeVerified?: boolean; verified?: boolean}};
     if (!r?.ok) return; // Denied and failed calls are counted by the trace callback.
     this.calls++;
     const data = r.data;
-    const effect = name === 'computer_open' && typeof data?.navigationVerified === 'boolean'
+    const navigation=name==='computer_open'||name==='web_lookup'||name==='web_current_page';
+    const effect = navigation && typeof data?.navigationVerified === 'boolean'
       ? 'navigate' : Object.hasOwn(toolEffects,name) ? toolEffects[name] : undefined;
     const denied = data?.navigationVerified === false || data?.outcomeVerified === false || data?.verified === false;
     if (!effect) {

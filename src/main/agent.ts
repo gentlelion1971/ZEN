@@ -9,7 +9,7 @@ import { ollamaChatStream, trimHistoryForContext, type OllamaMessage, type Ollam
 import { openAiChatStream } from './openai-chat.js';
 import { logAgentEvent } from './agent-log.js';
 import type { TraceToolCall } from './chat-trace.js';
-import type { ConfirmationRequest, CreatedFile, ProjectPermissions, ToolContext, ToolDefinition } from './tools/types.js';
+import type { ConfirmationRequest, CreatedFile, ProjectPermissions, ToolContext, ToolDefinition, ToolResult } from './tools/types.js';
 import type { MemoryRow, ProjectRow } from './store.js';
 
 const MAX_TOOL_ITERATIONS = 12;
@@ -155,7 +155,7 @@ export interface AgentRunOptions {
   /** Fired once per tool call, with its result and duration (v0.2.24),
    *  so the caller can record the turn's activity trace. */
   onTraceEvent?: (event: TraceToolCall) => void;
-  onToolResult?: (name: string, args: Record<string,unknown>, result: unknown) => void;
+  onToolResult?: (name: string, args: Record<string,unknown>, result: ToolResult) => void;
   /** When set, the turn runs against a remote OpenAI-compatible endpoint
    *  instead of the local Ollama model. `model` is then the remote model name. */
   remote?: {
