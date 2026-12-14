@@ -2300,7 +2300,7 @@ async function fetchEmailContent(
 }
 
 import { UnrequestedBrowser } from './browser-launch.js';
-import { semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
+import { resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 let startupProbe: AbortController | undefined;
@@ -2511,6 +2511,9 @@ async function executeChatSend(
     }
   }
   const registry = buildContentRegistry(allPriorMessages,{...userMessage,attachments:savedAttachments},text,previousTask);
+  if(source==='local'&&!hasCurrentAttachment&&!directPlan){
+    directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
+  }
   let semantic: SemanticPlan;
   let executionSources: ContentEntry[] = [];
   let activeTask: ActiveTask;
@@ -2555,7 +2558,13 @@ async function executeChatSend(
   } catch(e) {
     if((e instanceof TranslationClarification || e instanceof UnrequestedBrowser) && !controller.signal.aborted){
       try {
-        store.addMessage(chatId,'assistant',e.message);
+        const clarification=store.addMessage(chatId,'assistant',e.message);
+        if(source==='local'&&e instanceof TranslationClarification&&e.pendingPhoto){
+          const pending:ActiveTask={kind:'translate',status:'stopped',goal:'Translate the attached image',
+            requestIds:[userMessage.id],sourceIds:[e.pendingPhoto.id],lastResultId:clarification.id,
+            awaitingPhotoLanguage:{extractText:e.pendingPhoto.extractText}};
+          store.setSetting(taskKey,JSON.stringify(pending));
+        }
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
         trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');

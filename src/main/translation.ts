@@ -82,6 +82,11 @@ const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Arabic', pattern: /arabic|阿拉伯语/i },
 ];
 
+// A reply to an outstanding language question must contain only the value.
+export function targetLanguageValue(value:string):string|undefined{
+  return TARGET_LANGUAGES.find(({pattern})=>new RegExp('^(?:'+pattern.source+')$','iu').test(value.trim()))?.label;
+}
+
 // Parameter extraction only after the model selects translation. Never
 // scan the article or chat history for language names.
 export function translationArguments(request:string):{language?:string;instruction?:string}{
@@ -90,7 +95,7 @@ export function translationArguments(request:string):{language?:string;instructi
   const edge=(header?header.slice(0,-1):text.slice(-160)).trim();
   const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！]*$/iu.exec(edge)?.[1];
   if(!target)return {};
-  const language=TARGET_LANGUAGES.find(({pattern})=>new RegExp('^(?:'+pattern.source+')$','iu').test(target))?.label;
+  const language=targetLanguageValue(target);
   if(!language)return {};
   return {language,instruction:header && text.slice(header.length).trim()?header:undefined};
 }

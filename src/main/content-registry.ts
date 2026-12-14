@@ -6,6 +6,7 @@ export interface ContentMessage {id:string;chatId?:string;role:string;content:st
 export interface ContentEntry {id:string;ref:string;messageId:string;role:string;type:'text'|'attachment';current:boolean;text?:string;attachment?:MessageAttachment}
 export interface ContentRegistry {entries:ContentEntry[];offered:ContentEntry[];current:ContentEntry;omitted:number}
 export interface ActiveTask {
+  awaitingPhotoLanguage?:{extractText:boolean};
   attempts?:Array<{requestId:string;status:ActiveTask['status'];progress:ReturnType<ActionEvidence['snapshot']>}>;
   ledger?:ActionReceipt[];
   progress?:ReturnType<ActionEvidence['snapshot']>;

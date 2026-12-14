@@ -1,6 +1,6 @@
 import {ollamaBadRequest} from './ollama.js';
 import {UnrequestedBrowser} from './browser-launch.js';
-import {translationArguments} from './translation.js';
+import {targetLanguageValue,translationArguments} from './translation.js';
 import {effects, requestedEffects, type ActionEffect} from './action-evidence.js';
 import {nativeActionSchema,parseNativeAction,type NativeAction} from './native-action.js';
 import type { TaskKind } from './orchestrator.js';
@@ -32,7 +32,22 @@ export function resolveSource(p:SemanticPlan,current:string,previous:string):str
 // mode is derived from unique references, never generated independently.
 const entireConversation = 'entire-conversation';
 class SourceSelectionError extends Error {}
-export class TranslationClarification extends SourceSelectionError {}
+export class TranslationClarification extends SourceSelectionError {
+  constructor(message:string,readonly pendingPhoto?:{id:string;extractText:boolean}){super(message);}
+}
+
+// Resolve a parameter only for the immediately preceding, already planned
+// translation. No history search or replay of earlier tool instructions.
+export function resumePhotoTranslation(task:ActiveTask|undefined,history:ContentMessage[],registry:ContentRegistry,text:string):SemanticPlan|undefined{
+  if(task?.kind!=='translate'||!task.awaitingPhotoLanguage||task.sourceIds.length!==1||
+     history.at(-1)?.id!==task.lastResultId||history.at(-1)?.role!=='assistant'||
+     history.at(-2)?.id!==task.requestIds.at(-1)||history.at(-2)?.role!=='user')return;
+  const language=targetLanguageValue(text);
+  const image=registry.entries.find(e=>e.id===task.sourceIds[0]&&e.messageId===history.at(-2)?.id&&e.attachment?.kind==='image');
+  if(!language||!image)return;
+  return {kind:'translate',intent:'action',effort:'normal',sourceMode:'single',sourceRefs:[image.ref],
+    language,extractText:task.awaitingPhotoLanguage.extractText,contextScope:'task',continuation:true};
+}
 class PlannerServiceError extends Error {}
 
 function sourceSchema(offered:ContentRegistry, scope:ContextScope, selectedKinds:string[],translation:boolean) {
@@ -143,7 +158,13 @@ export async function semanticPlan(base:string,model:string,current:string,previ
   if(details.kind==='translate'){
     if(photoTask)details.language=translationArguments(current).language||details.language?.trim()||context.trim();
     else if(args.language)details.language=args.language;
-    if(!details.language?.trim())throw new TranslationClarification('Which language should I translate the text into?');
+    if(!details.language?.trim()){
+      const image=registry?.entries.find(e=>e.current&&e.attachment?.kind==='image');
+      const bound=image&&firstInput.currentAttachments.length===1&&
+        (!details.sourceRefs?.length||details.sourceRefs.every(ref=>ref===image.ref||ref==='current-message'));
+      throw new TranslationClarification('Which language should I translate the text into?',
+        bound?{id:image.id,extractText:details.extractText===true}:undefined);
+    }
   }
   if (details.nativeAction !== undefined) throw Error('Unexpected native action during content selection');
   if (!photoTask && scope==='standalone' && details.kind!==i.kind) throw Error('Parameter generation changed the requested operation');
