@@ -5,6 +5,7 @@
 
 import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
+import {BrowserSession} from '../browser-session.js';
 import {navigateVisible} from '../browser-mcp.js';
 import {validateBrowserArguments} from '../browser-launch.js';
 import {systemBrowserSpecs} from '../browser-setup.js';
@@ -463,19 +464,33 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string){
   if(!spec?.channel)throw Error('No matching installed Edge or Chrome browser was found.');
   ctx.signal?.throwIfAborted();
   ctx.onProgress?.('Opening '+spec.label+' in an isolated window to read the requested page.');
-  const browser=await chromium.launch({channel:spec.channel,headless:false,chromiumSandbox:true,timeout:15000});
+  if(!ctx.browserChat)throw Error('A local chat is required.');
+  let session=BrowserSession.reuse(ctx.browserChat,target.origin,spec.channel);
+  if(!session){
+    const browser=await chromium.launch({channel:spec.channel,headless:false,chromiumSandbox:true,timeout:15000});
+    try{
+      ctx.signal?.throwIfAborted();
+      const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
+      await context.route('**/*',route=>{
+        const req=route.request();
+        const allowed=['GET','HEAD'].includes(req.method())&&new URL(req.url()).origin===target.origin;
+        return allowed?route.continue():route.abort();
+      });
+      await context.routeWebSocket('**/*',socket=>socket.close());
+      session=new BrowserSession(ctx.browserChat,target.origin,spec.channel,browser,context);
+    }catch(error){await browser.close().catch(()=>{});throw error;}
+  }
+  const close=()=>session.close();
+  ctx.signal?.addEventListener('abort',close,{once:true});
   try{
     ctx.signal?.throwIfAborted();
-    const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
-    await context.route('**/*',route=>{
-      const req=route.request();
-      const allowed=['GET','HEAD'].includes(req.method())&&new URL(req.url()).origin===target.origin;
-      return allowed?route.continue():route.abort();
-    });
-    await context.routeWebSocket('**/*',socket=>socket.close());
     ctx.onProgress?.('Checking the page address, title and visible text.');
-    return await navigateVisible(context,url,ctx.signal);
-  }finally{await browser.close().catch(()=>{});}
+    await session.checkpoint();
+    const data=await navigateVisible(session.context,url,session.signal,session);
+    session.finish();
+    return data;
+  }catch(error){session.close();throw error;}
+  finally{ctx.signal?.removeEventListener('abort',close);}
 }
 
 export const browserTools: ToolDefinition[] = [

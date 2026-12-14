@@ -1,3 +1,4 @@
+type BrowserState={id:string;mode:'running'|'paused'|'manual'|'idle'}|null;
 export interface PersonalSkill { id:string; name:string; description:string; steps:string[]; version:number; }
 // Preload bridge: exposes a safe, typed API to the renderer as window.agent.
 // The renderer never touches Node or Electron directly.
@@ -360,6 +361,13 @@ const api = {
       attachments?: { filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
       captureId?:string,
     ): Promise<void> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId),
+    browserState:(chat:string):Promise<BrowserState>=>ipcRenderer.invoke('browser:state',chat),
+    browserControl:(chat:string,id:string,command:string):Promise<void>=>ipcRenderer.invoke('browser:control',chat,id,command),
+    onBrowserState:(cb:(chat:string,state:BrowserState)=>void)=>{
+      const listener=(_e:unknown,chat:string,state:BrowserState)=>cb(chat,state);
+      ipcRenderer.on('browser:state',listener);
+      return ()=>{ipcRenderer.removeListener('browser:state',listener);};
+    },
     stop: (chatId: string): Promise<void> => ipcRenderer.invoke('chat:stop', chatId),
     /** A chat was created or updated outside the UI (v0.2.38: an
      *  inbound WeChat message) — the sidebar reloads its list. */

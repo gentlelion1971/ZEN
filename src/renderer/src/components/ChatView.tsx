@@ -140,6 +140,20 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
    *  the VIEWED chat's entry only, so switching chats shows the new
    *  chat's own state and never another chat's partial output, and a
    *  turn that finishes in a background chat can never lock this one. */
+  const [browser,setBrowser]=useState<Awaited<ReturnType<typeof window.agent.chats.browserState>>>(null);
+  useEffect(()=>{
+    setBrowser(null);
+    if(!chatId)return;
+    let current=true;
+    const off=window.agent.chats.onBrowserState((chat,state)=>{
+      if(chat===chatId){current=false;setBrowser(state);}
+    });
+    void window.agent.chats.browserState(chatId).then(state=>{if(current)setBrowser(state);});
+    return ()=>{current=false;off();};
+  },[chatId]);
+  const controlBrowser=(command:string)=>{
+    if(chatId&&browser)void window.agent.chats.browserControl(chatId,browser.id,command);
+  };
   const [streamState, setStreamState] = useState<ChatStreamState>(() => emptyChatStreamState());
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
@@ -1664,6 +1678,14 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           </div>
         </div>
       )}
+      {browser && <div className="row" style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',padding:'8px 16px'}}>
+        <span role="status">{browser.mode==='manual'?'You control the browser':browser.mode==='paused'?'Browser paused':browser.mode==='idle'?'Browser ready':'Reading page'}</span>
+        {browser.mode==='running'&&<button className="btn" onClick={()=>controlBrowser('pause')}>Pause</button>}
+        {browser.mode!=='manual'&&<button className="btn" onClick={()=>controlBrowser('manual')}>Take over</button>}
+        {(browser.mode==='manual'||browser.mode==='paused')&&<button className="btn" onClick={()=>controlBrowser('resume')}>Resume</button>}
+        <button className="btn" onClick={()=>controlBrowser('stop')}>Stop browser</button>
+        <small>Read-only · Closes after 5 minutes idle or paused</small>
+      </div>}
       <div className="composer">
         <input
           ref={fileInputRef}

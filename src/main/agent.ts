@@ -187,7 +187,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 /** Run one agent turn. Returns the final assistant text. */
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
-  const ctx: ToolContext = { browserRequest:opts.browserRequest,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => opts.onThinking?.(message+"\n") };
+  const ctx: ToolContext = { browserRequest:opts.browserRequest,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => opts.onThinking?.(message+"\n") };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
   const tools=toOllamaTools(opts.tools);

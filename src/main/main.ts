@@ -1,3 +1,4 @@
+import {browserState,browserControl,closeBrowsers,onBrowserState} from './browser-session.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
@@ -1710,12 +1711,20 @@ function registerIpc(): void {
   ipcMain.handle('chat:create', (_e, title: string, projectId: string | null) => store.createChat(title, projectId));
   ipcMain.handle('chat:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chat:archive', (_e, id: string, archived: boolean) => store.archiveChat(id, archived));
-  ipcMain.handle('chat:delete', (_e, id: string) => store.deleteChat(id));
+  ipcMain.handle('chat:delete', (_e, id: string) => {abortControllers.get(id)?.abort();closeBrowsers(id);return store.deleteChat(id);});
+  onBrowserState((chat,state)=>sendToRenderer('browser:state',chat,state));
+  ipcMain.handle('browser:state',(_e,chat:string)=>browserState(chat));
+  ipcMain.handle('browser:control',(_e,chat:string,id:string,command:string)=>{
+    const active=browserState(chat);
+    if(active&&active.id===id&&command==='stop'&&active.mode!=='idle')abortControllers.get(chat)?.abort();
+    browserControl(chat,id,command);
+  });
   ipcMain.handle('chat:messages', (_e, chatId: string) => store.listMessages(chatId));
   // Activity traces (v0.2.24): persisted per-turn traces for one chat,
   // oldest first, with each turn's downloads attached.
   ipcMain.handle('trace:list', (_e, chatId: string) => getTraceStore().tracesForChat(chatId));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
+    closeBrowsers(chatId);
     abortControllers.get(chatId)?.abort();
   });
   ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string) => {
@@ -3785,6 +3794,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  closeBrowsers();
   appQuitting = true;
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();
