@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows browser requests — 13647b2
+
+feature/zen-integrated-preview. Preserve current default-browser launch proposals despite recent scope. For small browser actions missing usable parameters a bounded model call sees only the current request. Named homepages require an exact brand and a built-in destination. Exact URLs retain their existing validation. Main/preload build and 90 focused checks passed. Temporary simulated planner checks selected the correct native operation for all three owner prompts with and without an initial proposal. Rejected mismatched domains and conflicting destinations. Next verify with live qwen3.5:9b and Windows desktop, including actual page load. No live launch or navigation claim.
+
 ## Windows microphone recovery — ce679a7
 
 feature/zen-integrated-preview. Reproduced metadata_errors TypeError with PyAV 19.0.0, faster-whisper 1.2.1 and voice-check.webm. The Python sidecar now decodes to 16 kHz mono float32 before calling Whisper. Setup requires decoder evidence for newer PyAV. Both 19.0.0 and 18.1.0 decoded the sample. Verified 47,440 finite samples at a simulated model boundary, setup evidence gating, main build and 20 voice tests. No weights available locally. Next verify packaged Windows Python with voice.py --check-speech voice-check.webm from the sidecar directory with cached weights and capture a live utterance. Check the prior book cover fix in the same build.
