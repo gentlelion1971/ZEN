@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows microphone recovery — ce679a7
+
+feature/zen-integrated-preview. Reproduced metadata_errors TypeError with PyAV 19.0.0, faster-whisper 1.2.1 and voice-check.webm. The Python sidecar now decodes to 16 kHz mono float32 before calling Whisper. Setup requires decoder evidence for newer PyAV. Both 19.0.0 and 18.1.0 decoded the sample. Verified 47,440 finite samples at a simulated model boundary, setup evidence gating, main build and 20 voice tests. No weights available locally. Next verify packaged Windows Python with voice.py --check-speech voice-check.webm from the sidecar directory with cached weights and capture a live utterance. Check the prior book cover fix in the same build.
+
 ## Windows book cover retest — 2c086b3
 
 On feature/zen-integrated-preview the owner trace confirmed vision transcription after four weak OCR passes, but no translation ran. Preserve both output choices separately and offer anonymous recent photo refs for same-chat follow-ups. Main/preload build and 94 focused checks passed after removing premature filename exposure. Temporary simulated vision plans for both screenshot prompts resolved the intended photo and Chinese target. No live device verification. Next verify read_document and translate_image_text both run with qwen3.5:9b on Windows, inspect translated output and follow-up behavior, then address camera latency.
