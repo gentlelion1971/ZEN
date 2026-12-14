@@ -5,6 +5,10 @@
 
 import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
+import {navigateVisible} from '../browser-mcp.js';
+import {validateBrowserArguments} from '../browser-launch.js';
+import {systemBrowserSpecs} from '../browser-setup.js';
+import fs from 'node:fs';
 
 // Playwright is a CommonJS module that re-exports through
 // `module.exports = require('playwright-core')`, so Node's ESM loader
@@ -444,6 +448,36 @@ export const browserService = {
   },
 };
 
+// Only a user-supplied target in local main chat may start a visible session.
+// No personal profile, remote debugging port or model-supplied commands.
+async function visibleLookup(ctx:ToolContext,url:string,request:string){
+  if(!ctx.permissions.canRunBrowser)throw Error('Browser automation is disabled.');
+  const target=new URL(url);
+  if(target.username||target.password)throw Error('Credentials in URLs are not allowed.');
+  const specs=systemBrowserSpecs().filter(spec=>spec.channel);
+  const eligible=(label?:string)=>{
+    try{validateBrowserArguments(request,label,url);return true;}catch{return false;}
+  };
+  const automatic=eligible();
+  const spec=specs.find(s=>(automatic||eligible(s.label))&&s.paths.some(file=>fs.existsSync(file)));
+  if(!spec?.channel)throw Error('No matching installed Edge or Chrome browser was found.');
+  ctx.signal?.throwIfAborted();
+  ctx.onProgress?.('Opening '+spec.label+' in an isolated window to read the requested page.');
+  const browser=await chromium.launch({channel:spec.channel,headless:false,chromiumSandbox:true,timeout:15000});
+  try{
+    ctx.signal?.throwIfAborted();
+    const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
+    await context.route('**/*',route=>{
+      const req=route.request();
+      const allowed=['GET','HEAD'].includes(req.method())&&new URL(req.url()).origin===target.origin;
+      return allowed?route.continue():route.abort();
+    });
+    await context.routeWebSocket('**/*',socket=>socket.close());
+    ctx.onProgress?.('Checking the page address, title and visible text.');
+    return await navigateVisible(context,url,ctx.signal);
+  }finally{await browser.close().catch(()=>{});}
+}
+
 export const browserTools: ToolDefinition[] = [
   {
     name: 'web_lookup',
@@ -460,11 +494,15 @@ export const browserTools: ToolDefinition[] = [
     handler: async (args, ctx) => {
       const denied = gateBrowse(ctx);
       if (denied) return { ok: false, error: denied };
-      const url = toStringArg(args.url);
+      const literals=ctx.browserRequest?.match(/https?:\/\/[^\s<>"'，。]+/gi);
+      const url = toStringArg(args.url)||(literals?.length===1?literals[0]:'');
       const urlError = requireHttpUrl(url);
       if (urlError) return { ok: false, error: urlError };
       try {
-        const data = await browserService.fetchPageText(url);
+        const request=ctx.browserRequest;
+        const data=request && /https?:\/\//i.test(request)
+          ? await visibleLookup(ctx,url,request)
+          : await browserService.fetchPageText(url);
         return { ok: true, data };
       } catch (error) {
         return fail(error);
