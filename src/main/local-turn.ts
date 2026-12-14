@@ -8,6 +8,7 @@ import {processDiagnostics} from './background-process.js';
 
 type Exchange = {role:string;content:string}[];
 export interface LocalTurn {
+  adjacent?:Exchange;
   candidates?:()=>Exchange[];
   base:string; resident?:string; identity:FastIdentity; text:string; language:string;
   signal:AbortSignal; fetcher?:typeof fetch;
@@ -95,7 +96,7 @@ async function answerRecent(input:LocalTurn,model:string,contextLength:number,qu
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
     let rows=(query?input.search?.(query):input.recent?.())??[];
     if(query&&!rows.length)rows=await semanticRecall(input,base,model,contextLength,deadline);
-    const payload=followUpPayload(rows,text,language,contextLength-512);
+    const payload=followUpPayload(rows,text,language,contextLength-512,query?undefined:input.adjacent);
     if(!payload||deadline.aborted)return null;
     const response=await fetcher(base+'/api/chat',{
       method:'POST',redirect:'error',signal:deadline,headers:{'Content-Type':'application/json'},
@@ -160,6 +161,7 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
       let visual='';
       let proposed=false, move:Move|undefined, navigate:Navigate|undefined;
       const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192,{
+        adjacent:input.adjacent,
         search:input.search?value=>{query=value;recent=true;}:undefined,
         recent:input.recent?()=>{recent=true;}:undefined,
         schema:website?navigateSchema:coordinates?moveSchema:undefined,

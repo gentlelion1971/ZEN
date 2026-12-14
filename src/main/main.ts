@@ -16,7 +16,7 @@ import {computerTools} from './tools/computer.js';
 import {createSelfManagementTools} from './tools/self-management.js';
 import {readDocument, type DocumentRead} from './document-reader.js';
 import {createHash} from 'node:crypto';
-import {plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
+import {adjacentExchange,plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
 import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask,type ActionReceipt} from './content-registry.js';
 import {partitionText} from './document-coverage.js';
 import { readSkills, draftSkill, chooseSkill, type Skill } from './skills.js';
@@ -2427,11 +2427,13 @@ async function handleChatSend(
   const preferredPlanner=store.getSetting('orchestrator-model','automatic');
   const frontDesk=preferredPlanner==='automatic'?model:preferredPlanner;
   let directPlan: SemanticPlan | undefined;
+  const adjacent=source==='local'&&!remote&&!hasCurrentAttachment&&resolved.entry.kind==='local'&&localBase(ollamaBaseUrl())
+    ? adjacentExchange(priorMessages):undefined;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
-      candidates:()=>recallCandidates(allPriorMessages),
+      adjacent, candidates:()=>recallCandidates(allPriorMessages),
       search:allPriorMessages.length>4 ? query=>searchExchanges(allPriorMessages,query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
         ? ()=>recentDiscussion(allPriorMessages,previousTask) : undefined,
@@ -2494,7 +2496,7 @@ async function handleChatSend(
     const context = conversationLanguage;
     const timeout = () => AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
     semantic = directPlan ?? await planWithRecovery(candidates,
-      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):''),
+      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     executionSources = resolveExecutionSources(semantic,{...registry,offered:registry.entries});
     planningLog.push(`Context scope: ${semantic.contextScope}; planner model: ${semantic.plannerModel}`);
@@ -3359,7 +3361,10 @@ async function handleChatSend(
   }
   const searchQuery = semantic.contextScope==='search' && !remote && source==='local' && kind==='chat'
     ? semantic.historyQuery : undefined;
-  const followUp = semantic.intent==='question' && (semantic.contextScope==='recent'||searchQuery) && !savedAttachments.length
+  const useAdjacent=adjacent&&kind==='chat'&&semantic.intent==='question'&&
+    (semantic.contextScope==='standalone'||semantic.contextScope==='recent')&&!executionSources.length;
+  const followUp = useAdjacent ? followUpPayload(semantic.contextScope==='recent'?recentDiscussion(allPriorMessages,previousTask):[],text,conversationLanguage,6000,adjacent)
+    : semantic.intent==='question' && (semantic.contextScope==='recent'||searchQuery) && !savedAttachments.length
     ? followUpPayload(searchQuery?searchExchanges(allPriorMessages,searchQuery):recentDiscussion(allPriorMessages,source==='local' && !remote ? previousTask : undefined),text,conversationLanguage,4800) : undefined;
   if(followUp){
     const running=runningTraces.get(chatId);
