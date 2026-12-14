@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows preview — mid-conversation corrections
+
+Linked local follow-ups retain up to eight intermediate user updates within the model budget. Recent question planning can see those corrections. New tasks exclude unrelated previous chat from the linked reply. Ordinary chat follow-up replies have no tools. Main build, 82 selected unit and 19 runtime checks passed locally. Checked a route with a changed origin, toll restriction and unit preference. No live Ollama service here. Next verify Windows packaging and evaluate live topic selection, semantic recall and longer summaries.
+
 ## Windows preview — linked chat continuity
 
 Local text follow-ups now preserve the first request in a continuing chat task alongside recent context. The stored result must still be the latest assistant message. Fresh replies and older-topic searches start separate tasks. Build, 82 unit checks and 19 runtime checks passed. A 26-message example preserved the original cities and excluded the anchor with a stale result ID. Live model selection and Windows verification remain pending.
