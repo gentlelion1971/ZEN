@@ -14,7 +14,7 @@ import {computerTools} from './tools/computer.js';
 import {createSelfManagementTools} from './tools/self-management.js';
 import {readDocument, type DocumentRead} from './document-reader.js';
 import {createHash} from 'node:crypto';
-import {plannerCandidates,workingHistory,linkedChat,recentDiscussion,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
+import {plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
 import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask} from './content-registry.js';
 import {partitionText} from './document-coverage.js';
 import { readSkills, draftSkill, chooseSkill, type Skill } from './skills.js';
@@ -2388,6 +2388,7 @@ async function handleChatSend(
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:residentTag ?? RESIDENT_MODEL,identity:{appVersion:app.getVersion(),selectedModel:model},
       text,language:conversationLanguage,signal:controller.signal,
+      candidates:()=>recallCandidates(allPriorMessages),
       search:allPriorMessages.length>4 ? query=>searchExchanges(allPriorMessages,query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
         ? ()=>recentDiscussion(allPriorMessages,previousTask) : undefined,

@@ -119,7 +119,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
 
 // Retrieve whole exchanges from this chat. Keep the strongest match last so
 // the bounded reply payload retains it even on small local context windows.
-export function searchExchanges(rows:ContentMessage[],query:string) {
+function exchangeIndex(rows:ContentMessage[]) {
   const exchanges:{role:string;content:string}[][]=[];
   const entries:ContentEntry[]=[];
   for(const row of rows){
@@ -130,6 +130,11 @@ export function searchExchanges(rows:ContentMessage[],query:string) {
     exchange.push({role:row.role,content});
     entries.push({id:row.id,messageId:row.id,ref:String(exchanges.length-1),role:row.role,type:'text',current:false,text:content});
   }
+  return {entries,exchanges};
+}
+
+export function searchExchanges(rows:ContentMessage[],query:string) {
+  const {entries,exchanges}=exchangeIndex(rows);
   const matches=new Set<string>();
   for(const hit of rankHistory(entries,query)){
     matches.add(hit.ref);
@@ -139,4 +144,12 @@ export function searchExchanges(rows:ContentMessage[],query:string) {
     const exchange=exchanges[Number(ref)];
     return exchange.length<=2?exchange:[exchange[0],exchange.at(-1)!];
   });
+}
+
+// Only expose short previews of text exchanges after a scoped search miss.
+// Array positions are temporary references, never database identifiers.
+export function recallCandidates(rows:ContentMessage[]) {
+  const {exchanges}=exchangeIndex(rows.slice(-80));
+  return exchanges.filter(group=>group[0].role==='user' && group[0].content.trim())
+    .slice(-24).reverse().map(group=>group.length<2?group:[group[0],group.at(-1)!]);
 }
