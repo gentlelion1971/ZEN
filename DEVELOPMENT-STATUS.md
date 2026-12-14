@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Windows camera and conversation checkpoint — 7cd5686, 8c1cdc7, ccad0b0
+
+Fast-forwarded feature/zen-integrated-preview through owner requirements ed5a8a5. Run 49291838780 failed in the Windows-only process inspection before force close. The old probe suppressed its cause. The separate 45s inspection deadline and failure code are a mitigation pending Windows evidence. 32 portable installer checks passed.
+
+Camera captures now queue in the draft without automatic model setup or submission. Complete attachment sets and the user message commit together, with the stored message ID returned via IPC. A single attached photo can replace a missing or instruction-only source. Typecheck, main build, 101 focused checks and a real SQLite failed-prepare/reopen check passed. The local Front Desk and question fallback receive bounded adjacent references. 88 focused checks passed. A simulated Dirac exchange retained the exact display equation in both calls (2802 and 2801 bytes of user payload), with no tools and a cross-chat negative control.
+
+Next inspect Windows CI, verify real camera and voice on clean Windows and exercise local Qwen. Still open are the shared resource scheduler, submission deduplication across restarts, richer shopping flows, adaptive installer readiness and the remaining release gates. No physical Windows, GPU or live inference claim. Keep Linux and macOS deferred.
+
 ## Windows task and search recovery — 71ae391 and 2f3fcf2
 
 On feature/zen-integrated-preview, pending actions are saved before dispatch and up to three previous attempts remain separate from new verification. Search can return through the last ten verified results URLs within the same session. Typecheck and 57 rebuilt context, preview and planner checks passed. A serialization probe checked repeated effects and isolation. Main build and headed Chromium fixture passed including return, unchanged two-page coverage, history exhaustion and takeover controls. No physical Windows or live Qwen evidence. At 1cfdef2 runtime CI passed and Windows validation was in progress.
