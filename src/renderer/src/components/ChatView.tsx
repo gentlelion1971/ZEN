@@ -750,8 +750,19 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     }
   };
 
+  const pendingPhoto=useRef<{epoch:number;sendText?:string} | null>(null);
+  const draftKey=JSON.stringify([projectId,chatId]);
+  const drafts=useRef(new Map<string,{input:string;uploads:UploadedFile[]}>());
+  const currentDraft=useRef({input,uploads});
+  React.useLayoutEffect(()=>{currentDraft.current={input,uploads};},[input,uploads]);
   const submitting=useRef(new Set<string|null>());
   const send = async (text: string) => {
+    // Record an explicit Enter during encoding. A changed draft, failed
+    // capture or chat switch revokes this pending submission.
+    if(pendingPhoto.current&&uploadLock.current&&!cameraOpen&&!busy&&!isCallActive(call)){
+      pendingPhoto.current.sendText=text;
+      return;
+    }
     const trimmed=text.trim();
     const imagesOnly=uploads.length>0&&uploads.every(u=>u.attachment?.mimeType.startsWith('image/'));
     const fullText=trimmed || (uploads.length&&!imagesOnly?'Please read and describe the attached files.':'');
@@ -781,6 +792,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         attachments: pending.map(toMessageAttachment),
       },
     ]);
+    drafts.current.delete(draftKey);
+    currentDraft.current={input:'',uploads:[]};
     setInput('');setUploads([]);
     // A new question takes over the trace panel (v0.2.24): the panel
     // follows the running turn until the user picks another one.
@@ -803,12 +816,25 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       setInput(current=>current||text);
       setUploads(current=>[...uploads,...current]);
       setNotice('Message was not saved. Your attachments are back in the draft.');
+    }else if(receipt===null){
+      const key=JSON.stringify([projectId,id]);
+      const draft=drafts.current.get(key);
+      drafts.current.set(key,{input:draft?.input||text,uploads:[...uploads,...(draft?.uploads??[])]});
     }
     } catch(error){
       if(id)setStreamState(prev=>finishChatTurn(prev,id!));
       if(chatIdRef.current===id)setNotice('Could not confirm submission. Check chat history before retrying.');
     } finally {submitting.current.delete(chatId);}
   };
+
+  useEffect(()=>{
+    if(uploading||uploadLock.current)return;
+    const pending=pendingPhoto.current;
+    pendingPhoto.current=null;
+    if(pending?.epoch===draftEpoch.current&&pending.sendText===input&&!busy&&!isCallActive(call)){
+      void send(input);
+    }
+  },[uploading,uploads]);
 
   const onFilesSelected = async (files: File[]) => {
     if (!files.length || busy || uploadLock.current || isCallActive(call)) return;
@@ -828,18 +854,24 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           setUploads(old=>[...old,{filename:file.name,text:'',truncated:false,method:'pending',attachment}]);
         }catch(e){issues.push(`${file.name}: ${String(e)}`);}
       }
-      setNotice(issues.join(' '));
+      if(epoch===draftEpoch.current)setNotice(issues.join(' '));
     }finally{uploadLock.current=false;setUploading(false);if(fileInputRef.current)fileInputRef.current.value='';}
   };
 
   const draftEpoch=useRef(0);
   React.useLayoutEffect(()=>{
-    setUploads([]);
-    setInput('');
+    const draft=drafts.current.get(draftKey);
+    drafts.current.delete(draftKey);
+    setUploads(draft?.uploads??[]);
+    setInput(draft?.input??'');
+    setNotice('');
     setCameraOpen(false);
     setRecording(false);
     return ()=>{
+      const saved=currentDraft.current;
+      if(saved.input||saved.uploads.length)drafts.current.set(draftKey,saved);
       draftEpoch.current++;
+      pendingPhoto.current=null;
       dictationGenRef.current++;
       const recorder=mediaRef.current;
       mediaRef.current=null;
@@ -865,7 +897,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       cameraStreamRef.current = stream;
       setCameraOpen(true);
     } catch {
-      setNotice('Camera unavailable — the browser could not access the camera. Check that a camera is connected and allowed for this app.');
+      if(epoch===draftEpoch.current)setNotice('Camera unavailable — the browser could not access the camera. Check that a camera is connected and allowed for this app.');
     }
   };
 
@@ -883,6 +915,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       return;
     }
     const epoch=draftEpoch.current;
+    pendingPhoto.current={epoch};
     uploadLock.current=true;
     setUploading(true);
     try {
@@ -902,6 +935,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         setNotice('');
       }
     } catch(error){
+      pendingPhoto.current=null;
       if(epoch===draftEpoch.current)setNotice(String(error));
     } finally {
       uploadLock.current=false;
@@ -1633,7 +1667,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           <span>
             Attached: {upload.filename} (ready to process)
           </span>
-          <button className="btn" style={{ marginLeft: 8 }} onClick={() => setUploads(old=>old.filter((_,i)=>i!==index))}>Remove</button>
+          <button className="btn" style={{ marginLeft: 8 }} onClick={() => {if(pendingPhoto.current)delete pendingPhoto.current.sendText;setUploads(old=>old.filter((_,i)=>i!==index));}}>Remove</button>
         </div>
       ))}
       {inCall && (
@@ -1794,7 +1828,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         <textarea
           ref={inputRef}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {if(pendingPhoto.current)delete pendingPhoto.current.sendText;setInput(e.target.value);}}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(input); }
           }}
