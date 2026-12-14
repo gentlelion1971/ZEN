@@ -218,6 +218,22 @@ def _get_stt_model(model_size):
     return model
 
 
+def _decode_recording(path):
+    """Supply Whisper with mono 16 kHz float samples without legacy av.open arguments."""
+    import av
+    import numpy as np
+
+    converter = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+    chunks = []
+    with av.open(path, mode="r") as recording:
+        for frame in recording.decode(audio=0):
+            chunks.extend(out.to_ndarray().reshape(-1) for out in converter.resample(frame))
+        chunks.extend(out.to_ndarray().reshape(-1) for out in converter.resample(None))
+    if not chunks:
+        raise ValueError("Recording contains no audio samples.")
+    return np.concatenate(chunks)
+
+
 def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
     """Transcribe an audio file; returns (text, language).
 
@@ -234,7 +250,7 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
     try:
         # Language is auto-detected; do not force it, so English and
         # Chinese recordings both work.
-        segments, info = model.transcribe(audio_path)
+        segments, info = model.transcribe(_decode_recording(audio_path))
         text = "".join(segment.text for segment in segments).strip()
     except Exception as exc:  # e.g. av decoding failure on a bad format
         raise RuntimeError(
@@ -333,15 +349,7 @@ def speak(text, voice_id, out_path):
 # --check mode: verify the ML packages import, without loading any model.
 # ---------------------------------------------------------------------------
 
-# PyAV compatibility: faster-whisper 1.2.1 calls av.open(...,
-# metadata_errors="ignore"), but PyAV 19 removed that keyword argument, so
-# av 19 breaks every transcription ("open() got an unexpected keyword
-# argument 'metadata_errors'"). The upstream fix is merged but not on PyPI
-# yet — the install pins av<19 (18.1.0). --check must flag an
-# already-installed av 19 by name instead of reporting "importable".
-AV_MAX_MAJOR = 19  # av >= 19 is incompatible with faster-whisper 1.2.1
-
-
+# Verify the decoder used by the microphone independently of speech weights.
 def _av_version():
     """Installed PyAV version string, or None when PyAV is not installed."""
     try:
@@ -364,17 +372,12 @@ def check():
         except Exception as exc:  # ImportError or a broken native dependency
             missing.append("%s: %s" % (what, exc))
     av_version = _av_version()
-    if av_version is not None and av_version != "unknown":
-        try:
-            major = int(av_version.split(".")[0])
-        except (ValueError, IndexError):
-            major = None
-        if major is not None and major >= AV_MAX_MAJOR:
-            missing.append(
-                "PyAV %s is too new for faster-whisper 1.2.1 "
-                "(voice input needs PyAV below 19 — run Install again to downgrade it)"
-                % av_version
-            )
+    try:
+        sample = _decode_recording(os.path.join(os.path.dirname(__file__), "voice-check.webm"))
+        if len(sample) < 16000 or not sample.any():
+            raise ValueError("Speech sample is silent or incomplete")
+    except Exception as exc:
+        missing.append("PyAV %s audio decode failed: %s" % (av_version, exc))
     if missing:
         detail = "Missing or broken packages: " + "; ".join(missing)
         return False, missing, detail, av_version
@@ -487,13 +490,13 @@ def main(argv=None):
                 ok = False
                 cause = exc.__cause__ or exc
                 detail = "Could not verify %s (%s). Use Voice setup to repair." % (stage, type(cause).__name__)
-        print(json.dumps({"ok": ok, "speech_verified": ok, "detail": detail, "av_version": av_version}))
+        print(json.dumps({"ok": ok, "speech_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
         return 0 if ok else 1
 
     if "--check" in argv:
         ok, _missing, detail, av_version = check()
         if ok:
-            print(json.dumps({"ok": True, "av_version": av_version}))
+            print(json.dumps({"ok": True, "decoder_verified": True, "av_version": av_version}))
             return 0
         print(json.dumps({"ok": False, "error": detail, "av_version": av_version}))
         return 1

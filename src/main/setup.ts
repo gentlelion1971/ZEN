@@ -528,10 +528,11 @@ export function parseVoiceCheckOutput(stdout: string, exitCode: number | null, s
       message?: string;
       error?: string;
       av_version?: string;
+      decoder_verified?: boolean;
     };
     const avVersion = typeof parsed.av_version === 'string' ? parsed.av_version : undefined;
     if (parsed.ok) {
-      if (!isCompatibleAvVersion(avVersion)) {
+      if (parsed.decoder_verified !== true && !isCompatibleAvVersion(avVersion)) {
         const detail = `PyAV ${avVersion} is too new for faster-whisper 1.2.1 (voice input needs PyAV below 19 — run Install again to downgrade it)`;
         return { ok: false, missing: [detail], detail, avVersion };
       }
@@ -788,16 +789,8 @@ export function runCommand(
   });
 }
 
-/** Voice packages installed by the one-click setup, with version pins.
- *  faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore") but
- *  PyAV 19 removed that keyword argument, so av 19 breaks every
- *  transcription ("open() got an unexpected keyword argument
- *  'metadata_errors'"). The upstream fix is merged but not on PyPI yet
- *  (faster-whisper issue #1589), so pin av<19 (installs 18.1.0). pip
- *  honours the pin on a re-run too: an already-installed av 19 is
- *  DOWNGRADED to satisfy it, not left as "already satisfied" — that is
- *  what repairs a machine that already has the broken pair. Exported for
- *  unit tests. */
+/** Keep new installations compatible with older faster-whisper file decoders.
+ * Existing PyAV 19 environments can use the verified PCM path in voice.py. */
 export const VOICE_PIP_PACKAGES = ['faster-whisper', 'piper-tts', 'av<19'] as const;
 
 // Picture generation and speech share the interpreter, not their model assets.
