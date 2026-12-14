@@ -1,5 +1,7 @@
 # Release blockers
 
+- Orchestrator V2 still needs real multilingual model comparisons, durable action recovery and visible browser shopping acceptance. Inventory matches identify candidate Ollama stores only. External service relocation, nonportable runtime migration and NTFS recovery remain open.
+
 - Windows console flashes, foreground targeting and actual Edge navigation require native observation. Launch success cannot verify a page load. The Linux GIO fixture checks argument delivery only.
 - X11 checks foreground identity between short input bursts. A focus change inside a burst can still redirect input. Desktop and web action checks rely on the planner listing each requested effect. A missing effect or incorrect target can escape detection. Verification across arbitrary external tools remains incomplete.
 - CPU and GPU model accuracy, cold and warm latency, memory pressure, GUI model suitability and the 99% success target remain unmeasured. A temporary Ollama server started with no weights. Both model registries returned HTTP 403.

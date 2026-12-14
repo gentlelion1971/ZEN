@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Windows Orchestrator V2 — 4abb9ca and f47b913
+
+Integrated the intent of 1075c08 and dd0375b after reviewing both patches. Automatic planning prioritizes the selected local tag, Settings exposes the independent Front Desk choice, and conflicting image proposals end without approval or provisioning. The direct navigation schema now binds the user's single URL locally. Repeated discovery and failed calls are bounded. HTTP 400 responses use sanitized categories. Result Validator remains independent. Merged develop 841122a (same patch as d16b541) and owner instructions 8f896f9.
+
+Windows Ollama preflight compares the service inventory with candidate manifest hashes and distinguishes empty configured stores from matching inventories. Matching does not prove ownership. No service restart or provider migration was introduced.
+
+Typecheck, main build, 188 focused checks and 151 application plus 19 runtime checks passed with overlapping coverage. Updated existing Windows conflict and selected-model assertions for the new owner contract. Simulations verified exact URL binding, discovery termination after three calls with zero handlers, HTTP 400 sanitization and manifest ambiguity. No real Qwen inference or physical Windows acceptance. Next integrate the scoped headed browser and controls, then run the local shopping fixture, measure selected model candidates and validate installer recovery.
+
 ## Windows model relocation (0c9b465)
 
 Change model drive now transfers recognized, complete shared image, OCR and voice catalogs. It checks hashes, readiness and both inventories before switching, retains originals and reuses identical copies after interruption. Conflicts, links, unknown files and nonportable runtimes block switching. Ollama remains separate. Typecheck, main build, 151 application and 19 runtime checks passed. Synthetic files with mocked drive selection exercised late interruption, conflict, retry, hardlink refusal and private profile isolation. Next verify real NTFS and installed runtime handling, interrupted staging recovery and Ollama ownership. Live inference, desktop effects and installer acceptance remain release gates.
