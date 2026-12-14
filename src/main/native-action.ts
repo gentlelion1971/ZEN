@@ -1,5 +1,23 @@
 import { applicationLabel, classifyOpenTarget } from './open-target.js';
-import { validateBrowserArguments } from './browser-launch.js';
+import { validateBrowserArguments, browserIdentity, defaultBrowser } from './browser-launch.js';
+
+// Check proposed literal arguments only after the model has selected an
+// action. Never use a match to choose which action to perform.
+function validateApplication(request:string,label:string){
+  validateBrowserArguments(request,label);
+  if(browserIdentity(label)||defaultBrowser(label))return;
+  const normalized=request.normalize('NFKC').toLowerCase();
+  const short=label.replace(/^Microsoft /i,'');
+  const present=[label,short].some(name=>{
+    const value=name.normalize('NFKC').toLowerCase();
+    if(!value)return false;
+    const index=normalized.indexOf(value);
+    if(index<0)return false;
+    if(!/^[a-z0-9]/.test(value))return true;
+    return !/[a-z0-9]/.test(normalized[index-1]??'')&&!/[a-z0-9]/.test(normalized[index+value.length]??'');
+  });
+  if(!present)throw Error('The proposed application was not named in this request.');
+}
 
 // The semantic planner selects a typed action. Validate its arguments before dispatch.
 export const nativeActions = ['computer_launch_app', 'computer_open', 'computer_mouse_move'] as const;
@@ -10,6 +28,11 @@ export function parseNativeAction(value: unknown, request?: string): NativeActio
   if (!a || !nativeActions.includes(a.name)) throw Error('Invalid native action');
   if (a.name === 'computer_mouse_move') {
     if (!Number.isSafeInteger(a.x) || !Number.isSafeInteger(a.y)) throw Error('Invalid native action arguments');
+    if(request!==undefined){
+      const pairs=[...request.matchAll(/(?<![.\d+-])(?:x\s*[:=]\s*)?([+-]?\d+)(?:\s*[,，]\s*(?:y\s*[:=]\s*)?|\s+y\s*[:=]\s*)([+-]?\d+)(?!\d|\.\d)/giu)];
+      if(pairs.length!==1||Number(pairs[0][1])!==a.x||Number(pairs[0][2])!==a.y)
+        throw Error('The proposed pointer coordinates differ from the request.');
+    }
     return { name: a.name, x: a.x, y: a.y };
   }
   const application = a.application === undefined ? undefined : applicationLabel(a.application);
@@ -20,12 +43,19 @@ export function parseNativeAction(value: unknown, request?: string): NativeActio
       return { name: 'computer_open', target: target.value, ...(application && { application }) };
     }
     if (application || a.name === 'computer_launch_app') throw Error('A browser application requires a website target.');
-    if (target.kind === 'document') return { name: a.name, target: target.value };
-    if (request !== undefined) validateBrowserArguments(request, target.value);
+    if (target.kind === 'document'){
+      if(request!==undefined&&!request.split(/["'`“”‘’\r\n]/u).some(part=>{
+        const start=part.indexOf(target.value);
+        return start>=0 && (!start||/[\s(（]/u.test(part[start-1])) &&
+          /^(?:$|[\s)），。！？]|[.,!?](?:\s|$))/u.test(part.slice(start+target.value.length));
+      }))throw Error('The proposed document path was not supplied in this request.');
+      return {name:a.name,target:target.value};
+    }
+    if (request !== undefined) validateApplication(request,target.value);
     return { name: 'computer_launch_app', application: target.value };
   }
   if (!application || a.name !== 'computer_launch_app') throw Error('Invalid native action arguments');
-  if (request !== undefined) validateBrowserArguments(request, application);
+  if (request !== undefined) validateApplication(request,application);
   return { name: a.name, application };
 }
 export const nativeActionSchema = {

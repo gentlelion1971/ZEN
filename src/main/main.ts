@@ -2743,6 +2743,23 @@ async function handleChatSend(
     }
   };
   for(const detail of planningLog) recordTaskEvent(detail);
+  const evidence = new ActionEvidence(semantic.requiredEffects);
+  const saveReceipt=(receipt:ActionReceipt)=>{
+    if(kind!=='computer'&&kind!=='web')return;
+    activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),progress:evidence.snapshot()};
+    try{store.setSetting(taskKey,JSON.stringify(activeTask));}
+    catch{logSetup('Unable to save action progress.');}
+  };
+  const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult)=>{
+      evidence.record(name, result);
+      if(result.ok){
+        const data=result.data as {navigationVerified?:boolean;verified?:boolean;outcomeVerified?:boolean;coverage?:{distinctPages?:number}}|undefined;
+        const flags=[data?.navigationVerified,data?.verified,data?.outcomeVerified];
+        const pages=data?.coverage?.distinctPages;
+        saveReceipt({tool:name,outcome:flags.includes(true)&&!flags.includes(false)?'verified':'reported',
+          pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined});
+      }
+  };
   // A typed single native action is already fully planned. No executor LLM.
   if(semantic.nativeAction && source==='local' && !chat.projectId && !executionSources.length && !savedAttachments.length){
     const {name,...args}=semantic.nativeAction;
@@ -2752,6 +2769,9 @@ async function handleChatSend(
       const running=runningTraces.get(chatId);if(running){const updated=traceAddTool(running,{name,ok:result.ok,error:result.error,ts:Date.now(),durationMs:Date.now()-started});runningTraces.set(chatId,updated);emitTrace(updated);}
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
       const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
+      if(result.ok) recordEvidence(name,result);
+      else { evidence.fail(); saveReceipt({tool:name,outcome:'failed'}); }
+      const issue=evidence.issue(chinese);
       const application = data?.application || semantic.nativeAction.application || '';
       let answer: string;
       if (!result.ok) answer = (chinese ? '操作未完成：' : 'The operation could not be completed: ') + (result.error || 'Unknown error');
@@ -2762,7 +2782,7 @@ async function handleChatSend(
       else if (name === 'computer_mouse_move' && data?.verified) answer = chinese ? '已验证鼠标位置。' : 'Verified the cursor at the requested position.';
       else answer = chinese ? '已发送操作请求，尚未验证结果。' : 'Sent the request to the operating system. The result is unverified.';
       const final=answer+(data?.matches?.length?'\n\n'+(chinese?'可能的应用：':'Possible applications:')+'\n'+data.matches.map(n=>'- '+n).join('\n'):'');
-      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);const saved=store.addMessage(chatId,'assistant',final);attachCreatedFiles(saved.id);finishTrace(result.ok?'done':'error',result.error,'deterministic');}else finishTrace('stopped');
+      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);const saved=store.addMessage(chatId,'assistant',final);attachCreatedFiles(saved.id);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic');}else finishTrace('stopped');
       sendToRenderer('agent:done',chatId);abortControllers.delete(chatId);return;
     }
   }
@@ -3393,13 +3413,6 @@ async function handleChatSend(
   let lastTraceEmit = 0;
   try {
     const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
-    const evidence = new ActionEvidence(semantic.requiredEffects);
-    const saveReceipt=(receipt:ActionReceipt)=>{
-      if(kind!=='computer'&&kind!=='web')return;
-      activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),progress:evidence.snapshot()};
-      try{store.setSetting(taskKey,JSON.stringify(activeTask));}
-      catch{logSetup('Unable to save action progress.');}
-    };
     let declined=false;
     const answer = await runAgentTurn({
       model,
@@ -3420,7 +3433,9 @@ async function handleChatSend(
       },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer') ? text : undefined,
-      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS]:ALL_TOOLS) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
+      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS]:ALL_TOOLS) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
+        ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
+        .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
       onToken: (token) => {
         if (checkAction) return;
         streamed += token;
@@ -3473,14 +3488,7 @@ async function handleChatSend(
         }
       },
       onToolResult: (name,args,result) => {
-        evidence.record(name, result);
-        if(result.ok){
-          const data=result.data as {navigationVerified?:boolean;verified?:boolean;outcomeVerified?:boolean;coverage?:{distinctPages?:number}}|undefined;
-          const flags=[data?.navigationVerified,data?.verified,data?.outcomeVerified];
-          const pages=data?.coverage?.distinctPages;
-          saveReceipt({tool:name,outcome:flags.includes(true)&&!flags.includes(false)?'verified':'reported',
-            pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined});
-        }
+        recordEvidence(name,result);
         if(name==='computer_search_files'){try{activeTask=noteFileSearch(activeTask,args,result);store.setSetting(taskKey,JSON.stringify(activeTask));}catch(e){logSetup('Search state could not be saved: '+String(e));}}
       },
       onTraceEvent: (event) => {

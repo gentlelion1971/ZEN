@@ -338,6 +338,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
+        if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
+          try{parseNativeAction({...args,name:def.name},opts.currentRequest??'');}
+          catch{
+            recordToolResult(def.name,false,'The proposed target did not match the request.');
+            return {kind:'completed',value:'I could not verify the requested target. I stopped before performing this action.'};
+          }
+        }
         if (def.requiresConfirmation) {
           const approved = await opts.requestConfirmation({
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -355,8 +362,6 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         opts.signal?.throwIfAborted();
         try {
           const toolStart = Date.now();
-          if (def.name === 'computer_open' || def.name === 'computer_launch_app')
-            parseNativeAction({...args, name:def.name}, opts.currentRequest ?? '');
           const result = await def.handler(args, ctx);
           if(!opts.remote){
             if(result.ok){discoverySteps=0;failedCalls.clear();}

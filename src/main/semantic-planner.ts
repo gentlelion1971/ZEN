@@ -103,6 +103,8 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  const historyQuery=scope==='search' && i.intent==='question'
    ? (typeof i.query==='string' && i.query.trim() || current).slice(0,160) : undefined;
  const initialMeta={requiredEffects,intent:i.intent,goal:typeof i.goal==='string'?i.goal:undefined,continuation:false,contextScope:scope,plannerModel:model};
+ if(scope==='standalone' && i.intent==='question' && i.kind==='web' && !firstInput.currentAttachments.length)
+   return {...parseSemanticPlan(JSON.stringify({kind:'web',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='question' && !['file','vision','computer'].includes(i.kind) && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length && i.nativeAction && requiredEffects.length <= 1){const action=parseNativeAction(i.nativeAction, current);if(action)return {kind:'computer',effort:'small',nativeAction:action,...initialMeta};}
  if(scope==='standalone' && (i.kind==='chat'||i.kind==='computer') && i.intent!=='preference' && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:i.kind,effort:i.effort})),...initialMeta};
