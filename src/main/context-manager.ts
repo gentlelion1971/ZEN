@@ -55,7 +55,7 @@ export function plannerCandidates(installed:string[],preferred:string,selected:s
  // The resident front desk remains lightweight. For semantic planning prioritize
  // a more capable installed model; do not download or select cloud models here.
  const known=['qwen3:8b','qwen3:4b','qwen2.5:7b','qwen3:14b','qwen3:1.7b'];
- return [...new Set([preferred,...known.slice(0,3),selected,...known.slice(3)])].filter(t=>t&&installed.includes(t)&&!/(?:[-:]cloud)(?:$|[-:])/i.test(t));
+ return [...new Set([preferred,selected,...known])].filter(t=>t&&installed.includes(t)&&!/(?:[-:]cloud)(?:$|[-:])/i.test(t));
 }
 
 // Keep the original user constraint when a linked discussion outgrows the
