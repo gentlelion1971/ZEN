@@ -3,7 +3,8 @@
 import { freemem, totalmem } from 'node:os';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { tryWarmResponse } from '../dist/main/fast-response.js';
+import { warmFastModel } from '../dist/main/fast-response.js';
+import { localTurn } from '../dist/main/local-turn.js';
 
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
 const prompt = 'What is 6 times 7? Reply with only the number.';
@@ -121,14 +122,21 @@ export async function benchmark(model, rounds = 3, emit = console.log, request =
             throw error;
           }
         };
-        const reply = await tryWarmResponse(local, undefined, {appVersion: version, selectedModel: model},
-          prompt, 'English', AbortSignal.timeout(10000), observe);
-        answer = reply?.answer;
-        sample.delegated = !reply;
+        const signal=AbortSignal.timeout(10000);
+        if(kind==='cold-probe'){
+          sample.delegated=!(await warmFastModel(local,undefined,model,signal,observe));
+        }else{
+          const reply=await localTurn({base:local,identity:{appVersion:version,selectedModel:model},
+            text:prompt,language:'English',signal,fetcher:observe});
+          answer=reply?.answer;
+          sample.delegated=!reply;
+          sample.actualModel=reply?.model??null;
+          sample.unrelatedProposal=!!(reply?.navigate||reply?.move||reply?.picture||reply?.diagnostics);
+        }
       }
       sample.ok = kind === 'cold-probe'
         ? sample.delegated && sample.chatCalls === 0 && !sample.httpStatus && !sample.transport
-        : answer?.trim() === '42';
+        : answer?.trim() === '42' && (kind==='direct'||(sample.actualModel===model&&!sample.unrelatedProposal));
     } catch (error) {
       sample.error = error.name;
     }
@@ -146,12 +154,42 @@ export async function benchmark(model, rounds = 3, emit = console.log, request =
   return failures;
 }
 
+// Summaries include only paired warm observations. Startup and failed
+// inferences remain separate and cannot count as fast successful answers.
+function summarize(rows,model,kind){
+  const samples=rows.filter(r=>r.kind===kind&&r.round>0);
+  const times=samples.filter(r=>r.ok&&r.before.resident&&r.after?.resident)
+    .map(r=>r.elapsedMs).sort((a,b)=>a-b);
+  const percentile=q=>times[Math.ceil(q*times.length)-1]??null;
+  return {kind:'warm-summary',path:kind,model,attempts:samples.length,warmSuccesses:times.length,
+    failures:samples.filter(r=>!r.ok).length,chatCalls:samples.reduce((n,r)=>n+r.chatCalls,0),
+    unrelatedProposals:samples.filter(r=>r.unrelatedProposal).length,
+    p50Ms:percentile(.5),p95Ms:percentile(.95)};
+}
+
+async function candidates(){
+  const response=await fetch(local+'/api/tags',{redirect:'error',signal:AbortSignal.timeout(5000)});
+  if(!response.ok)throw Error('Local Ollama unavailable');
+  const {models}=await response.json();
+  return ['qwen3.5:9b','qwen3:8b','qwen3:8b-q8_0','qwen3:14b'].filter(tag=>
+    models.some(m=>(m.name??m.model)===tag&&!m.remote_host&&!m.remote_model&&m.size>0));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const failures = await benchmark(process.argv[2], Number(process.argv[3] ?? 3), row => console.log(JSON.stringify(row)));
-    if (failures) process.exitCode = 1;
+    const tags=process.argv[2]==='--installed'?await candidates():[process.argv[2]];
+    if(!tags.length)throw Error('No installed candidates');
+    for(const tag of tags){
+      const rows=[];
+      const failures=await benchmark(tag,Number(process.argv[3]??3),row=>{
+        rows.push(row);
+        console.log(JSON.stringify(row));
+      });
+      for(const path of ['direct','front-desk'])console.log(JSON.stringify(summarize(rows,tag,path)));
+      if(failures)process.exitCode=1;
+    }
   } catch {
-    console.error('Check local Ollama and run node scripts/benchmark-local.mjs <installed-local-tag> [1–20 rounds].');
+    console.error('Check local Ollama and run node scripts/benchmark-local.mjs <installed-local-tag|--installed> [1–20 rounds].');
     process.exitCode = 2;
   }
 }
