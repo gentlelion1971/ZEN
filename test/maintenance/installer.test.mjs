@@ -283,3 +283,116 @@ test('truncated pending receipt fails closed rather than treating recovery as fr
  assert.equal(fs.existsSync(w.dest),false);
  assert.equal(fs.readFileSync(w.registryFile+'.pending','utf8'),'{"schema":1');
 });
+
+
+import {recoverInterruptedInstall,acquireInstallerLock,checkStageCapacity,planWindowsModels,installationReadiness} from '../../scripts/install-manager.mjs';
+
+function crashAfterRename(w,cut){
+ const url=new URL('../../scripts/install-manager.mjs',import.meta.url).href;
+ const code="import fs from 'node:fs';import {installStage} from "+JSON.stringify(url)+
+  ";let count=0;const w="+JSON.stringify(w)+";installStage({...w,moveEntry:(a,b)=>{fs.renameSync(a,b);if(++count==="+cut+")process.exit(87);}});";
+ const child=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:30000,windowsHide:true});
+ assert.equal(child.status,87,child.stderr||String(child.error));
+}
+const noRunning=()=>false;
+test('recover at every upgrade rename boundary with Unicode/space paths and preserve private/shared data',t=>{
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN 恢复 test ')));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ for(let cut=1;cut<=4;cut++){
+  const home=path.join(root,'case '+cut);fs.mkdirSync(home);
+  const a=stageFixture(home,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+  const privateDir=path.join(home,'private profile'),modelDir=path.join(home,'D shared models');
+  fs.mkdirSync(privateDir);fs.mkdirSync(modelDir);
+  const secrets=path.join(privateDir,'synthetic encrypted credential'),database=path.join(privateDir,'chat.db'),weights=path.join(modelDir,'weights');
+  fs.writeFileSync(secrets,Buffer.from([0,1,2,255]));fs.writeFileSync(database,'synthetic database');
+  fs.writeFileSync(weights,'synthetic weight bytes');fs.writeFileSync(path.join(a.dest,'data-location.json'),JSON.stringify({dataDir:privateDir}));
+  const record=fs.readFileSync(a.registryFile);
+  const b=stageFixture(home,'2');crashAfterRename({...b,existing:'1'},cut);
+  const release=acquireInstallerLock(home);
+  try{assert.equal(recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}).status,'rolled-back');}
+  finally{release();}
+  assert.equal(pendingInstall(b.registryFile),null);
+  assert.deepEqual(fs.readFileSync(a.registryFile),record);
+  assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'1');
+  assert.equal(fs.readFileSync(path.join(b.stage,'dist','renderer','index.html'),'utf8'),'2');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(a.dest,'data-location.json'))).dataDir,privateDir);
+  assert.deepEqual(fs.readFileSync(secrets),Buffer.from([0,1,2,255]));
+  assert.equal(fs.readFileSync(database,'utf8'),'synthetic database');
+  assert.equal(fs.readFileSync(weights,'utf8'),'synthetic weight bytes');
+  assert.equal(recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}).status,'nothing-to-recover');
+ }
+});
+test('interrupted fresh install returns staged files without creating registration',t=>{
+ const root=fs.realpathSync(fixture());t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const w=stageFixture(root,'1');crashAfterRename(w,1);
+ assert.equal(recoverInterruptedInstall(w.registryFile,{isRunning:noRunning}).status,'rolled-back');
+ assert.equal(fs.existsSync(w.registryFile),false);
+ assert.equal(fs.existsSync(path.join(w.dest,'package.json')),false);
+ assert.ok(fs.existsSync(path.join(w.stage,'package.json')));
+});
+test('rollback itself can be interrupted and resumed without replaying finished moves',t=>{
+ const root=fs.realpathSync(fixture());t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+ const b=stageFixture(root,'2');interruptedCommit({...b,existing:'1'},false);
+ let count=0;
+ assert.throws(()=>recoverInterruptedInstall(b.registryFile,{isRunning:noRunning,move:(a,b)=>{
+  fs.renameSync(a,b);if(++count===1)throw Error('simulated interruption during recovery');
+ }}),/simulated interruption/);
+ assert.equal(pendingInstall(b.registryFile).status,'interrupted');
+ assert.equal(recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}).status,'rolled-back');
+ assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'1');
+});
+test('recovery refuses running installation and tampered old renderer before changing files',t=>{
+ const root=fs.realpathSync(fixture());t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+ const b=stageFixture(root,'2');interruptedCommit({...b,existing:'1'},false);
+ assert.throws(()=>recoverInterruptedInstall(b.registryFile,{isRunning:()=>true}),/Close/);
+ fs.writeFileSync(path.join(b.backup,'dist','renderer','index.html'),'changed');
+ assert.throws(()=>recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}),/checksum mismatch/);
+ assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'2');
+ assert.equal(pendingInstall(b.registryFile).status,'interrupted');
+});
+test('recovery rejects ambiguous collision and foreign workspace receipt',t=>{
+ const root=fs.realpathSync(fixture());t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+ const b=stageFixture(root,'2');interruptedCommit({...b,existing:'1'},false);
+ fs.writeFileSync(path.join(b.stage,'package.json'),'foreign collision');
+ assert.throws(()=>recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}),/Ambiguous/);
+ assert.equal(fs.readFileSync(path.join(b.stage,'package.json'),'utf8'),'foreign collision');
+ const pending=pendingInstall(b.registryFile);
+ fs.writeFileSync(pending.file,JSON.stringify({...pending.receipt,backup:root}));
+ assert.throws(()=>recoverInterruptedInstall(b.registryFile,{isRunning:noRunning}),/Unrecognized/);
+ assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'2');
+});
+test('installation lock rejects concurrent entrants and releases only its own lock',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const release=acquireInstallerLock(root);
+ try{assert.throws(()=>acquireInstallerLock(root),/active/);}
+ finally{release();}
+ const second=acquireInstallerLock(root);second();
+ assert.equal(fs.existsSync(path.join(root,'installer.lock')),false);
+ fs.writeFileSync(path.join(root,'installer.lock'),'invalid');
+ assert.throws(()=>acquireInstallerLock(root),/Invalid/);
+ assert.equal(fs.readFileSync(path.join(root,'installer.lock'),'utf8'),'invalid');
+});
+test('capacity accounts for reused dependency copy and rejects unknown or low disk',()=>{
+ const args={destination:'D:\\ZEN 安装',sourceBytes:G,reusedDependencyBytes:5*G,canWrite:()=>true};
+ assert.equal(checkStageCapacity({...args,available:()=>10*G}).requiredBytes,9*G);
+ for(const available of [()=>8*G,()=>null,()=>NaN])assert.throws(()=>checkStageCapacity({...args,available}),/staging space/);
+ assert.throws(()=>checkStageCapacity({...args,available:()=>20*G,canWrite:()=>false}),/staging space/);
+});
+test('compatible existing Windows model is reused for both roles without adding a second tag',()=>{
+ const hw={ramBytes:30*G,vramBytes:12*G};
+ const p=planWindowsModels(hw,['qwen3.5:9b','qwen3:8b']);
+ assert.equal(p.reused,true);assert.deepEqual(p.required,['qwen3.5:9b']);
+ assert.equal(p.resident,p.preferred);
+ assert.equal(planWindowsModels({ramBytes:7*G,vramBytes:0},['qwen3.5:9b']).reused,false);
+});
+test('source readiness reports only actual narrow probe and does not claim full capability readiness',()=>{
+ const ai={ready:true,smoke:[{model:'qwen3.5:9b',expectedAnswer:true}]};
+ const r=installationReadiness(ai);
+ assert.equal(r.complete,false);assert.equal(r.capabilities.chat.status,'Ready');
+ for(const key of ['sharedStorage','vision','speech','credentials','desktop','image','context'])
+  assert.equal(r.capabilities[key].status,'Deferred');
+ assert.equal(installationReadiness({ready:true,smoke:[{responseReceived:true}]}).capabilities.chat.status,'Deferred');
+});
