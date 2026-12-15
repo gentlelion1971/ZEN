@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fastResponse,warmFastModel,tryWarmResponse} from '../../src/main/fast-response.ts';
+import { registerHooks } from 'node:module';
+// Runtime checks run directly against TypeScript under Node 22 without a build.
+// Resolve missing relative .js imports to .ts only within the app source tree.
+const sourceRoot = new URL('../../src/main/', import.meta.url).href;
+const hooks = registerHooks({resolve(specifier, context, nextResolve) {
+  try { return nextResolve(specifier, context); }
+  catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !context.parentURL?.startsWith(sourceRoot) ||
+        !/^\.\.?\//.test(specifier) || !specifier.endsWith('.js')) throw error;
+    const target = new URL(specifier.slice(0,-3) + '.ts', context.parentURL);
+    if (!target.href.startsWith(sourceRoot)) throw error;
+    return nextResolve(target.href, context);
+  }
+}});
+const {fastResponse,warmFastModel,tryWarmResponse} = await import('../../src/main/fast-response.ts').finally(() => hooks.deregister());
 const signal=()=>new AbortController().signal;
 const reply=(decision,extra={})=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(decision)},...extra}));
 test('simple semantic reply uses one compact local model request and no tools',async()=>{

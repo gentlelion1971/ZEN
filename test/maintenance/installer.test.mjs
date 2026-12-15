@@ -103,7 +103,8 @@ test('registry write failure restores the prior build and registration',t=>{
  installStage(a);
  cleanInstallWorkspace(a,{committed:true});
  const b=stageFixture(root,'2');
- assert.throws(()=>installStage({...b,existing:'1',registryFile:path.join(root,'missing','registration')}),e=>e.rollbackComplete===true);
+ assert.throws(()=>installStage({...b,existing:'1',writeRegistration:()=>{throw Error('simulated registry failure');}}),e=>e.rollbackComplete===true);
+ assert.equal(pendingInstall(b.registryFile),null);
  assert.equal(fs.readFileSync(path.join(a.dest,'dist','renderer','index.html'),'utf8'),'1');
  assert.equal(JSON.parse(fs.readFileSync(a.registryFile,'utf8')).version,'1');
  cleanInstallWorkspace(b,{commitStarted:true,rollbackComplete:true});
@@ -194,4 +195,91 @@ if(process.platform==='win32')test('Windows closes only the intended runtime and
  await requestIdleShutdown(dest,'0.3.0',{timeoutMs:0,forceClose:dir=>windowsZenProcesses(dir,true)});
  assert.deepEqual(windowsZenProcesses(dest+' Other'),[children[1].pid]);
  fs.renameSync(path.join(dest,'node_modules'),path.join(dest,'old-runtime'));
+});
+
+
+import {pendingInstall} from '../../scripts/install-manager.mjs';
+
+test('preflight validates all entries before the first rename and refuses type collisions',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dest=path.join(root,'app'),stage=path.join(root,'stage'),backup=path.join(root,'backup');
+ fs.mkdirSync(dest);fs.mkdirSync(stage);
+ fs.writeFileSync(path.join(dest,'package.json'),'old');fs.writeFileSync(path.join(stage,'package.json'),'new');
+ fs.mkdirSync(path.join(dest,'collision'));fs.writeFileSync(path.join(dest,'collision','private'),'keep');
+ fs.writeFileSync(path.join(stage,'collision'),'new');
+ for(const names of [['package.json','missing'],['package.json','collision'],['package.json','..\\escape'],['package.json','package.json']]){
+  let moves=0;
+  assert.throws(()=>commitStage(stage,dest,backup,names,(a,b)=>{moves++;fs.renameSync(a,b);}),e=>e.rollbackComplete===true);
+  assert.equal(moves,0);
+  assert.equal(fs.readFileSync(path.join(dest,'package.json'),'utf8'),'old');
+  assert.equal(fs.readFileSync(path.join(dest,'collision','private'),'utf8'),'keep');
+ }
+});
+
+test('rollback cannot overwrite a surviving replacement when its reverse rename fails',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dest=path.join(root,'app'),stage=path.join(root,'stage'),backup=path.join(root,'backup');
+ fs.mkdirSync(dest);fs.mkdirSync(stage);
+ fs.writeFileSync(path.join(dest,'package.json'),'old');
+ fs.writeFileSync(path.join(stage,'package.json'),'new');
+ fs.writeFileSync(path.join(dest,'personal'),'keep');
+ assert.throws(()=>commitStage(stage,dest,backup,['package.json'],(a,b)=>{
+  if(a===path.join(dest,'package.json')&&b===path.join(stage,'package.json'))throw Error('locked replacement');
+  fs.renameSync(a,b);
+ },()=>{throw Error('registration failed');}),e=>e.rollbackIncomplete===true);
+ assert.equal(fs.readFileSync(path.join(dest,'package.json'),'utf8'),'new');
+ assert.equal(fs.readFileSync(path.join(backup,'package.json'),'utf8'),'old');
+ assert.equal(fs.readFileSync(path.join(dest,'personal'),'utf8'),'keep');
+});
+
+function interruptedCommit(w,registered){
+ const moduleUrl=new URL('../../scripts/install-manager.mjs',import.meta.url).href;
+ const script="import fs from 'node:fs';import {installStage} from "+JSON.stringify(moduleUrl)+
+  ";const w="+JSON.stringify(w)+";installStage({...w,writeRegistration:(file,record)=>{"+
+  (registered?"fs.writeFileSync(file,JSON.stringify(record));":"")+
+  "process.exit(86);}});";
+ const child=spawnSync(process.execPath,['--input-type=module','-e',script],{encoding:'utf8',timeout:30000,windowsHide:true});
+ assert.equal(child.status,86,child.stderr||String(child.error));
+}
+
+test('abrupt installer exit before registration preserves old backup and blocks subsequent upgrade',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+ fs.mkdirSync(path.join(a.dest,'profile'));fs.writeFileSync(path.join(a.dest,'profile','chat.db'),'private bytes');
+ const b=stageFixture(root,'2');
+ interruptedCommit({...b,existing:'1'},false);
+ const pending=pendingInstall(b.registryFile);
+ assert.equal(pending.status,'interrupted');
+ assert.equal(pending.receipt.backup,b.backup);
+ assert.deepEqual(pending.receipt.previousEntries,['package.json','dist']);
+ assert.equal(JSON.parse(fs.readFileSync(b.registryFile,'utf8')).version,'1');
+ assert.equal(fs.readFileSync(path.join(b.backup,'dist','renderer','index.html'),'utf8'),'1');
+ assert.equal(fs.readFileSync(path.join(a.dest,'profile','chat.db'),'utf8'),'private bytes');
+ const c=stageFixture(root,'3');
+ assert.throws(()=>installStage({...c,existing:'2'}),/interrupted installation/);
+ assert.equal(fs.readFileSync(path.join(c.stage,'dist','renderer','index.html'),'utf8'),'3');
+ assert.equal(fs.readFileSync(path.join(b.backup,'dist','renderer','index.html'),'utf8'),'1');
+ assert.equal(pendingInstall(b.registryFile).receipt.id,pending.receipt.id);
+});
+
+test('abrupt exit after registration is distinguishable from incomplete upgrade',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const a=stageFixture(root,'1');installStage(a);cleanInstallWorkspace(a,{committed:true});
+ const b=stageFixture(root,'2');interruptedCommit({...b,existing:'1'},true);
+ assert.equal(pendingInstall(b.registryFile).status,'committed');
+ const c=stageFixture(root,'3');installStage({...c,existing:'2'});
+ assert.equal(pendingInstall(c.registryFile),null);
+ assert.equal(JSON.parse(fs.readFileSync(c.registryFile,'utf8')).version,'3');
+ assert.equal(fs.readFileSync(path.join(c.backup,'dist','renderer','index.html'),'utf8'),'2');
+ assert.equal(fs.readFileSync(path.join(b.backup,'dist','renderer','index.html'),'utf8'),'1');
+});
+
+test('truncated pending receipt fails closed rather than treating recovery as fresh install',t=>{
+ const root=fixture();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const w=stageFixture(root,'1');
+ fs.writeFileSync(w.registryFile+'.pending','{"schema":1');
+ assert.equal(pendingInstall(w.registryFile).status,'unreadable');
+ assert.throws(()=>installStage(w),/interrupted installation/);
+ assert.equal(fs.existsSync(w.dest),false);
+ assert.equal(fs.readFileSync(w.registryFile+'.pending','utf8'),'{"schema":1');
 });
