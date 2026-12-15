@@ -2300,6 +2300,14 @@ async function fetchEmailContent(
 }
 
 import { defaultBrowser, UnrequestedBrowser } from './browser-launch.js';
+
+const photoTranslationHasTargetScript=(target:string,source:string,result:string)=>{
+  // Reject clear source echoes only for prose. A code or product name
+  // may legitimately stay in Latin script.
+  if(!/chinese|mandarin|中文|汉语|漢語|^zh(?:-|$)/i.test(target))return true;
+  const words=source.match(/[A-Za-z]{2,}/g)??[];
+  return words.length<3||/\p{Script=Han}/u.test(result);
+};
 import { resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
@@ -2841,7 +2849,7 @@ async function executeChatSend(
       const target=action.target;
       ctx.signal?.throwIfAborted();
       const observed=await lookup.handler({url:target},{...ctx,browserChat:chatId,browserRequest:target});
-      if(!observed.ok)return observed;
+      if(!observed.ok)return {ok:false,error:observed.error||'The browser could not verify the page.'};
       const page=observed.data as {navigationVerified?:boolean;url?:string}|undefined;
       if(!page?.navigationVerified||!page.url||new URL(page.url).origin!==new URL(target).origin)
         return {ok:false,error:'The requested website could not be verified.'};
@@ -2950,6 +2958,10 @@ async function executeChatSend(
                 const {translation}=await translateTextChunked({model:docModel,text:page.text,preserveLines:true,targetLanguage:semantic.language,signal:controller.signal});
                 controller.signal.throwIfAborted();
                 if(!translation.trim())throw Error('No translated text');
+                if(!photoTranslationHasTargetScript(semantic.language,page.text,translation)){
+                  recordTaskEvent('No Chinese characters in the translation of a multi-word source. Translation left unverified.');
+                  throw Error('Translation target script missing');
+                }
                 const figures=(value:string)=>value.normalize('NFKC').match(/\d+(?:[.,]\d+)?\s*%/gu)??[];
                 const normalize=(value:string)=>value.normalize('NFKC').replace(/\s/g,'').replace(/,/g,'.');
                 if(JSON.stringify(figures(page.text).map(normalize).sort())!==JSON.stringify(figures(translation).map(normalize).sort()))throw Error('A percentage could not be verified.');
