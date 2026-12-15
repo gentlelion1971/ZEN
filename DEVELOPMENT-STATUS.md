@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## ChatGPT browser research repair — independent PR #2
+
+The owner confirmed the existing INSTALL-ZEN.cmd worked on the Windows test PC. The installed UI then reached document reasoning for an image problem (accuracy unverified), but the request "can you go online to check new deepseek models" stopped at an UnrequestedBrowser gate without running a tool. The displayed preview.1 version does not identify the exact installed SHA.
+
+On feature/chatgpt-photo-goal-browser-binding (base 1dcc71ab), e31b6bd distinguishes public read-only research from native navigation and allows a bounded semantic correction rather than requiring a URL; e8f531e adds a fixture regression. b77ea0d binds a short current-request public search phrase to a host-generated DuckDuckGo Lite URL. e696ae8 routes eligible local web_search calls through the existing visible Playwright MCP / BrowserSession path, enforcing local main-chat permissions, exact search destination, browser choice, cancellation and existing same-origin restrictions. It does not bypass challenges or introduce another browser runtime. 1340469 adds target binding regressions. No real Windows or live model tests run by this session. Search results are read in the visible window; subsequent cross-site lookups may still use the existing non-visible reader. Generic click/fill/tab handling, persistent profiles, shopping coverage and native desktop verification remain open.
+
+Prior PR #2 Windows and macOS CI at eb6c8cc passed; Linux packaged-turn assertion (4 versus 2 at scripts/test-packaged-turn.mjs:69) failed and is not waived. Validate this new revision with targeted planner/browser regressions and required CI before integrating. Do not change expected assertions merely to pass. No Codex invocation, paid credit purchase, stable release or merge. Use INSTALL-ZEN.cmd for desktop installs, preserving private data and compatible shared models.
+
 ## Windows Agent Kernel and context · 2026-12-15
 
 Draft PR #1 on feature/zen-integrated-preview, continuing from 43a4c0b.
