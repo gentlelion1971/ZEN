@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Windows Agent Kernel and context — c413ed9, 95110d3, 50832b5
+
+On feature/zen-integrated-preview, reused pinned OpenClaw MMR and multilingual tokenization in conversation search. The DeepSeek-derived loop now supports single-inference adjacent replies and bounded browser proposals. Recent history reads 13 rows and retrieves up to 14 linked rows by chat-scoped ID. Older topic search still scans the chat on demand. The active task keeps up to four recall IDs as text evidence only. Direct chat and camera answers, task state and pending submission removal commit together. Compaction preserves corrections, exchange boundaries and verification flags.
+
+Main/preload build passed. 98 focused application checks and 12 runtime checks passed using the Node type-stripping flag for runtime tests. Five upstream MMR cases passed through a temporary Node assertion adapter. Temporary SQLite probe covered 2,000 unrelated messages, restart, cross-chat isolation, atomic rollback, stale completion and retrieval. Simulated provider probes checked inference count, browser argument validation, topic changes and bounded corrections. No live model speed or real Windows behavior claim.
+
+Next review PR #1 Windows CI. Compare live Qwen with direct Ollama on adjacent questions, topic shifts and corrections. Finish migrating specialist planner paths and resource scheduling. Shared callback execution remains serialized. Keep Linux/macOS paused.
+
 ## Windows integrated preview — 87ecc88
 
 On feature/zen-integrated-preview, 9e93391 and 19dd374 route eligible named homepages through the isolated visible browser with origin and response checks. Failed lookups omit page data. Chinese photo translations with multi-word Latin source and no Chinese script are flagged. 87ecc88 checks recordings before model load and separates capture, decode, loading and recognition failures.
