@@ -222,7 +222,9 @@ function recoveryLayout(receipt){
  for(const p of [parent,root,stage])recoveryDirectory(p);
  recoveryDirectory(dest,true);recoveryDirectory(backup,true);
  const keys=entries.map(n=>win?String(n).toLowerCase():n);
- if(!entries.every(recoveryEntry)||new Set(keys).size!==entries.length||
+ if((receipt.previousVersion!==null&&typeof receipt.previousVersion!=='string')||
+    !['registryBefore','previousPackageHash','previousRendererHash'].every(k=>!Object.hasOwn(receipt,k)||receipt[k]===null||/^[a-f0-9]{64}$/.test(receipt[k]))||
+    !entries.every(recoveryEntry)||new Set(keys).size!==entries.length||
     new Set(previousEntries).size!==previousEntries.length||!previousEntries.every(n=>entries.includes(n))||
     !entries.includes('package.json')||!entries.includes('dist')||
     (receipt.previousVersion&&!previousEntries.includes('package.json'))||
@@ -302,7 +304,7 @@ function requireSettledInstall(registryFile,{clear=false}={}){
  }
  throw Error('An interrupted installation requires recovery before another install. Preserve its files and inspect '+pending.file);
 }
-export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile,writeRegistration=writeRecord}) {
+export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile,writeRegistration=writeRecord,moveEntry}) {
  if (!existing && exists(dest) && !emptyDir(dest))
   throw Object.assign(Error('Installation folder changed during staging'),{rollbackComplete:true});
  const file=registryFile+'.pending';
@@ -323,7 +325,7 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
   if(!entryStat(file))throw Object.assign(Error(String(error)),{rollbackComplete:true,cause:error});
   throw error;
  }
- const move=win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync;
+ const move=moveEntry??(win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync);
  try{
   commitStage(stage,dest,backup,entries,move,saved=>{
    if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
@@ -510,7 +512,7 @@ const base='http://127.0.0.1:11434';
 export const OLLAMA_BASELINE='0.13.5';
 export function olderThan(a,b){const x=String(a||'').match(/^v?(\d+)\.(\d+)\.(\d+)/),y=String(b||'').match(/^v?(\d+)\.(\d+)\.(\d+)/);if(!x||!y)return false;for(let i=1;i<=3;i++){if(+x[i]!==+y[i])return +x[i]<+y[i];}return false;}
 async function api(endpoint,body,ms=10000){const r=await fetch(base+endpoint,{redirect:'error',signal:AbortSignal.timeout(ms),...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(`Ollama ${endpoint}: HTTP ${r.status}`);return r.json();}
-async function status(){try{return {version:(await api('/api/version')).version,models:(await api('/api/tags')).models||[]};}catch{return null;}}
+async function status(){try{const version=(await api('/api/version')).version,models=(await api('/api/tags')).models;if(typeof version!=='string'||!/^v?\d+\.\d+\.\d+/.test(version)||!Array.isArray(models))return null;return {version,models};}catch{return null;}}
 function ollamaExe(){const registered=json(path.join(config,'ollama-runtime.json'));const c=[...(registered?.exe?[registered.exe]:[]),...(win?[path.join(process.env.LOCALAPPDATA||os.homedir(),'Programs','Ollama','ollama.exe'),path.join(process.env.LOCALAPPDATA||os.homedir(),'Ollama','ollama.exe')]:['/opt/homebrew/bin/ollama','/usr/local/bin/ollama','/usr/bin/ollama',...(mac?['/Applications/Ollama.app/Contents/Resources/ollama']:[])])];return c.find(exists)||(win?probe('where.exe',['ollama.exe'])?.split(/\r?\n/)[0]:probe('which',['ollama']));}
 async function waitOllama(){for(let i=0;i<60;i++){const s=await status();if(s)return s;await new Promise(r=>setTimeout(r,2000));}throw Error('Ollama is installed but its local server did not start.');}
 function startOllama(exe){const c=spawn(exe,['serve'],{env:{...process.env,OLLAMA_HOST:'127.0.0.1:11434'},detached:true,stdio:'ignore',windowsHide:true});c.on('error',e=>log(`Ollama launch error: ${e.message}`));c.unref();}
@@ -554,7 +556,7 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
  if(missing.length){if(!modelDir)throw Error('Cannot determine existing Ollama model storage. No download attempted; existing models preserved.');const available=free(modelDir);const needed=missing.reduce((n,t)=>n+(p.estimatedBytes[t]||7*G),0)+3*G;if(available===null||available<needed)throw Error(`Model disk has insufficient verified free storage. Need ${Math.ceil(needed/G)} GiB.`);if(!exe)throw Error('Ollama CLI missing; cannot download required model');for(const t of missing)await run(exe,['pull',t],{env:{OLLAMA_HOST:'127.0.0.1:11434'}});}
  s=await status();if(!s||!p.required.every(t=>s.models.some(m=>(m.name||m.model)===t)))throw Error('Required model tags were not verified');
  const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!/^OK[.!]?$/i.test(r.message?.content?.trim()||''))throw Error('Resident model smoke test did not return the expected answer');
- const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!/^OK[.!]?$/i.test(other.message?.content?.trim()||''))throw Error('Everyday model smoke test did not return the expected answer');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,storageVerified:!win||fresh,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true,expectedAnswer:true}))};
+ const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!/^OK[.!]?$/i.test(other.message?.content?.trim()||''))throw Error('Everyday model smoke test did not return the expected answer');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,storageVerified:false,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true,expectedAnswer:true}))};
 }
 async function provisionLinuxOllama(dest){
  // Install an official, digest-verified upstream release into a user-writable
@@ -618,7 +620,7 @@ export function installationReadiness(ai){
   chat:ai?.ready&&ai.smoke?.length&&ai.smoke.every(x=>x.expectedAnswer===true)
    ?ready('local provider returned expected answer on selected model(s)')
    :deferred(ai?.reason||'No verified local chat response'),
-  sharedStorage:deferred(ai?.storageVerified?'Effective provider storage not independently verified after setup':'Effective running-provider storage not verified'),
+  sharedStorage:deferred('Effective running-provider storage not independently verified'),
   context:deferred('Real adjacent-turn inference not probed'),
   browser:deferred('Packaged browser fixture not run by this installer'),
   desktop:deferred('Interactive desktop not probed'),
@@ -652,13 +654,14 @@ async function main(){
  if(canonical(dest)===canonical(source))throw Error('Run the installer from an extracted release outside the existing installation.');
  if(exists(dest)&&!emptyDir(dest)&&!isInstall(dest))throw Error('Target is not an existing ZEN installation. Refusing to overwrite an unrelated folder.');
  const version=pkgAt(source).version;const existing=isInstall(dest)?pkgAt(dest).version:null;const lockVersion=json(path.join(source,'package-lock.json'))?.packages?.['']?.version;if(lockVersion!==version)throw Error('Release package and dependency lock versions disagree');const report={version,existing,destination:dest,reason:target.reason,hardware:hw,freeBytes:free(dest),runtime:{node:process.version,npm:probe(process.execPath,[npmCli(),'--version']),electron:json(path.join(source,'package-lock.json'))?.packages?.['node_modules/electron']?.version},modelRecommendation:modelPlan(hw),recoveryWorkspaces:recoveryInventory(dest,registry?.backup)};
+ const names=managedEntries(source);
+ const reusable=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
+ try{report.capacity=checkStageCapacity({destination:dest,sourceBytes:names.reduce((sum,n)=>sum+treeBytes(path.join(source,n)),0),
+  reusedDependencyBytes:reusable?treeBytes(path.join(dest,'node_modules')):0});}
+ catch(error){if(!args.includes('--plan'))throw error;report.capacity={status:'Needs repair',reason:String(error)};}
  if(args.includes('--plan')){console.log(JSON.stringify(report,null,2));return;}
  if(existing&&existing!==version&&!args.includes('--allow-downgrade')&&version.localeCompare(existing,undefined,{numeric:true})<0)throw Error('Refusing to overwrite a newer installation with an older release.');
  if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-ZEN) to allow downloads and installation.');
- const names=managedEntries(source);
- const reusable=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
- report.capacity=checkStageCapacity({destination:dest,sourceBytes:names.reduce((sum,n)=>sum+treeBytes(path.join(source,n)),0),
-  reusedDependencyBytes:reusable?treeBytes(path.join(dest,'node_modules')):0});
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
  const releaseLock=acquireInstallerLock(config);let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
