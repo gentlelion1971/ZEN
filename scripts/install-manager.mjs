@@ -163,6 +163,109 @@ export function pendingInstall(registryFile){
   return {file,status:committed?'committed':'interrupted',receipt};
  }catch(error){return {file,status:'unreadable',reason:String(error)};}
 }
+// Recovery is limited to the exact managed entries and workspace recorded by
+// the installer. No profile, model, credential or arbitrary data path is moved.
+function recoveryEntry(n){
+ return typeof n==='string' && n===path.basename(n) && !/[\\/:]/.test(n) &&
+  (['src','scripts','test','python','companion-ios','voice-eval','node_modules','dist',
+    'install-report.json','.zen-install.json'].includes(n) ||
+   /^(?:package(?:-lock)?\.json|tsconfig(?:\.[a-z]+)?\.json|vite\.config\.ts|electron-builder\.yml|[A-Z][A-Z0-9._-]*\.(?:md|txt|cmd|ps1|sh|command)|LICENSE|\.gitignore|[a-z_]+\.traineddata|image-model\.js|image-turn\.js|math-function\.js)$/.test(n));
+}
+function recoveryDirectory(p,optional=false){
+ const st=entryStat(p);
+ if(!st&&optional)return;
+ if(!st?.isDirectory()||st.isSymbolicLink()||canonical(p)!==(win?path.resolve(p).toLowerCase():path.resolve(p)))
+  throw Error('Unsafe recovery directory: '+p);
+}
+function fileFingerprint(file){
+ const st=entryStat(file);
+ if(!st)return null;
+ if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe recovery file: '+file);
+ return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+function recoveryLayout(receipt){
+ const {destination:dest,stage,backup,entries,previousEntries}=receipt;
+ if(![dest,stage,backup].every(p=>path.isAbsolute(p)&&path.resolve(p)===p))
+  throw Error('Invalid recovery paths');
+ const root=path.dirname(stage),parent=path.dirname(root);
+ const sibling=parent===path.dirname(dest)&&workspacePattern.test(path.basename(root));
+ const nested=maintenanceNames.some(n=>parent===path.join(dest,n))&&/^work-[\w-]+$/.test(path.basename(root));
+ if(stage!==path.join(root,'stage')||backup!==path.join(root,'backup')||dest===root||(!sibling&&!nested))
+  throw Error('Unrecognized recovery workspace');
+ for(const p of [parent,root,stage])recoveryDirectory(p);
+ recoveryDirectory(dest,true);recoveryDirectory(backup,true);
+ const keys=entries.map(n=>win?String(n).toLowerCase():n);
+ if(!entries.every(recoveryEntry)||new Set(keys).size!==entries.length||
+    new Set(previousEntries).size!==previousEntries.length||!previousEntries.every(n=>entries.includes(n))||
+    !entries.includes('package.json')||!entries.includes('dist')||
+    (receipt.previousVersion&&!previousEntries.includes('package.json'))||
+    (!receipt.previousVersion&&previousEntries.length))
+  throw Error('Invalid recovery entry list');
+ if(entryStat(backup)&&fs.readdirSync(backup).some(n=>n!=='BACKUP-MANIFEST.json'&&!previousEntries.includes(n)))
+  throw Error('Unexpected entry in rollback backup');
+ return {dest,stage,backup,root,entries,previousEntries};
+}
+function recoveryMoves(layout){
+ const {dest,stage,backup,entries,previousEntries}=layout;
+ const moves=[];
+ for(const n of [...entries].reverse()){
+  const src=path.join(stage,n),dst=path.join(dest,n),old=path.join(backup,n);
+  const a=entryStat(src),b=entryStat(dst),c=entryStat(old),had=previousEntries.includes(n);
+  const stats=[a,b,c].filter(Boolean);
+  if(stats.some(x=>x.isSymbolicLink()||(!x.isFile()&&!x.isDirectory()))||
+     stats.some(x=>x.isDirectory()!==stats[0].isDirectory()))
+   throw Error('Unsafe recovery entry: '+n);
+  if(had){
+   if(a&&b&&!c)continue; // Not moved, or already restored.
+   if(a&&!b&&c){moves.push([old,dst]);continue;}
+   if(!a&&b&&c){moves.push([dst,src],[old,dst]);continue;}
+  }else{
+   if(a&&!b&&!c)continue;
+   if(!a&&b&&!c){moves.push([dst,src]);continue;}
+  }
+  throw Error('Ambiguous recovery state; original files retained: '+n);
+ }
+ return moves;
+}
+// Caller must hold the per-user installer lock. All renames are reversible
+// and the receipt remains until the old build is verified. No recursive delete.
+export function recoverInterruptedInstall(registryFile,{isRunning=runningAt,move=fs.renameSync}={}){
+ const pending=pendingInstall(registryFile);
+ if(!pending)return {status:'nothing-to-recover'};
+ if(pending.status==='unreadable')throw Error('Unreadable recovery receipt; preserve it for review.');
+ if(pending.status==='committed'){
+  fs.unlinkSync(pending.file);return {status:'already-committed'};
+ }
+ const r=pending.receipt,l=recoveryLayout(r),current=json(registryFile);
+ if(current?.transactionId===r.id)throw Error('Published installation failed verification; automatic rollback stopped.');
+ if(Object.hasOwn(r,'registryBefore')){
+  if(fileFingerprint(registryFile)!==r.registryBefore)throw Error('Registration changed since staging; recovery stopped.');
+ }else if(entryStat(registryFile)&&(!current||current.version!==r.previousVersion||current.path!==l.dest)){
+  throw Error('Legacy receipt does not match registered installation.');
+ }
+ if(isRunning(l.dest))throw Error('Close the affected ZEN installation before recovery.');
+ const moves=recoveryMoves(l);
+ if(r.previousVersion){
+  const original=n=>path.join(entryStat(path.join(l.backup,n))?l.backup:l.dest,n);
+  if(json(original('package.json'))?.version!==r.previousVersion)throw Error('Original package version could not be verified.');
+  if(r.previousEntries.includes('dist')&&!entryStat(path.join(original('dist'),'renderer','index.html'))?.isFile())
+   throw Error('Original renderer could not be verified.');
+  if(r.previousPackageHash&&fileFingerprint(original('package.json'))!==r.previousPackageHash)
+   throw Error('Original package checksum mismatch.');
+  if(r.previousRendererHash&&fileFingerprint(path.join(original('dist'),'renderer','index.html'))!==r.previousRendererHash)
+   throw Error('Original renderer checksum mismatch.');
+ }
+ for(const [from,to] of moves){
+  if(entryStat(to))throw Error('Recovery destination appeared unexpectedly: '+to);
+  if(!entryStat(from))throw Error('Recovery source disappeared: '+from);
+  move(from,to);
+ }
+ if(recoveryMoves(l).length)throw Error('Recovery incomplete; receipt preserved.');
+ if(r.previousVersion&&pkgAt(l.dest).version!==r.previousVersion)throw Error('Restored package verification failed.');
+ if(Object.hasOwn(r,'registryBefore')&&fileFingerprint(registryFile)!==r.registryBefore)throw Error('Registration changed during recovery.');
+ fs.unlinkSync(pending.file);
+ return {status:'rolled-back',destination:l.dest,previousVersion:r.previousVersion,workspace:l.root};
+}
 function requireSettledInstall(registryFile,{clear=false}={}){
  const pending=pendingInstall(registryFile);
  if(!pending)return;
@@ -183,7 +286,9 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
   if(pkgAt(stage).version!==version||!exists(path.join(stage,'dist','renderer','index.html')))
    throw Error('Staged version or renderer verification failed');
   const previousEntries=preflightEntries(stage,dest,entries);
-  receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries};
+  receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries,
+   registryBefore:fileFingerprint(registryFile),previousPackageHash:existing?fileFingerprint(path.join(dest,'package.json')):null,
+   previousRendererHash:existing?fileFingerprint(path.join(dest,'dist','renderer','index.html')):null};
   // Exclusive creation prevents overwriting an unresolved receipt. Flush
   // before moving any application files. A torn receipt fails closed.
   fs.writeFileSync(file,JSON.stringify(receipt,null,2),{flag:'wx',mode:0o600,flush:true});
@@ -439,8 +544,43 @@ export async function prepareAndBuild({compatible,checkRuntime,repairDependencie
  catch (error) { if (!compatible) throw error; await repairDependencies(error); await checkRuntime(); }
  await build();
 }
+// Serialize stale PID reclamation as well as ordinary installer entry. Never
+// delete an active or malformed lock, including an uncertain reclaim guard.
+export function acquireInstallerLock(configDir){
+ ensureDirectory(configDir);
+ const lock=path.join(configDir,'installer.lock'),guard=lock+'.reclaim';
+ let fd;
+ try{fd=fs.openSync(lock,'wx');}
+ catch(error){
+  if(error.code!=='EEXIST')throw error;
+  const g=fs.openSync(guard,'wx');
+  try{
+   if(entryStat(lock)){
+    const st=entryStat(lock);
+    if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe installer lock');
+    const raw=fs.readFileSync(lock,'utf8'),pid=Number(raw);
+    if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock; preserve for review.');
+    let alive=true;
+    try{process.kill(pid,0);}catch(e){if(e.code==='ESRCH')alive=false;else throw e;}
+    if(alive)throw Error('An installation is active.');
+    fs.unlinkSync(lock);
+   }
+   fd=fs.openSync(lock,'wx');
+  }finally{fs.closeSync(g);fs.unlinkSync(guard);}
+ }
+ try{fs.writeFileSync(fd,String(process.pid),{flush:true});}
+ catch(error){fs.closeSync(fd);fs.unlinkSync(lock);throw error;}
+ return ()=>{fs.closeSync(fd);if(fs.readFileSync(lock,'utf8')===String(process.pid))fs.unlinkSync(lock);};
+}
 async function main(){
  const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const registryFile=path.join(config,'installation.json');const pending=pendingInstall(registryFile);
+ if(args.includes('--recover')){
+  if(!args.includes('--approved')||args.includes('--plan'))throw Error('Recovery requires explicit approval.');
+  const release=acquireInstallerLock(config);
+  try{console.log(JSON.stringify(recoverInterruptedInstall(registryFile),null,2));}
+  finally{release();}
+  return;
+ }
  if(pending&&pending.status!=='committed'){
   if(args.includes('--plan')){console.log(JSON.stringify({recoveryRequired:true,pending},null,2));return;}
   requireSettledInstall(registryFile);
@@ -457,7 +597,7 @@ async function main(){
  if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-ZEN) to allow downloads and installation.');
  if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
- const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
+ const releaseLock=acquireInstallerLock(config);let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
   requireSettledInstall(registryFile,{clear:true});
   if(JSON.stringify(json(registryFile))!==JSON.stringify(registry))throw Error('Installation registration changed during preflight; restart setup.');
@@ -482,6 +622,6 @@ async function main(){
   try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
   log(`ZEN ${version} installed. Previous version backup: ${existing?backup:'none (fresh installation)'}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
   if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
- }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});}}
+ }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{releaseLock();}}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{log(`Installation stopped: ${e.stack||e}`);process.exitCode=1;});
