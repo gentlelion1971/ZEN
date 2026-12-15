@@ -38,11 +38,18 @@ export function resourceBudget(host: HostResources): ResourceBudget {
 }
 
 export class ResourceRuntime {
-  private readonly admission: ResourceAdmission;
+  private admission: ResourceAdmission;
   private readonly context = new AsyncLocalStorage<boolean>();
   private readonly closing = new AbortController();
   private readonly jobs = new Set<Promise<unknown>>();
-  constructor(budget: ResourceBudget, maxQueued = 20) { this.admission = new ResourceAdmission(budget, maxQueued); }
+  constructor(budget: ResourceBudget, private readonly maxQueued = 20) { this.admission = new ResourceAdmission(budget, maxQueued); }
+  // Capacity can change only at an idle setup/settings checkpoint. Never
+  // shrink or replace the allocator while a lease or waiter exists.
+  refreshBudget(budget: ResourceBudget): boolean {
+    if (this.closed || this.jobs.size) return false;
+    this.admission = new ResourceAdmission(budget, this.maxQueued);
+    return true;
+  }
   get closed() { return this.closing.signal.aborted; }
   snapshot() { return {...this.admission.snapshot(), budget: this.admission.budget, closed: this.closed}; }
   assertUnleased(): void { if (this.context.getStore()) throw Error('Nested resource lease'); }
@@ -77,7 +84,15 @@ export class ResourceRuntime {
 let shared: ResourceRuntime | undefined;
 // Call once after opening the store, before dispatch, with the existing cached
 // survey. Lazy fallback is CPU-only/unknown GPU, never probes external tools.
+function nativeBudget(survey?: unknown): ResourceBudget {
+  return resourceBudget({parallelism: os.availableParallelism(), ramBytes: os.totalmem(),
+    platform: process.platform, now: Date.now(), survey});
+}
 export function sharedResourceRuntime(survey?: unknown): ResourceRuntime {
-  return shared ??= new ResourceRuntime(resourceBudget({parallelism: os.availableParallelism(),
-    ramBytes: os.totalmem(), platform: process.platform, now: Date.now(), survey}));
+  return shared ??= new ResourceRuntime(nativeBudget(survey));
+}
+// Call only after an explicit setup/settings hardware survey. False means
+// active work prevented a refresh; the caller may retry at an idle checkpoint.
+export function refreshResourceRuntimeSurvey(survey: unknown): boolean {
+  return sharedResourceRuntime(survey).refreshBudget(nativeBudget(survey));
 }
