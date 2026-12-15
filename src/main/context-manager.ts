@@ -1,25 +1,25 @@
+import {prepareSimilarityText} from './vendor/openclaw/tokenize.js';
 import {applyMMRToHybridResults} from './vendor/openclaw/mmr.js';
 import {excerpt,conversationText,type ContentEntry,type ContentRegistry,type ContentMessage,type ActiveTask} from './content-registry.js';
 export type ContextScope = 'standalone'|'recent'|'task'|'search'|'all';
 export type SourceMode = 'none'|'single'|'multiple'|'all';
 export const contextScopes: ContextScope[] = ['standalone','recent','task','search','all'];
-const terms=(s:string)=>{
- const tokens=new Set<string>();
- for(const word of s.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu)??[]){
-   if(/^\p{Script=Han}/u.test(word)){
-     const chars=Array.from(word);
-     for(let i=1;i<chars.length;i++)tokens.add(chars[i-1]+chars[i]);
-   } else if(word.length>2)tokens.add(word);
+function terms(text:string,short=false){
+ const tokens=prepareSimilarityText(text.normalize('NFKC').replaceAll('_',' ')).tokens;
+ for(const token of tokens){
+   if(token.length<=2&&!/\p{N}/u.test(token)&&
+      !((short||token.length===2)&&/[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(token)))tokens.delete(token);
  }
  return tokens;
-};
+}
 /** Recency and lexical relevance rank candidates, never classify an intent. */
 function scoredHistory(entries:ContentEntry[],query:string){
- const q=terms(query);
+ const short=Array.from(query.trim()).length===1;
+ const q=terms(query,short);
  if(!q.size)return [];
  const frequency=new Map<string,number>();
  const candidates=entries.flatMap((entry,i)=>{
-   const hits=[...terms(entry.attachment?.filename??entry.text??'')].filter(t=>q.has(t));
+   const hits=[...terms(entry.attachment?.filename??entry.text??'',short)].filter(t=>q.has(t));
    for(const t of hits)frequency.set(t,(frequency.get(t)??0)+1);
    return hits.length?[{entry,i,hits}]:[];
  });
@@ -28,7 +28,7 @@ function scoredHistory(entries:ContentEntry[],query:string){
  const total=[...frequency.keys()].reduce((sum,t)=>sum+weight(t),0);
  return candidates.map(({entry,i,hits})=>{
    const relevance=hits.reduce((sum,t)=>sum+weight(t),0)/total;
-   return {entry,i,score:0.85*relevance+0.15*Math.exp(-(entries.length-1-i)/8)};
+   return {entry,i,hits,weight,score:0.85*relevance+0.15*Math.exp(-(entries.length-1-i)/8)};
  }).sort((a,b)=>b.score-a.score||b.i-a.i);
 }
 export function rankHistory(entries:ContentEntry[],query:string):ContentEntry[]{
@@ -81,7 +81,7 @@ export function recentDiscussion(rows:ContentMessage[],task?:ActiveTask):Discuss
  const recalled=(link.task.recallIds??[]).slice(-4).flatMap(id=>{
    const row=rows.find(m=>m.id===id && m.chatId===link.first.chatId);
    return row&&['user','assistant'].includes(row.role)
-     ? [{role:row.role,content:excerpt(conversationText(row),480)}] : [];
+     ? [{role:row.role,content:passage(conversationText(row),link.task.recallOffsets?.[id]??-1)}] : [];
  });
  const start=recent.findIndex(m=>m.id===link.first.id);
  if(start>=0){
@@ -171,26 +171,50 @@ function exchangeIndex(rows:ContentMessage[]) {
   return {entries,exchanges};
 }
 
+// Keep the matching passage available even when later turns have a tighter budget.
+// Offsets refer to the original chat text, never normalized model output.
+function passage(text:string,start:number){
+ if(!Number.isSafeInteger(start)||start<0||start>=text.length)return excerpt(text,480);
+ return (start?'… ':'')+text.slice(start,start+400)+(start+400<text.length?' …':'');
+}
+
 export function searchExchanges(rows:ContentMessage[],query:string) {
   const {entries,exchanges}=exchangeIndex(rows);
   // Group a question and its answer before diversity selection. Only
   // compare bounded excerpts of the highest scoring exchanges.
-  const candidates=new Map<string,{score:number;snippet:string;ref:string}>();
+  const ranked=scoredHistory(entries,query);
+  const matches=new Map(ranked.map(hit=>[hit.entry.id,hit]));
+  function select(row:typeof exchanges[number][number]){
+    const match=matches.get(row.id);
+    const text=row.content;
+    let offset:number|undefined;
+    if(match&&text.length>480){
+      const {hits,weight}=match;
+      let best=0;
+      const wanted=new Set(hits);
+      for(let start=0;start<text.length;start+=260){
+        let value=0;
+        for(const term of terms(text.slice(start,start+400),true))if(wanted.has(term))value+=weight(term);
+        if(value>best){best=value;offset=start;}
+        if(start+400>=text.length)break;
+      }
+    }
+    return {...row,offset,content:offset===undefined?text:passage(text,offset)};
+  }
+  const candidates=new Map<string,{score:number;snippet:string;ref:string;pair:ReturnType<typeof select>[]}>();
   const seen=new Set<string>();
-  for(const {entry,score} of scoredHistory(entries,query)){
+  for(const {entry,score} of ranked){
     const ref=entry.ref;
     if(candidates.has(ref))continue;
-    const snippet=exchanges[Number(ref)].map(row=>excerpt(row.content,480)).join(' ').slice(0,1200);
+    const exchange=exchanges[Number(ref)];
+    const pair=(exchange.length<=2?exchange:[exchange[0],exchange.find(row=>row.id===entry.id&&row.role==='assistant')??exchange.at(-1)!]).map(select);
+    const snippet=pair.map(row=>excerpt(row.content,480)).join(' ');
     if(seen.has(snippet))continue;
     seen.add(snippet);
-    candidates.set(ref,{score,snippet,ref});
+    candidates.set(ref,{score,snippet,ref,pair});
     if(candidates.size>=16)break;
   }
-  const unique=[...candidates.values()];
-  return applyMMRToHybridResults(unique,0.65).slice(0,2).reverse().flatMap(({ref})=>{
-    const exchange=exchanges[Number(ref)];
-    return exchange.length<=2?exchange:[exchange[0],exchange.at(-1)!];
-  });
+  return applyMMRToHybridResults([...candidates.values()],0.65).slice(0,2).reverse().flatMap(({pair})=>pair);
 }
 
 // Only expose short previews of text exchanges after a scoped search miss.

@@ -7,6 +7,7 @@ export interface ContentEntry {id:string;ref:string;messageId:string;role:string
 export interface ContentRegistry {entries:ContentEntry[];offered:ContentEntry[];current:ContentEntry;omitted:number}
 export interface ActiveTask {
   recallIds?:string[];
+  recallOffsets?:Record<string,number>;
   awaitingPhotoLanguage?:{extractText:boolean};
   attempts?:Array<{requestId:string;status:ActiveTask['status'];progress:ReturnType<ActionEvidence['snapshot']>}>;
   ledger?:ActionReceipt[];
@@ -58,7 +59,7 @@ export function taskForPlan(previous:ActiveTask|undefined,plan:{kind:TaskKind;re
    : old?.attempts;
  const progress=plan.kind==='computer'||plan.kind==='web'
    ? new ActionEvidence(plan.requiredEffects).snapshot() : undefined;
- return {attempts,progress,recallIds:old?.recallIds?.slice(-4),ledger:old?.ledger?.slice(-12),kind:plan.kind,goal:plan.goal?.trim()||old?.goal||excerpt(user.content,1000),requestIds:[...new Set([...(old?.requestIds??[]),user.id])],sourceIds:selected.length?selected.map(x=>x.id):(old?.sourceIds??[]),status:'running',fileSearch:old?.fileSearch,sourceInstruction:plan.instruction||(old&&selected.some(e=>old.sourceIds.includes(e.id))?old.sourceInstruction:undefined)};
+ return {attempts,progress,recallOffsets:old?.recallOffsets,recallIds:old?.recallIds?.slice(-4),ledger:old?.ledger?.slice(-12),kind:plan.kind,goal:plan.goal?.trim()||old?.goal||excerpt(user.content,1000),requestIds:[...new Set([...(old?.requestIds??[]),user.id])],sourceIds:selected.length?selected.map(x=>x.id):(old?.sourceIds??[]),status:'running',fileSearch:old?.fileSearch,sourceInstruction:plan.instruction||(old&&selected.some(e=>old.sourceIds.includes(e.id))?old.sourceInstruction:undefined)};
 }
 export function taskForPrompt(task:ActiveTask|undefined,history:ContentMessage[]){if(!task)return undefined;
  const original=task.requestIds.length>4?history.find(row=>row.role==='user'&&row.id===task.requestIds[0]):undefined;

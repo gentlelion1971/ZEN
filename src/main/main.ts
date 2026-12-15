@@ -2533,7 +2533,7 @@ async function executeChatSend(
         const priorChat=(direct.recent||direct.linkedReply) && !direct.searched && !direct.denied
           ? linkedChat(conversationRows(),previousTask)?.task : undefined;
         const directTask=taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]);
-        if(direct.recallIds?.length)directTask.recallIds=direct.recallIds;
+        if(direct.recallIds?.length){directTask.recallIds=direct.recallIds;directTask.recallOffsets=direct.recallOffsets;}
         store.completeDirectTurn(chatId,userMessage.id,direct.answer,directTask);
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
@@ -3541,7 +3541,10 @@ async function executeChatSend(
     : semantic.intent==='question' && (semantic.contextScope==='recent'||searchQuery) && !savedAttachments.length
     ? followUpPayload(recalledRows??recentDiscussion(allPriorMessages,source==='local' && !remote ? previousTask : undefined),text,conversationLanguage,4800) : undefined;
   if(followUp){
-    if(recalledRows?.length)activeTask.recallIds=recalledRows.map(row=>row.id).slice(-4);
+    if(recalledRows?.length){
+      activeTask.recallIds=recalledRows.map(row=>row.id).slice(-4);
+      activeTask.recallOffsets=Object.fromEntries(recalledRows.flatMap(row=>row.offset!==undefined?[[row.id,row.offset]]:[]));
+    }
     const running=runningTraces.get(chatId);
     if(running) runningTraces.set(chatId,traceAddThinking(running,searchQuery?'\nRetrieved older same-chat exchanges.\n':'\nIncluded same-chat history with the current question.\n'));
   }
