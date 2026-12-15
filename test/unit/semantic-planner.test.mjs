@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
 import {buildContentRegistry} from '../../dist/main/content-registry.js';
 import {browserRequest} from '../../dist/main/native-action.js';
+import {publicSearchTarget} from '../../dist/main/browser-search.js';
 const signal=new AbortController().signal;
 const plan={kind:'translate',effort:'normal',sourceRef:'current-message',language:'Chinese'};
 test('whole document with exact edge instruction',()=>{assert.equal(resolveSource({...plan,instruction:'Translate this'},'First\nSecond\nTranslate this',''),'First\nSecond');assert.throws(()=>resolveSource({...plan,instruction:'invented'},'x',''));});
@@ -97,4 +98,15 @@ test('online research needs no user-supplied URL and cannot dispatch a guessed n
     assert.equal(repaired.nativeAction,undefined);
     assert.equal(calls,2);
   }finally{globalThis.fetch=old;}
+});
+
+test('visible public search uses a host-generated provider URL and current-request phrase',()=>{
+  const request='can you go online to check new deepseek models';
+  const target=new URL(publicSearchTarget('new deepseek models',request));
+  assert.equal(target.origin,'https://lite.duckduckgo.com');
+  assert.equal(target.pathname,'/lite/');
+  assert.equal(target.searchParams.get('q'),'new deepseek models');
+  assert.throws(()=>publicSearchTarget('invented query',request),/could not be bound/);
+  assert.throws(()=>publicSearchTarget('https://example.org','search https://example.org'),/could not be bound/);
+  assert.throws(()=>publicSearchTarget('account 123456789','search account 123456789'),/could not be bound/);
 });
