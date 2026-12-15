@@ -97,7 +97,8 @@ import {
 } from './math-function.js';
 import { imageTaskKey, readImageTask, imageFollowup, type ImageTask } from './conversation-context.js';
 import { findRecentPhotoTurn, imagePromptFromRequest, routeChatTurn } from './orchestrator.js';
-import { translateTextChunked } from './translation.js';
+import { translateTextChunked, translationArguments } from './translation.js';
+import { proposeSpecialist } from './specialist-proposal.js';
 import {
   emailContentContext,
   formatEmailForChat,
@@ -2591,6 +2592,12 @@ async function executeChatSend(
        store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
       directPlan=await currentPhotoOperation(ollamaBaseUrl(),skillModel,text,registry,context,timeout());
       if(directPlan)planningLog.push('Bound the current photo to a read-only text operation.');
+    }
+    if(!directPlan && canRecover && candidates.length && !remote &&
+       store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
+      directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,text,registry,translationArguments(text),controller.signal);
+      controller.signal.throwIfAborted();
+      if(directPlan)planningLog.push('Bound a current-source specialist tool proposal.');
     }
     semantic = directPlan ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),

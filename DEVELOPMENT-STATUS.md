@@ -1,5 +1,10 @@
 # ZEN development checkpoint
 
+## Lane A · current-source specialist migration (ordinary ChatGPT)
+
+Base 9cd566b3df6cfba2f31410e3c7c9c5c241afe082. Added a single model-driven read-only proposal for explicit inline translation and one current non-image document. The host binds source refs, exact request and deterministic target; source content and historical data are excluded from selection. Main uses existing document and chunked translation execution. Ambiguous or unsupported requests remain on the existing planner path; no photo/native-action changes (lane C). Five fixture regressions in the Windows conversation-context suite. Node 22.16.0 isolated run passed six synthetic tests against the exact specialist-proposal.ts Git blob c29ddc492fae4730ef66d146f62ea0193615cfbc (verified with git hash-object): full inline source binding, document isolation, bound language, invalid proposals, zero-call guards, late cancellation. Local full clone unavailable (DNS); integrated tests/build await Windows CI. No live model or physical Windows result. Remaining migration: delegated/context specialist flows, remote/project paths and long-session benchmarks; coordinate lane C before changing its interfaces.
+
+
 ## Lane A · queued controls and small-context execution
 
 Base b7685e1, owner instructions a17d4c1 integrated in d89e5df. 30ce877 and f77b672 connect queued pause/resume through TurnLane, main, preload and ChatView. Controls check the request ID. Held work frees the model and keeps its remaining queue timeout. Shutdown cancels held work without replay. Running actions still use Stop. Store closes early exits against matching running submissions. Context manager and fast response preserve formatted references in bounded adjacent prompts.
