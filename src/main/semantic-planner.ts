@@ -123,7 +123,7 @@ export async function currentPhotoOperation(base:string,model:string,current:str
     properties:{operation:{enum:['extract','translate','extract_and_translate','analyze','delegate']},
       language:{type:'string',maxLength:64}}};
   const raw=await ask(base,model,
-    'One photo is attached. Select the user's requested final outcome, not a prerequisite. Use analyze for questions or reasoning about image content, including when extraction is followed by solving, explanation or analysis. Use extract_and_translate only when both transcription and translation are requested. Use translate for translation alone and extract for verbatim transcription alone. Copy the exact target language phrase from the request, or leave language empty if unspecified. Delegate other requests, questions about capabilities, negation, quoted examples, ambiguous sources, references needing history and additional tasks.',
+    'One photo is attached. Select the requested final outcome, not a prerequisite. Use analyze for questions or reasoning about image content, including when extraction is followed by solving, explanation or analysis. Use extract_and_translate only when both transcription and translation are requested. Use translate for translation alone and extract for verbatim transcription alone. Copy the exact target language phrase from the request, or leave language empty if unspecified. Delegate other requests, questions about capabilities, negation, quoted examples, ambiguous sources, references needing history and additional tasks.',
     JSON.stringify({request:current}),format,signal);
   signal.throwIfAborted();
   const choice=JSON.parse(raw);
