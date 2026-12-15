@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { HardwareSurvey, ModelCatalogEntry, ModelEntry, Project, RemotePreset, ScheduledJob, WeChatStatusResponse } from '../../../preload/preload.js';
 import VoiceInstallProgress, { type VoiceProgress } from './VoiceInstallProgress.js';
 import Avatar from './Avatar.js';
+import McpSettings from './McpSettings.js';
 import { parseTheme, saveTheme, type Theme } from '../theme.js';
 
 /** Progress bar + status text for a running model pull (fraction 0..1). */
@@ -1416,6 +1417,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataInfo.output.freeBytes!==null && ' · '+formatDataSize(dataInfo.output.freeBytes)+' available'}</p>}
         <button className="btn" onClick={async()=>{const error=await window.agent.data.openOutput();if(error)setDataMoveMsg(error);}}>Open output folder</button>
       </div>
+      <McpSettings projects={projects} />
       <div className="card">
         <h3>Per-project permissions</h3>
         <div className="field"><label>Project</label>

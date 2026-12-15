@@ -1,0 +1,39 @@
+import { enableApprovedLocalMcp, mcpStatus, revokeMcp, type McpScope, type McpStatus } from './mcp-runtime.js';
+
+export interface McpSettingsApi {
+  status(): Promise<McpStatus>;
+  enable(projectId: McpScope): Promise<McpStatus>;
+  revoke(): Promise<McpStatus>;
+}
+export const MCP_SETTINGS_CHANNELS = { status: 'mcp:status', enable: 'mcp:enable', revoke: 'mcp:revoke' } as const;
+/** A must bind these handlers exclusively to the trusted local main renderer
+ * and use a native dialog (not renderer-controlled approval). Never expose
+ * them through the agent registry, scheduler or remote gateway. */
+export function createMcpSettingsHandlers(host: {
+  projectExists: (projectId: string) => boolean;
+  confirmEnable: (projectId: McpScope) => Promise<boolean>;
+}, api: McpSettingsApi = {
+  status: async () => mcpStatus(), enable: enableApprovedLocalMcp, revoke: revokeMcp,
+}): McpSettingsApi {
+  let epoch = 0;
+  let pending = false;
+  return {
+    status: () => api.status(),
+    async enable(projectId) {
+      if (pending || (projectId !== null && (typeof projectId !== 'string' ||
+        projectId.length === 0 || projectId.length > 128 || !host.projectExists(projectId)))) {
+        throw Error('Invalid MCP scope or pending confirmation.');
+      }
+      const before = await api.status();
+      if (pending || before.state !== 'off') throw Error('Revoke the existing MCP grant first.');
+      pending = true;
+      const ticket = ++epoch;
+      try {
+        if (!await host.confirmEnable(projectId) || ticket !== epoch ||
+            (projectId !== null && !host.projectExists(projectId))) return api.status();
+        return await api.enable(projectId);
+      } finally { pending = false; }
+    },
+    async revoke() { ++epoch; return api.revoke(); },
+  };
+}
