@@ -1,5 +1,13 @@
 # ZEN development checkpoint
 
+## Windows integrated preview — 87ecc88
+
+On feature/zen-integrated-preview, 9e93391 and 19dd374 route eligible named homepages through the isolated visible browser with origin and response checks. Failed lookups omit page data. Chinese photo translations with multi-word Latin source and no Chinese script are flagged. 87ecc88 checks recordings before model load and separates capture, decode, loading and recognition failures.
+
+Workspace unavailable. Used GitHub directly. Nine simulated wrapper cases and four script checks in an isolated JS harness. PR #1 Windows run 49433944681 and runtime run 49433944699 passed. Packaged startup, configured restart, installer identity and checksum passed. Artifact 16831525023 expires 2026-12-16 01:02 UTC. Installer SHA-256 7a2680e5c4cf86fc9ca9cfdf5913fff51c2b4fa90647e44f2087d720d20dd44b.
+
+Next sync origin/feature/zen-integrated-preview into the local checkout with git fetch and git merge --ff-only after inspecting git status. Verify the installed build with real Qwen browser requests, camera translation and microphone recognition. Check off-origin resource restrictions and challenge pages. Continue Agent Kernel migration and installer upgrade validation. Keep Linux and macOS paused.
+
 ## Windows browser discovery retest — b945715
 
 feature/zen-integrated-preview. Owner screenshot after the earlier report showed recent scope, current-message and discovery without execution. Installed revision unknown. Added one bounded current-request browser proposal when discovery stalls before any tool invocation. Retains tool permissions, cancellation, destination validation and trace receipts. Chat distinguishes blocked access and unverified dispatch.
