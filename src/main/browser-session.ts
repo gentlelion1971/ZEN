@@ -1,6 +1,7 @@
 import {navigateVisible} from './browser-mcp.js';
 import {nextResults,searchSite} from './browser-search.js';
 import {productObservations} from './product-observations.js';
+import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
 
@@ -27,11 +28,24 @@ export function closeBrowsers(chat?:string){
 export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
   const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
   try{
-    await context.route('**/*',route=>{
+    await context.route('**/*',async route=>{
       const request=route.request();
       const url=new URL(request.url());
-      return ['GET','HEAD'].includes(request.method())&&url.origin===origin&&!url.username&&!url.password
-        ?route.continue():route.abort();
+      if(!['GET','HEAD'].includes(request.method())||url.origin!==origin||url.username||url.password)
+        return route.abort();
+      // Playwright's route handler is not guaranteed to intercept every
+      // redirect hop. Refuse redirects on document navigation before the
+      // browser follows them, including same-origin destination changes.
+      if(request.isNavigationRequest()){
+        try{
+          const response=await route.fetch({maxRedirects:0,timeout:15000});
+          try{
+            if(response.status()>=300&&response.status()<400)return await route.abort();
+            return await route.fulfill({response});
+          }finally{await response.dispose();}
+        }catch{await route.abort().catch(()=>{});return;}
+      }
+      return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
     return new BrowserSession(chat,origin,channel,browser,context);
@@ -69,12 +83,26 @@ export class BrowserSession {
     if(!target||!this.results.has(target)||new URL(target).origin!==this.origin||
        this.context.pages().length!==1||page?.url()!==expected||revision!==this.revision)
       throw Error('No verified previous results page.');
-    const result=await navigateVisible(this.context,target,this.signal,this);
+    const result=await navigateVisible(this.context,target,this.signal,this,revision,expected);
     if(page.url()!==target||this.context.pages().length!==1)throw Error('Results changed.');
     this.previousResults.pop();
     return {...result,canReturn:this.previousResults.length>0};
   }
   private references=new Map<string,{index:number;label:string;href:string}>();
+  static validateContinuation(chat:string,id:string,request:string){
+    const session=sessions.get(chat);
+    if(!session||session.id!==id)throw Error('The browser session changed.');
+    // An explicit different destination needs a separately authorized lookup.
+    const homepage=boundHomepage(request);
+    if(/https?:\/\//i.test(request)||(homepage&&new URL(homepage).origin!==session.origin))
+      throw Error('Use an explicit lookup for a new destination.');
+    try{validateBrowserChoice(request);}
+    catch{
+      const label=session.channel==='msedge'?'Microsoft Edge':session.channel==='chrome'?'Google Chrome':'';
+      if(!label)throw Error('The requested browser cannot be verified.');
+      validateBrowserChoice(request,label);
+    }
+  }
   static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string){
     const session=sessions.get(chat);
     if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
@@ -103,7 +131,7 @@ export class BrowserSession {
           const target=session.listingReturn;
           if(!target||!session.results.has(target))throw Error('No verified listing return page.');
           session.references.clear();
-          const result=await navigateVisible(session.context,target,session.signal,session);
+          const result=await navigateVisible(session.context,target,session.signal,session,revision,expected);
           session.listingReturn=undefined;
           return {...result,returnedToResults:true};
         }
@@ -130,7 +158,7 @@ export class BrowserSession {
         if(!matched||!offers.some(offer=>offer.url===target.href)||revision!==await session.checkpoint()||
            page.url()!==expected||session.context.pages().length!==1)
           throw Error('The selected product listing could not be verified.');
-        const result=await navigateVisible(session.context,target.href,session.signal,session);
+        const result=await navigateVisible(session.context,target.href,session.signal,session,revision,expected);
         session.listingReturn=expected;
         return {...result,openedListing:true,canReturnToResults:true};
       }

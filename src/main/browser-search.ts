@@ -51,7 +51,7 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
   if(version!==await session.checkpoint()||page.url()!==address)throw Error('The browser changed before search.');
   progress?.('Checking results on the requested site.');
   session.beginResults();
-  const data=await navigateVisible(session.context,target.href,session.signal,session);
+  const data=await navigateVisible(session.context,target.href,session.signal,session,version,address);
   const loaded=new URL(page.url());
   if(loaded.href!==target.href||loaded.searchParams.get(form.name)!==phrase)
     throw Error('The search destination could not be verified.');
@@ -82,7 +82,7 @@ export async function nextResults(session:BrowserSession,expected:string){
   stable.searchParams.delete(key);
   if(before.searchParams.toString()!==stable.searchParams.toString())throw Error('Search terms or filters changed.');
   if(version!==await session.checkpoint()||page.url()!==expected)throw Error('The active page changed.');
-  const observation=await navigateVisible(session.context,after.href,session.signal,session);
+  const observation=await navigateVisible(session.context,after.href,session.signal,session,version,expected);
   if(page.url()!==after.href)throw Error('The requested page did not load.');
   return {...observation,pageNumber:Number(previous)+1};
 }

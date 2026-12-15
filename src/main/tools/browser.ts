@@ -524,6 +524,7 @@ export function currentPageTool(chat:string,id:string):ToolDefinition{
          ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query'].includes(k)))
         return {ok:false,error:'This turn cannot access the requested browser action.'};
       try{
+        if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
         const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,''):undefined;
         ctx.onProgress?.(action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
         return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};

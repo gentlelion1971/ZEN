@@ -12,7 +12,7 @@ interface Server{
   close():Promise<void>;
 }
 
-export async function navigateVisible(context:BrowserContext,url:string,signal?:AbortSignal,session?:BrowserSession){
+export async function navigateVisible(context:BrowserContext,url:string,signal?:AbortSignal,session?:BrowserSession,expectedRevision?:number,expectedFrom?:string){
   const {tools}=createRequire(import.meta.url)('playwright-core/lib/coreBundle');
   const server:Server=await tools.createConnection({
     ignoreRoots:true,saveSession:false,snapshot:{mode:'none'},webMcp:false,
@@ -58,6 +58,9 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
     await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ZEN',version:'0.3.0'}});
     transport.onmessage!({jsonrpc:'2.0',method:'notifications/initialized'});
     const revision=await session?.checkpoint();
+    if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error('Browser control changed before navigation.');
+    if(expectedFrom!==undefined&&(context.pages().length!==1||context.pages()[0]?.url()!==expectedFrom))
+      throw Error('The active page changed before navigation.');
     const navigate=()=>request('tools/call',{name:'browser_navigate',arguments:{url}});
     if(session)await session.perform(revision!,navigate);else await navigate();
     const initial=context.pages()[0]?.url();
