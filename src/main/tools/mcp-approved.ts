@@ -75,10 +75,8 @@ export function bindApprovedMcpTool(grant: McpGrant, session: McpSession, timeou
           signal.addEventListener('abort', onAbort, { once: true });
         });
         signal.throwIfAborted();
-        const invocation = Promise.resolve().then(() => {
-          signal.throwIfAborted();
-          return session.callTool({ name: remoteName, arguments: { ...validated } }, signal);
-        });
+        // Dispatch synchronously after the current grant check; do not queue a stale authorization.
+        const invocation = session.callTool({ name: remoteName, arguments: { ...validated } }, signal);
         const raw = await Promise.race([interrupted, invocation]);
         signal.throwIfAborted();
         if (!raw || typeof raw !== 'object') return fail('Invalid MCP result.');
