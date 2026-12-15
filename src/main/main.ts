@@ -2502,8 +2502,13 @@ async function executeChatSend(
   let directPlan: SemanticPlan | undefined;
   const adjacent=source==='local'&&!remote&&!hasCurrentAttachment&&resolved.entry.kind==='local'&&localBase(ollamaBaseUrl())
     ? adjacentExchange(priorMessages):undefined;
-  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
-    const direct = await localTurn({
+  // A failed discovery-only turn must not strand subsequent standalone requests
+  // in the full planner. Keep partial actions and corrections on the ledger path.
+  const emptyComputerTurn=previousTask?.kind==='computer' && previousTask.status==='error' &&
+    !previousTask.sourceIds.length && !previousTask.ledger?.length && !!previousTask.progress &&
+    previousTask.progress.verified?.length===0 && previousTask.progress.unverified?.length===0 && previousTask.progress.failures===0;
+  if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || emptyComputerTurn || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
+    const proposal = await localTurn({
       base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
       allowBrowser:process.platform==='win32'&&permissions.canRunBrowser&&permissions.canBrowseWeb,
@@ -2513,6 +2518,8 @@ async function executeChatSend(
         ? ()=>recentDiscussion(conversationRows(),previousTask) : undefined,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
+    const direct=emptyComputerTurn && (proposal?.recent||proposal?.linkedReply||proposal?.move||proposal?.picture)
+      ? null : proposal;
     if(direct?.picture){
       directPlan={kind:'image',intent:'action',effort:'small',contextScope:'standalone',plannerModel:direct.model};
     } else if(direct?.browser){
