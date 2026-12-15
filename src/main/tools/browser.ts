@@ -1,4 +1,4 @@
-import {boundSearch,searchSite} from '../browser-search.js';
+import {boundSearch,publicSearchTarget,searchSite} from '../browser-search.js';
 // Browser tools: web lookup, web search, form filling/submission, price comparison.
 // Uses Playwright Chromium for page loads and form automation, and the
 // DuckDuckGo Lite page (no API key) for web search.
@@ -8,7 +8,7 @@ import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
 import {BrowserSession} from '../browser-session.js';
 import {navigateVisible} from '../browser-mcp.js';
-import {validateBrowserArguments} from '../browser-launch.js';
+import {validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
 import {systemBrowserSpecs} from '../browser-setup.js';
 import fs from 'node:fs';
 
@@ -450,15 +450,21 @@ export const browserService = {
   },
 };
 
-// Only a user-supplied target in local main chat may start a visible session.
+// Only a user-supplied target or a host-bound public search in local main chat may start a visible session.
 // No personal profile, remote debugging port or model-supplied commands.
-async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string){
-  if(!ctx.permissions.canRunBrowser)throw Error('Browser automation is disabled.');
+async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string,publicSearch?:string){
+  if(!ctx.permissions.canRunBrowser||!ctx.permissions.canBrowseWeb||ctx.projectId!==null)throw Error('Browser automation is disabled for this chat.');
   const target=new URL(url);
   if(target.username||target.password)throw Error('Credentials in URLs are not allowed.');
+  if(publicSearch!==undefined && (query!==undefined || publicSearchTarget(publicSearch,request)!==url))
+    throw Error('The public search destination could not be bound.');
   const specs=systemBrowserSpecs().filter(spec=>spec.channel);
   const eligible=(label?:string)=>{
-    try{validateBrowserArguments(request,label,url);return true;}catch{return false;}
+    try{
+      if(publicSearch!==undefined)validateBrowserChoice(request,label);
+      else validateBrowserArguments(request,label,url);
+      return true;
+    }catch{return false;}
   };
   const automatic=eligible();
   const spec=specs.find(s=>(automatic||eligible(s.label))&&s.paths.some(file=>fs.existsSync(file)));
@@ -488,6 +494,21 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
     ctx.onProgress?.('Checking the page address, title and visible text.');
     await session.checkpoint();
     const landing=await navigateVisible(session.context,url,session.signal,session);
+    if(publicSearch!==undefined){
+      const active=session;
+      const results=await active.observe(async()=>{
+        const pages=active.context.pages();
+        const page=pages[0];
+        if(pages.length!==1||!page||page.url()!==url)throw Error('The search destination changed.');
+        const html=await page.content();
+        active.signal.throwIfAborted();
+        if(page.url()!==url||active.context.pages().length!==1)throw Error('The search page changed.');
+        return parseDuckDuckGoLite(html);
+      });
+      if(!results.length)throw Error('No search results were verified. The provider may be blocking automation.');
+      active.finish();
+      return results;
+    }
     const data=query?await searchSite(session,query,ctx.onProgress):landing;
     session.finish();
     return data;
@@ -552,7 +573,7 @@ export const browserTools: ToolDefinition[] = [
   },
   {
     name: 'web_search',
-    description: 'Search the web and return up to 8 results with title, URL and snippet.',
+    description: 'Search the web and return up to 8 results with title, URL and snippet. For a visible local search use a short public search phrase quoted exactly from the current user request; never include private data.',
     parameters: {
       type: 'object',
       properties: {
@@ -567,7 +588,11 @@ export const browserTools: ToolDefinition[] = [
       const query = toStringArg(args.query);
       if (!query.trim()) return { ok: false, error: 'Search query must not be empty.' };
       try {
-        const data = await browserService.searchWeb(query);
+        const request=ctx.browserRequest;
+        const visible=ctx.projectId===null&&!!ctx.browserChat&&!!request&&ctx.permissions.canRunBrowser&&!/https?:\/\//i.test(request);
+        const data=visible
+          ? await visibleLookup(ctx,publicSearchTarget(query,request),request,undefined,query)
+          : await browserService.searchWeb(query);
         return { ok: true, data };
       } catch (error) {
         return fail(error);
