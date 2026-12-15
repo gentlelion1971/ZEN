@@ -108,7 +108,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const history=rows.filter(m=>m.role==='user'||m.role==='assistant').slice(-4)
     .map(({role,content})=>({role,content:excerpt(content,1000)}));
   if(adjacent?.length===2){
-    history.splice(Math.max(0,history.length-2),2,...adjacent);
+    history.splice(Math.max(0,history.length-2),2,...adjacent.map(m=>({...m})));
   }
   if(!history.length)return;
   // Amendments follow the original question and precede the recent exchange.
@@ -124,21 +124,33 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
 
   // Keep the immediately preceding reference intact before shortening it.
   if(recalled?.length&&Buffer.byteLength(encode())>budget){
-    recalled=recalled.slice(-2).map(m=>({...m,content:excerpt(m.content,200)}));
+    recalled=recalled.map(m=>({...m,content:excerpt(m.content,200)}));
   }
-  if(adjacent && !updates.length && !recalled?.length && Buffer.byteLength(encode())>budget){
+  if(adjacent && history.length<=2 && !updates.length && !recalled?.length && Buffer.byteLength(encode())>budget){
     const pair=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
     if(Buffer.byteLength(pair)<=budget)return pair;
   }
   for(let limit=512;Buffer.byteLength(encode())>budget;limit=Math.floor(limit/2)){
-    if(limit<=256){
-      while(updates.length && Buffer.byteLength(encode())>budget)updates.shift();
-      if(Buffer.byteLength(encode())<=budget)break;
-    }
-    if(limit===64 && lastUser>0)history.splice(0,lastUser);
-    if(limit===32)recalled=undefined;
     if(limit<32)return;
-    for(const m of history)if(m.content.length>limit)m.content=m.content.slice(0,Math.floor(limit/2))+'…'+m.content.slice(1-Math.ceil(limit/2));
+    const shorten=(content:string)=>{
+      const chars=Array.from(content);
+      return chars.length<=limit?content:chars.slice(0,limit/2).join('')+'…'+chars.slice(1-limit/2).join('');
+    };
+    // Preserve the original request and most recent correction before
+    // retaining lengthy intermediate explanations. Never mutate the archive.
+    for(const m of history)if(m.role==='assistant')m.content=shorten(m.content);
+    if(Buffer.byteLength(encode())<=budget)break;
+    if(limit<=256){
+      while(updates.length>1 && Buffer.byteLength(encode())>budget)updates.shift();
+      if(Buffer.byteLength(encode())<=budget)break;
+      if(recalled)recalled=recalled.map(m=>({...m,content:shorten(m.content)}));
+      if(updates.length)updates[0]=shorten(updates[0]);
+      for(const m of history)if(m.role==='user')m.content=shorten(m.content);
+    }
+    if(limit===64 && Buffer.byteLength(encode())>budget){
+      if(lastUser>1)history.splice(1,lastUser-1);
+      if(recalled&&recalled.length>2)recalled=recalled.slice(-2);
+    }
   }
   return encode();
 }
@@ -164,14 +176,17 @@ export function searchExchanges(rows:ContentMessage[],query:string) {
   // Group a question and its answer before diversity selection. Only
   // compare bounded excerpts of the highest scoring exchanges.
   const candidates=new Map<string,{score:number;snippet:string;ref:string}>();
+  const seen=new Set<string>();
   for(const {entry,score} of scoredHistory(entries,query)){
     const ref=entry.ref;
     if(candidates.has(ref))continue;
     const snippet=exchanges[Number(ref)].map(row=>excerpt(row.content,480)).join(' ').slice(0,1200);
+    if(seen.has(snippet))continue;
+    seen.add(snippet);
     candidates.set(ref,{score,snippet,ref});
     if(candidates.size>=16)break;
   }
-  const unique=[...candidates.values()].filter((item,i,all)=>all.findIndex(x=>x.snippet===item.snippet)===i);
+  const unique=[...candidates.values()];
   return applyMMRToHybridResults(unique,0.65).slice(0,2).reverse().flatMap(({ref})=>{
     const exchange=exchanges[Number(ref)];
     return exchange.length<=2?exchange:[exchange[0],exchange.at(-1)!];

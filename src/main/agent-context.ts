@@ -53,21 +53,35 @@ export function localStepMessages(input:OllamaMessage[],steps:OllamaMessage[],to
   for(let i=0;remaining<0 && i<latest;i++){
     const m=exchanges[i];
     if(m.role!=='tool'||m.content.length<300)continue;
-    let ok=false;
-    try{ok=JSON.parse(m.content).ok===true;}catch{continue;}
-    const receipt={...m,content:JSON.stringify({ok,omitted:'Earlier result details omitted for space. Do not repeat completed actions or infer missing facts.'})};
+    let result;
+    try{result=JSON.parse(m.content);}catch{continue;}
+    if(!result||typeof result.ok!=='boolean')continue;
+    // Preserve effect evidence through compaction. A successful definition
+    // lookup or an unverified OS request is not a completed operation.
+    const evidence:Record<string,boolean>={};
+    for(const key of ['verified','navigationVerified','outcomeVerified']){
+      if(typeof result.data?.[key]==='boolean')evidence[key]=result.data[key];
+    }
+    const receipt={...m,content:JSON.stringify({ok:result.ok,
+      ...(result.executed===false?{executed:false}:{}),
+      ...(Object.keys(evidence).length?{data:evidence}:{}),
+      omitted:'Earlier details omitted. Do not repeat completed actions or infer missing facts.'})};
     remaining+=cost(m)-cost(receipt);
     exchanges[i]=receipt;
   }
   if(remaining<0)return null;
+  // Admit prior exchanges atomically. A detached assistant response
+  // must not become the only evidence for a user's constraints.
   const recent:OllamaMessage[]=[];
-  for(let i=input.length-2;i>=0;i--){
-    const m=input[i];
-    if(m.role==='system')continue;
-    const tokens=cost(m);
+  let end=input.length-1;
+  for(let i=end-1;i>=0;i--){
+    if(input[i].role!=='user')continue;
+    const group=input.slice(i,end).filter(m=>m.role!=='system');
+    const tokens=group.reduce((total,m)=>total+cost(m),0);
     if(tokens>remaining)break;
     remaining-=tokens;
-    recent.unshift(m);
+    recent.unshift(...group);
+    end=i;
   }
   return [...input.filter(m=>m.role==='system'),...recent,request,...exchanges];
 }
