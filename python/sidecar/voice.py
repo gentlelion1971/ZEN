@@ -244,19 +244,28 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
     if not audio_path:
         raise ValueError("transcribe: 'audioPath' is required")
     if not os.path.isfile(audio_path):
-        raise FileNotFoundError("Audio file not found: %s" % audio_path)
+        raise FileNotFoundError("The microphone recording is no longer available.")
 
-    model = _get_stt_model(model_size or DEFAULT_STT_MODEL)
+    # Check the capture before loading weights or attempting a model download.
+    # Keep recording paths and raw native exceptions out of the UI protocol.
     try:
-        # Language is auto-detected; do not force it, so English and
-        # Chinese recordings both work.
-        segments, info = model.transcribe(_decode_recording(audio_path))
+        samples = _decode_recording(audio_path)
+    except Exception as exc:
+        raise RuntimeError("The audio recording could not be decoded. Check the recording format and voice installation.") from exc
+    if not samples.size or not samples.any():
+        raise RuntimeError("The recording was silent. Check the selected microphone and its input level.")
+    try:
+        model = _get_stt_model(model_size or DEFAULT_STT_MODEL)
+    except Exception as exc:
+        raise RuntimeError("The speech model could not be loaded. Check the voice model installation in Settings.") from exc
+    try:
+        # Let Whisper detect the spoken language for each recording.
+        segments, info = model.transcribe(samples)
         text = "".join(segment.text for segment in segments).strip()
-    except Exception as exc:  # e.g. av decoding failure on a bad format
-        raise RuntimeError(
-            "Could not transcribe %s (is it a wav/webm/mp3 file?): %s"
-            % (audio_path, exc)
-        ) from exc
+    except Exception as exc:
+        raise RuntimeError("Speech recognition failed after the recording was decoded.") from exc
+    if not text:
+        raise RuntimeError("No speech was recognized in the recording.")
     language = getattr(info, "language", None) or "unknown"
     return text, language
 
