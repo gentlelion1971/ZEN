@@ -16,7 +16,9 @@ export class TurnLane {
   setPaused(chat:string,id:string,paused:boolean){
     const control=this.waiting.get(chat);
     if(!control||control.id!==id||control.paused===paused||control.controller.signal.aborted)return false;
-    control.change(paused); this.changed(chat); return true;
+    control.change(paused);
+    if(!paused){this.waiting.delete(chat);this.waiting.set(chat,control);}
+    this.changed(chat); return true;
   }
   position(chat:string){
     if(this.active?.chat===chat)return 0;
@@ -35,7 +37,7 @@ export class TurnLane {
     const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
     let started=false;
     try{return await this.resourceRuntime.run({owner:'triage:'+this.laneId+':'+ ++this.sequence,kind:'model',priority:'background',signal:combined},s=>{started=true;return execute(s);});}
-    catch(error){if(!started&&(combined.aborted||this.resourceRuntime.closed||(error instanceof Error&&error.message==='Resource queue full')))return null;throw error;}
+    catch(error){if(!started&&(combined.aborted||this.resourceRuntime.closed||error instanceof RangeError||(error instanceof Error&&error.message==='Resource queue full')))return null;throw error;}
     finally{this.background.delete(controller);}
   }
   cancel(chat:string){this.waiting.get(chat)?.controller.abort();if(this.active?.chat===chat)this.active.controller.abort();}
