@@ -1,5 +1,14 @@
 # ZEN development checkpoint
 
+## Lane A · queued controls and small-context execution
+
+Base b7685e1, owner instructions a17d4c1 integrated in d89e5df. 30ce877 and f77b672 connect queued pause/resume through TurnLane, main, preload and ChatView. Controls check the request ID. Held work frees the model and keeps its remaining queue timeout. Shutdown cancels held work without replay. Running actions still use Stop. Store closes early exits against matching running submissions. Context manager and fast response preserve formatted references in bounded adjacent prompts.
+
+Typecheck and 80 existing checks passed. Temporary probes exercised 20 submissions, stale controls, cancellation, resume, shutdown, mailbox progress, SQLite rollback and early exits. Simulated 2048 and 8192 context prompts retained a middle equation. Windows UI, live Ollama and physical hardware remain unverified.
+
+Next verify queued controls on packaged Windows, extend safe interruption boundaries for running tasks and coordinate lane D admission before scheduler changes. PRs #2 and #3 remain separate. No release or manual build.
+
+
 ## Windows kernel and linked context · 7d62a30
 
 PR #1, base 1dcc71a. Main and store now commit tool replies, result IDs, task outcome, attachment metadata and running receipt removal in one SQLite transaction. Queued cancellation is conditional and atomic. Context manager and fast response include the original linked question, up to three intervening corrections and two recalled excerpts on the first local inference. File copies remain outside SQLite rollback guarantees.
