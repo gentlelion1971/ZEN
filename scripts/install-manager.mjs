@@ -30,6 +30,33 @@ export function modelPlan({ramBytes,vramBytes,installed=[]}){
  const preferred=choices.find(t=>installed.includes(t))||choices[0];
  return {resident,preferred,required:[...new Set([resident,preferred])], estimatedBytes:{'qwen3:1.7b':2*G,'qwen3:4b':4*G,'qwen3:8b':7*G,'qwen2.5:7b':6*G}};
 }
+// Model inventory from the running provider is authoritative for reuse.
+ // On Windows a single existing compatible model can serve both roles.
+ // No additional weights are required merely to create a second role.
+export function planWindowsModels(hw,installed=[]){
+ const fallback=modelPlan({...hw,installed});
+ const choices=hw.ramBytes>=12*G&&hw.vramBytes>=8*G
+  ?['qwen3.5:9b','qwen3:8b','qwen3:8b-q8_0','qwen2.5:7b','qwen3:4b','qwen3:1.7b']
+  :hw.ramBytes>=12*G?['qwen3:4b','qwen2.5:7b','qwen3:1.7b']
+  :hw.ramBytes>=8*G?['qwen3:4b','qwen3:1.7b']:['qwen3:1.7b'];
+ const tag=choices.find(t=>installed.includes(t));
+ return tag?{...fallback,resident:tag,preferred:tag,required:[tag],reused:true}: {...fallback,reused:false};
+}
+export function checkStageCapacity({destination,sourceBytes=0,reusedDependencyBytes=0,available=free,canWrite=writable}){
+ const bytes=available(destination);
+ const requiredBytes=Math.max(6*G,sourceBytes+reusedDependencyBytes+3*G);
+ if(!Number.isFinite(sourceBytes)||!Number.isFinite(reusedDependencyBytes)||sourceBytes<0||reusedDependencyBytes<0||
+    !canWrite(destination)||!Number.isFinite(bytes)||bytes<requiredBytes)
+  throw Error('The installation disk lacks verified writable staging space. Need at least '+Math.ceil(requiredBytes/G)+' GiB.');
+ return {freeBytes:bytes,requiredBytes,sourceBytes,reusedDependencyBytes};
+}
+function treeBytes(p){
+ const st=fs.lstatSync(p);
+ if(st.isSymbolicLink())return 0;
+ if(st.isFile())return st.size;
+ if(!st.isDirectory())throw Error('Unexpected file type in staging inventory');
+ return fs.readdirSync(p).reduce((sum,n)=>sum+treeBytes(path.join(p,n)),0);
+}
 export function chooseDestination({explicit,registered,legacy=[],candidates=[],preferred,sourcePath,existsInstall=isInstall,available=free,canWrite=writable}){
  if(explicit)return {path:path.resolve(explicit),reason:'Explicit installation location'};
  if(registered&&existsInstall(registered))return {path:registered,reason:'Registered existing installation'};
@@ -490,7 +517,8 @@ function startOllama(exe){const c=spawn(exe,['serve'],{env:{...process.env,OLLAM
 function winEnvModelDir(){return ps("[Environment]::GetEnvironmentVariable('OLLAMA_MODELS','User')")||ps("[Environment]::GetEnvironmentVariable('OLLAMA_MODELS','Machine')")||null;}
 function existingModelDir(){const own=json(path.join(config,'ollama-runtime.json'));if(own?.exe&&own?.modelDir&&exists(own.exe))return own.modelDir;if(win)return winEnvModelDir()||process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');if(mac)return process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');const service=probe('systemctl',['show','ollama','-p','Environment','-p','User','--value']);if(service){const m=service.match(/OLLAMA_MODELS=(?:"([^"]+)"|([^\s]+))/);if(m)return m[1]||m[2];const u=probe('systemctl',['show','ollama','-p','User','--value']);if(u){const user=probe('getent',['passwd',u]);if(user)return path.join(user.split(':')[5],'.ollama','models');}}return json(path.join(config,'ollama-runtime.json'))?.modelDir||process.env.OLLAMA_MODELS||null;}
 async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
- let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
+ if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
+ let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();
  if(skip)return {ready:false,reason:'Model provisioning skipped',...s};
  if(hw.ramBytes<6*G)return {ready:false,reason:'Less than 6 GiB RAM; no model download attempted'};
  if(win&&fresh){
@@ -515,14 +543,18 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
    }
    process.env.OLLAMA_MODELS=modelDir;
  }
- if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
+ if(win&&incompatible&&!upgrade)return {ready:false,reason:'Existing Ollama is below the tested baseline. Explicit runtime upgrade approval is required.'};
+ if(fresh||upgrade){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
  if(!s){if(!exe)throw Error('Ollama executable not found');const managed=json(path.join(config,'ollama-runtime.json'));if(managed?.exe===exe&&managed.modelDir){process.env.OLLAMA_MODELS=managed.modelDir;modelDir=managed.modelDir;}startOllama(exe);s=await waitOllama();}
  if(olderThan(s.version,OLLAMA_BASELINE))throw Error(`Ollama ${s.version} is older than the supported project baseline ${OLLAMA_BASELINE}. The existing service was preserved.`);
- const installed=s.models.map(m=>m.name||m.model),p=modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
+ const installed=s.models.map(m=>m.name||m.model),p=win?planWindowsModels(hw,installed):modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
+ // A running existing provider may use a different effective store than the
+ // environment of this installer. Do not pull into an unverified store.
+ if(win&&!fresh&&missing.length)return {ready:false,reason:'Existing Ollama preserved. Install a compatible model via guided setup after verifying its effective storage.',models:installed,storageVerified:false};
  if(missing.length){if(!modelDir)throw Error('Cannot determine existing Ollama model storage. No download attempted; existing models preserved.');const available=free(modelDir);const needed=missing.reduce((n,t)=>n+(p.estimatedBytes[t]||7*G),0)+3*G;if(available===null||available<needed)throw Error(`Model disk has insufficient verified free storage. Need ${Math.ceil(needed/G)} GiB.`);if(!exe)throw Error('Ollama CLI missing; cannot download required model');for(const t of missing)await run(exe,['pull',t],{env:{OLLAMA_HOST:'127.0.0.1:11434'}});}
  s=await status();if(!s||!p.required.every(t=>s.models.some(m=>(m.name||m.model)===t)))throw Error('Required model tags were not verified');
- const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!r.message?.content?.trim())throw Error('Resident model smoke test failed');
- const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!other.message?.content?.trim())throw Error('Everyday model smoke test failed');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true}))};
+ const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!/^OK[.!]?$/i.test(r.message?.content?.trim()||''))throw Error('Resident model smoke test did not return the expected answer');
+ const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!/^OK[.!]?$/i.test(other.message?.content?.trim()||''))throw Error('Everyday model smoke test did not return the expected answer');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,storageVerified:!win||fresh,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true,expectedAnswer:true}))};
 }
 async function provisionLinuxOllama(dest){
  // Install an official, digest-verified upstream release into a user-writable
@@ -549,28 +581,56 @@ export async function prepareAndBuild({compatible,checkRuntime,repairDependencie
 export function acquireInstallerLock(configDir){
  ensureDirectory(configDir);
  const lock=path.join(configDir,'installer.lock'),guard=lock+'.reclaim';
+ // All entrants, including fresh installs, share the reclamation guard.
+ // A crash inside this very short critical section requires manual review.
+ const g=fs.openSync(guard,'wx');
  let fd;
- try{fd=fs.openSync(lock,'wx');}
- catch(error){
-  if(error.code!=='EEXIST')throw error;
-  const g=fs.openSync(guard,'wx');
-  try{
-   if(entryStat(lock)){
-    const st=entryStat(lock);
-    if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe installer lock');
-    const raw=fs.readFileSync(lock,'utf8'),pid=Number(raw);
-    if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock; preserve for review.');
-    let alive=true;
-    try{process.kill(pid,0);}catch(e){if(e.code==='ESRCH')alive=false;else throw e;}
-    if(alive)throw Error('An installation is active.');
-    fs.unlinkSync(lock);
-   }
-   fd=fs.openSync(lock,'wx');
-  }finally{fs.closeSync(g);fs.unlinkSync(guard);}
- }
- try{fs.writeFileSync(fd,String(process.pid),{flush:true});}
- catch(error){fs.closeSync(fd);fs.unlinkSync(lock);throw error;}
- return ()=>{fs.closeSync(fd);if(fs.readFileSync(lock,'utf8')===String(process.pid))fs.unlinkSync(lock);};
+ try{
+  if(entryStat(lock)){
+   const st=entryStat(lock);
+   if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe installer lock');
+   const raw=fs.readFileSync(lock,'utf8'),pid=Number(raw);
+   if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock; preserve for review.');
+   let alive=true;
+   try{process.kill(pid,0);}catch(e){if(e.code==='ESRCH')alive=false;else throw e;}
+   if(alive)throw Error('An installation is active.');
+   fs.unlinkSync(lock);
+  }
+  fd=fs.openSync(lock,'wx');
+  try{fs.writeFileSync(fd,String(process.pid),{flush:true});}
+  catch(error){fs.closeSync(fd);fs.unlinkSync(lock);throw error;}
+ }finally{fs.closeSync(g);fs.unlinkSync(guard);}
+ return ()=>{
+  fs.closeSync(fd);
+  if(fs.readFileSync(lock,'utf8')===String(process.pid))fs.unlinkSync(lock);
+ };
+}
+// This source installer has evidence for build, SQLite and a narrow chat probe,
+ // not for every desktop/model capability. Keep readiness machine-readable and
+ // fail closed on unprobed functionality. A/B can display this without treating
+ // it as a runtime authorization or a permanent health verdict.
+export function installationReadiness(ai){
+ const ready=(evidence)=>({status:'Ready',evidence});
+ const deferred=(reason)=>({status:'Deferred',reason});
+ return {schema:1,scope:'source-installation',complete:false,capabilities:{
+  application:ready('staged build and acceptance commands completed'),
+  database:ready('staged Electron SQLite ABI probe completed; existing profile not opened'),
+  chat:ai?.ready&&ai.smoke?.length&&ai.smoke.every(x=>x.expectedAnswer===true)
+   ?ready('local provider returned expected answer on selected model(s)')
+   :deferred(ai?.reason||'No verified local chat response'),
+  sharedStorage:deferred(ai?.storageVerified?'Effective provider storage not independently verified after setup':'Effective running-provider storage not verified'),
+  context:deferred('Real adjacent-turn inference not probed'),
+  browser:deferred('Packaged browser fixture not run by this installer'),
+  desktop:deferred('Interactive desktop not probed'),
+  vision:deferred('Vision and camera not probed'),
+  translation:deferred('Real translation not probed'),
+  speech:deferred('Microphone and speech recognition not probed'),
+  voice:deferred('Speech output not probed'),
+  image:deferred('Image generation not probed'),
+  retrieval:deferred('Private profile and retrieval not probed'),
+  scheduler:deferred('Packaged scheduler not probed'),
+  credentials:deferred('No real credentials accessed; decryption requires disposable profile acceptance')
+ }};
 }
 async function main(){
  const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const registryFile=path.join(config,'installation.json');const pending=pendingInstall(registryFile);
@@ -595,7 +655,10 @@ async function main(){
  if(args.includes('--plan')){console.log(JSON.stringify(report,null,2));return;}
  if(existing&&existing!==version&&!args.includes('--allow-downgrade')&&version.localeCompare(existing,undefined,{numeric:true})<0)throw Error('Refusing to overwrite a newer installation with an older release.');
  if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-ZEN) to allow downloads and installation.');
- if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
+ const names=managedEntries(source);
+ const reusable=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
+ report.capacity=checkStageCapacity({destination:dest,sourceBytes:names.reduce((sum,n)=>sum+treeBytes(path.join(source,n)),0),
+  reusedDependencyBytes:reusable?treeBytes(path.join(dest,'node_modules')):0});
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
  const releaseLock=acquireInstallerLock(config);let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
@@ -603,14 +666,14 @@ async function main(){
   if(JSON.stringify(json(registryFile))!==JSON.stringify(registry))throw Error('Installation registration changed during preflight; restart setup.');
   if(existing&&!win)await requestIdleShutdown(dest,existing);
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
-  const names=managedEntries(source);for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
+  for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
   const compatible=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
   if(compatible){log('Reusing installed dependencies without reinstalling.');try{fs.cpSync(path.join(dest,'node_modules'),path.join(stage,'node_modules'),{recursive:true,verbatimSymlinks:true});}catch(e){log(`Dependency reuse failed: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});}}
   if(!exists(path.join(stage,'node_modules')))await npm(['ci','--no-audit','--no-fund'],stage);
   await prepareAndBuild({compatible,checkRuntime:async()=>{await fixElectron(stage);await sqlite(stage);},repairDependencies:async(e)=>{log(`Existing dependencies need repair: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});await npm(['ci','--no-audit','--no-fund'],stage);},build:()=>npm(['run','build'],stage)});
   if(!exists(path.join(stage,'dist','renderer','index.html'))||pkgAt(stage).version!==version)throw Error('Build/version verification failed');log('Checking cross-platform acceptance test loader.');await run(process.execPath,acceptanceLoaderArgs(),{cwd:stage});log('Running release acceptance tests.');await run(process.execPath,acceptanceTestArgs(),{cwd:stage});await run(process.execPath,runtimeAcceptanceArgs(),{cwd:stage});
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
-  const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
+  const finalReport={...report,ai,readiness:installationReadiness(ai),log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
   if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:win?undefined:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
   if(existing)await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});
   const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
