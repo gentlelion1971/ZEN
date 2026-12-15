@@ -23,6 +23,33 @@ export function defaultBrowser(label: string) {
   return ['defaultbrowser', 'browser', 'webbrowser', 'defaultwebbrowser'].includes(key(label));
 }
 
+// Host-owned mapping for the same known homepages accepted by native proposals.
+// Revalidate at every dispatch boundary; a proposal does not authorize a URL.
+const homePages = new Map([
+  ['amazon','https://www.amazon.com/'],
+  ['google','https://www.google.com/'],
+  ['youtube','https://www.youtube.com/'],
+  ['wikipedia','https://www.wikipedia.org/'],
+  ['github','https://github.com/'],
+]);
+for(const target of [...homePages.values()]){
+  const host=new URL(target).hostname;
+  homePages.set(host,target);
+  if(host.startsWith('www.'))homePages.set(host.slice(4),target);
+}
+export function boundHomepage(request:string,site?:string):string|undefined {
+  if(/https?:\/\//i.test(request)||request.includes('@'))return;
+  const labels=[...request.matchAll(/[a-z0-9]+(?:[.-][a-z0-9]+)*/gi)];
+  const matches=labels.filter(label=>homePages.has(label[0].toLowerCase()));
+  if(matches.length!==1||labels.some(label=>label[0].includes('.')&&label!==matches[0]))return;
+  const match=matches[0], label=match[0].toLowerCase(), start=match.index!;
+  // A bare hostname with a path, port, query, or fragment is not a
+  // homepage request. Require a complete URL rather than discarding it.
+  if(/[\\/:]/.test(request[start-1]??'')||/[\\/:?#]/.test(request[start+label.length]??''))return;
+  if(site!==undefined&&site.toLowerCase()!==label)return;
+  return homePages.get(label);
+}
+
 export class UnrequestedBrowser extends Error {
   constructor() {
     super('I didn’t open anything. I can explain concepts, translate text, analyze photos, draw pictures, and help with desktop tasks. To open a website, include its full URL.');
@@ -33,7 +60,7 @@ export class UnrequestedBrowser extends Error {
 // named browser lost by the planner must never turn into a default-browser open.
 export function validateBrowserArguments(request: string, application?: string, target?: string) {
   const literals = request.match(/https?:\/\/[^\s<>"'，。]+/gi) ?? [];
-  if (target && !literals.length) throw new UnrequestedBrowser();
+  if (target && !literals.length && boundHomepage(request)!==target) throw new UnrequestedBrowser();
   if (literals.length) {
     if (literals.length !== 1 || !target) throw Error('Preserve the exact single URL as computer_open target.');
     const literal = literals[0];

@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         # Owner-requested Windows-first preview. Keep all release/develop checks.
-        os: ${{ fromJSON((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON(((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' || (github.head_ref || github.ref_name) == 'feature/parallel-integration-candidate') && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -1,5 +1,5 @@
 import { applicationLabel, classifyOpenTarget } from './open-target.js';
-import { validateBrowserChoice, validateBrowserArguments, browserIdentity, defaultBrowser } from './browser-launch.js';
+import { boundHomepage, validateBrowserArguments, browserIdentity, defaultBrowser } from './browser-launch.js';
 
 // Check proposed literal arguments only after the model has selected an
 // action. Never use a match to choose which action to perform.
@@ -69,15 +69,7 @@ export const nativeActionSchema = {
 };
 
 
-// First-party home pages only. The model must select navigation and quote
-// a site from the current turn. Never accept a model-supplied domain here.
-const homePages = new Map([
-  ['amazon','https://www.amazon.com/'],
-  ['google','https://www.google.com/'],
-  ['youtube','https://www.youtube.com/'],
-  ['wikipedia','https://www.wikipedia.org/'],
-  ['github','https://github.com/'],
-]);
+// The model must select navigation and quote a site from the current turn.
 export const browserRequestSchema = {
   type:'object',additionalProperties:false,required:['operation','site','application'],
   properties:{operation:{enum:['launch','visit','other']},site:{type:'string'},application:{type:'string'}},
@@ -90,12 +82,16 @@ export function browserRequest(value:unknown,request:string):NativeAction|undefi
   const site=proposal.site.trim().toLowerCase();
   if(proposal.operation==='launch'&&!site)
     return parseNativeAction({name:'computer_launch_app',application},request);
-  if(proposal.operation!=='visit'||/https?:[/][/]/i.test(request))return;
-  const target=homePages.get(site);
+  if(proposal.operation!=='visit')return;
+  // The model chooses navigation; the host binds the supplied destination.
+  // An explicit URL must be copied verbatim, including case, query and fragment.
+  const literals=request.match(/https?:\/\/[^\s<>"'，。]+/gi)??[];
+  if(literals.length){
+    const literal=literals[0];
+    if(literals.length!==1||proposal.site.trim()!==literal)return;
+    return parseNativeAction({name:'computer_open',application,target:literal},request);
+  }
+  const target=boundHomepage(request,site);
   if(!target)return;
-  const labels:string[]=request.toLowerCase().match(/[a-z0-9]+(?:[.-][a-z0-9]+)*/g)??[];
-  if(labels.filter(label=>homePages.has(label)).length!==1||!labels.includes(site)||
-     labels.some(label=>label.includes('.'))||request.includes('@'))return;
-  validateBrowserChoice(request,application);
-  return {name:'computer_open',application,target};
+  return parseNativeAction({name:'computer_open',application,target},request);
 }

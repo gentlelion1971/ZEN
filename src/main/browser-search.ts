@@ -5,10 +5,19 @@ import {navigateVisible} from './browser-mcp.js';
 // Never copy the full request, a URL, or a string taken from page content.
 export function boundSearch(value:unknown,request:string,url:string){
   if(typeof value!=='string'||!value.trim()||value!==value.trim()||value.length>120||
-     !request.replace(url,' ').includes(value)||!/[\p{L}]/u.test(value)||
+     !(url?request.replace(url,' '):request).includes(value)||!/[\p{L}]/u.test(value)||
      !/^[\p{L}\p{M}\p{N} .,'’&()+-]+$/u.test(value)||/\d{7}|[a-z0-9]{28}/i.test(value))
     throw Error('The search phrase could not be bound to the current request.');
   return value;
+}
+
+// Reuse the same current-request data boundary for search-engine queries.
+// The host, not the model, constructs the search provider URL.
+export function publicSearchTarget(value:unknown,request:string){
+  const phrase=boundSearch(value,request,'');
+  const target=new URL('https://lite.duckduckgo.com/lite/');
+  target.searchParams.set('q',phrase);
+  return target.href;
 }
 
 // A narrow adapter for visible public GET searches. Do not click buttons,

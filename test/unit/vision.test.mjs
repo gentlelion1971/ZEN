@@ -367,3 +367,25 @@ test('vision: a vision-dead-only install reports the camera model as not ready',
     fs.unlinkSync(photo);
   }
 });
+
+test('vision: structured transcription preserves short printed text and rejects incomplete JSON',async()=>{
+  const bytes=Buffer.from('fixture photo');
+  for(const [body,expected] of [
+    [{done:true,message:{content:JSON.stringify({lines:['42']})}},'42'],
+    [{done:true,message:{content:JSON.stringify({lines:['No image available']})}},'No image available'],
+    [{done:true,message:{content:'{"lines":['}},''],
+    [{done:false,message:{content:JSON.stringify({lines:['partial']})}},''],
+    [{done:true,done_reason:'length',message:{content:JSON.stringify({lines:['partial']})}},''],
+  ]){
+    let calls=0;
+    const result=await withFetch(async(_url,init)=>{
+      calls++;
+      const request=JSON.parse(init.body);
+      assert.equal(request.messages[0].images[0],bytes.toString('base64'));
+      return jsonResponse(200,body);
+    },()=>describePhoto('fixture.jpg','Transcribe this photo.',{bytes,transcription:true,verifiedModel:'fixture-vision'}));
+    assert.equal(result.description,expected);
+    assert.equal(result.visionRefused,!expected);
+    assert.equal(calls,1);
+  }
+});

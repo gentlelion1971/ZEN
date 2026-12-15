@@ -1,0 +1,28 @@
+name: MCP pilot focused Windows validation
+on:
+  pull_request:
+    branches: [feature/zen-integrated-preview]
+    paths:
+      - 'src/main/tools/mcp-*.ts'
+      - 'test/unit/mcp-*.test.mjs'
+      - 'test/mcp-pilot/**'
+      - '.github/workflows/mcp-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  mcp:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Install isolated pinned SDK and compiler (no lifecycle scripts)
+        run: npm install --prefix test/mcp-pilot --ignore-scripts --no-audit --no-fund --package-lock=false @modelcontextprotocol/sdk@1.29.0 typescript@5.9.3 @types/node@22.15.30
+      - name: Compile actual MCP modules against existing tool types
+        run: node test/mcp-pilot/node_modules/typescript/bin/tsc --strict --skipLibCheck --target es2022 --module nodenext --typeRoots test/mcp-pilot/node_modules/@types --outDir dist/main/tools src/main/tools/mcp-approved.ts src/main/tools/mcp-session.ts
+      - name: Run isolated and real SDK stdio tests
+        run: node --experimental-strip-types --test test/unit/mcp-approved.test.mjs test/unit/mcp-session.test.mjs test/mcp-pilot/stdio.test.mjs

@@ -28,3 +28,13 @@ test('vision refusal uses labeled OCR only',()=>{
   assert.match(answer,/OCR.*\n\n1, 6, 15/);
   assert.ok(!answer.includes(result.description));
 });
+
+test('empty camera description yields an explicit unreadable capture, not a missing receipt',()=>{
+  const cache=new CameraTurn();
+  const id=cache.remember(bytes.toString('base64'),{...result,description:'  ',ocrText:''},1);
+  const capture=cache.take(id,[file]);
+  assert.equal(capture.readable,false);
+  assert.equal(capture.ocr,true);
+  assert.match(capture.answer,/could not read this photo/);
+  assert.equal(cache.take(id,[file]),undefined);
+});

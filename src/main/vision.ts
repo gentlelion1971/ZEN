@@ -289,11 +289,14 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
     }
     throw new Error(describeVisionError(new Error(detail || `Vision model failed (${res.status})`), res.status));
   }
-  const data = (await res.json()) as { message?: { content?: string }; error?: string };
+  const data = (await res.json()) as { message?: { content?: string }; error?: string; done?:boolean; done_reason?:string };
+  signal?.throwIfAborted();
   if (data.error) throw new Error(describeVisionError(new Error(data.error)));
+  if(data.done===false||data.done_reason==='length')return '';
   const content=(data.message?.content??'').trim();
   if(!transcription)return content;
-  const lines=JSON.parse(content)?.lines;
+  let lines:unknown;
+  try{lines=JSON.parse(content)?.lines;}catch{return '';}
   if(!Array.isArray(lines)||!lines.every(line=>typeof line==='string'))return '';
   const text=lines.join('\n').trim();
   if(/^(?:there (?:is|are) |i (?:see|can see) )?no (?:visible |readable |legible )?text\b|^(?:没有|沒有)(?:可见|可見|清晰|可读|可讀)?(?:文字|文本)/iu.test(text))return '';
@@ -322,7 +325,10 @@ export async function describePhoto(photoPath: string, prompt: string, input?:{b
       description = '';
     }
   }
-  if (isVisionRefusal(description)) {
+  // Structured transcription can legitimately be a single digit, word,
+  // or a literal printed refusal phrase. Do not classify its source text
+  // using the free-form image-description heuristic.
+  if (input?.transcription ? !description.trim() : isVisionRefusal(description)) {
     logSetup(`Vision model ${model} could not read the photo on either attempt — answering from OCR text only.`);
     description = '';
     visionRefused = true;
