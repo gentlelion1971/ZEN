@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         # Owner-requested Windows-first preview. Keep all release/develop checks.
-        os: ${{ fromJSON(((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' || (github.head_ref || github.ref_name) == 'feature/parallel-integration-candidate') && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
+        os: ${{ fromJSON(((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' || (github.head_ref || github.ref_name) == 'feature/parallel-integration-candidate' || (github.head_ref || github.ref_name) == 'feature/stage2-integration-candidate') && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,12 @@ jobs:
       - name: Exercise Windows local turns and startup policy
         if: runner.os == 'Windows'
         run: node --test --import=./test/unit/register.mjs test/unit/local-turn.test.mjs test/unit/camera-turn.test.mjs test/unit/resident-orchestrator.test.mjs test/unit/conversation-context.test.mjs test/unit/resource-admission.test.mjs test/unit/vision.test.mjs
+      - name: Stage 2 focused Windows production integration
+        if: runner.os == 'Windows'
+        run: |
+          npm run test:mcp
+          node --test --import=./test/unit/register.mjs test/unit/resource-runtime.test.mjs test/unit/stage2-computer.test.mjs test/unit/agent-lifecycle.test.mjs test/unit/stage2-agent-browser.test.mjs
+          npm run test:maintenance
       - name: Compile the desktop observer
         if: runner.os == 'Windows'
         shell: powershell
@@ -75,9 +81,9 @@ jobs:
         if: >-
           github.event_name == 'workflow_dispatch' ||
           (runner.os == 'Windows' && github.event_name == 'pull_request' &&
-           github.event.pull_request.number == 1 &&
            github.event.pull_request.head.repo.full_name == github.repository &&
-           github.head_ref == 'feature/zen-integrated-preview')
+           ((github.event.pull_request.number == 1 && github.head_ref == 'feature/zen-integrated-preview') ||
+            github.head_ref == 'feature/stage2-integration-candidate'))
         uses: actions/upload-artifact@v4
         with:
           name: ZEN-preview-${{ runner.os }}

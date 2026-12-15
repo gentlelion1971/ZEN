@@ -212,6 +212,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let readingPage=false;
   let reader:ToolDefinition|undefined;
   let observations=0;
+  let lastPageCall:string|undefined;
   const scopedLookup=!!opts.browserRequest&&/https?:\/\//i.test(opts.browserRequest);
   const failedCalls=new Set<string>();
   const completedCalls=new Set<string>();
@@ -282,7 +283,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
 
   return runTurn<string>({
     signal: opts.signal,
-    limit: MAX_TOOL_ITERATIONS,
+    limit: opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
     exhausted: 'I ran out of tool steps before finishing. Please try a smaller request.',
     record: (event, step, reason) => {
       if (event === 'turn/end') logTurn();
@@ -339,7 +340,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             const {name:_name,...args}=action;
             const result=await invoke(def,args);
             opts.signal?.throwIfAborted();
-            return {kind:'completed',value:result.ok?'Browser request sent. The result is unverified.':'The browser request failed.'};
+            return {kind:'completed',value:!result.ok?'The browser request failed.':(result.data as {navigationVerified?:boolean}|undefined)?.navigationVerified===true?'I verified the requested page loaded.':'Browser request sent. The result is unverified.'};
           }
         }
       }
@@ -367,7 +368,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       }
 
       if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
-      if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(scopedLookup&&call.function.name==='web_lookup')))
+      if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(opts.browserRequest&&['web_lookup','computer_open'].includes(call.function.name))))
         return {kind:'completed',value:'I could not safely combine page inspection with other actions. No action ran in this step.'};
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
       if(!opts.remote && catalog.lazy){
@@ -419,6 +420,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(pending[0]!==effect)
             return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
+        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare'].includes(String(args.action??'read'))&&lastPageCall===signature)
+          return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
@@ -452,13 +455,16 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(result.ok)discoverySteps=0;
           else failedCalls.add(signature);
         }
-          if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')){
+          const page=result.data as {moved?:boolean;navigationVerified?:boolean}|undefined;
+          const verifiedOpen=result.ok&&page?.navigationVerified===true&&!!opts.browserRequest&&
+            ['computer_open','web_lookup'].includes(def.name);
+          if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')||verifiedOpen){
             if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
-            if(!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
+            if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
             observations++;
-            const page=result.data as {moved?:boolean}|undefined;
-            if(observations>=5||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
+            lastPageCall=signature;
+            if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
           }
           if(!opts.remote&&opts.progress&&effect){
             if(result.ok)completedCalls.add(signature);
