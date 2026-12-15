@@ -8,15 +8,15 @@ import type { ScheduledJobRow } from './scheduled-jobs.js';
 import { emailService } from './tools/email.js';
 import { browserService } from './tools/browser.js';
 import { cleanupAttachments } from './tools/attachments.js';
+import { ResourceRuntime, sharedResourceRuntime } from './resource-runtime.js';
+import { ResourceLane } from './turn-lane.js';
 
 export interface SchedulerDeps {
-  mailboxLane?:import('./turn-lane.js').ResourceLane;
+  mailboxLane?: ResourceLane;
+  resourceRuntime?: ResourceRuntime;
   notify: (title: string, body: string) => void;
-  /** Run one due scheduled job (v0.2.28). Injected by the main process —
-   *  the runner posts the result to a chat and sends a desktop
-   *  notification, which the Scheduler itself cannot do. Optional: the
-   *  tick only fires reminders/watches without it. */
-  runScheduledJob?: (job: ScheduledJobRow) => Promise<void>;
+  // Logical job orchestration owns no lease; acquire only at read/model phases.
+  runScheduledJob?: (job: ScheduledJobRow, signal: AbortSignal) => Promise<void>;
 }
 
 function nextRunAt(intervalMinutes: number): string {
@@ -25,16 +25,23 @@ function nextRunAt(intervalMinutes: number): string {
 
 export class Scheduler {
   private timer: NodeJS.Timeout | null = null;
-  /** Jobs currently running — a long mail scan must never be started
-   *  twice by two ticks. */
   private runningJobs = new Set<string>();
-  private ticking = false;
-  isBusy(): boolean { return this.ticking || this.runningJobs.size > 0; }
+  private tasks = new Set<Promise<void>>();
+  private ticking?: Promise<void>;
+  private controller = new AbortController();
+  private readonly runtime: ResourceRuntime;
+  private readonly mailbox: ResourceLane;
+  isBusy(): boolean { return !!this.ticking || this.runningJobs.size > 0; }
 
-  constructor(private deps: SchedulerDeps) {}
+  constructor(private deps: SchedulerDeps) {
+    this.runtime=deps.resourceRuntime??deps.mailboxLane?.resourceRuntime??sharedResourceRuntime();
+    this.mailbox=deps.mailboxLane??new ResourceLane(2,20,this.runtime);
+    if(this.mailbox.resourceRuntime!==this.runtime)throw Error('Scheduler and mailbox must share resource runtime');
+  }
 
   start(): void {
-    if (this.timer) return;
+    if (this.timer || this.runtime.closed) return;
+    if(this.controller.signal.aborted){if(this.isBusy())return;this.controller=new AbortController();}
     this.timer = setInterval(() => {
       void this.tick().catch((e) => console.error('[scheduler]', e));
     }, 60_000);
@@ -44,15 +51,22 @@ export class Scheduler {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.controller.abort();
+  }
+  async shutdown(): Promise<void> {
+    this.stop();
+    await Promise.allSettled([...(this.ticking?[this.ticking]:[]),...this.tasks]);
   }
 
   private async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
-    try { await this.tickImpl(); } finally { this.ticking = false; }
+    if (this.ticking || this.controller.signal.aborted || this.runtime.closed) return;
+    const signal=this.controller.signal;
+    const work=this.tickImpl(signal);
+    this.ticking=work;
+    try { await work; } finally { this.ticking=undefined; }
   }
 
-  private async tickImpl(): Promise<void> {
+  private async tickImpl(signal:AbortSignal): Promise<void> {
     const now = new Date();
     // Daily cleanup of cached email attachments (temp folder only).
     try {
@@ -62,6 +76,7 @@ export class Scheduler {
     }
     // Due reminders.
     for (const r of store.listReminders(false)) {
+      if(signal.aborted)return;
       if (new Date(r.remindAt) <= now) {
         this.deps.notify('Reminder', r.title);
         store.completeReminder(r.id);
@@ -69,32 +84,35 @@ export class Scheduler {
     }
     // Active watches that are due.
     for (const w of store.listWatches()) {
+      if(signal.aborted)return;
       if (!w.active) continue;
       if (w.nextRunAt && new Date(w.nextRunAt) > now) continue;
       const interval = Number(w.config.intervalMinutes ?? 60);
       try {
-        if (w.kind === 'email') await this.runEmailWatch(w);
-        else if (w.kind === 'web') await this.runWebWatch(w);
+        if (w.kind === 'email') await this.runEmailWatch(w,signal);
+        else if (w.kind === 'web') await this.runWebWatch(w,signal);
       } catch (e) {
+        if(signal.aborted||this.runtime.closed)return;
         console.error(`[scheduler] watch ${w.name} failed:`, e);
+        // Admission refusal is not an executed watch; leave it due.
+        if(e instanceof RangeError||e instanceof Error&&/queue full/.test(e.message))continue;
       }
+      if(signal.aborted||this.runtime.closed)return;
       store.markWatchRun(w.id, nextRunAt(interval));
     }
-    // Scheduled jobs (v0.2.28): due when the next run time has passed.
-    // A job whose time passed while the PC was off or the app was
-    // closed runs on the next tick instead — the runner says so in the
-    // result, so a missed run is never silent. Long runs are detached
-    // so the tick never blocks; the running-set stops double runs.
+    // Scheduled jobs remain detached and deduplicated. Their read and model
+    // phases use the same runtime; never lease the orchestration itself.
     if (this.deps.runScheduledJob) {
       for (const job of store.listScheduledJobs()) {
+        if(signal.aborted||this.runtime.closed)return;
         if (!job.active || !job.nextRunAt) continue;
         if (new Date(job.nextRunAt) > now) continue;
         if (this.runningJobs.has(job.id)) continue;
         this.runningJobs.add(job.id);
-        void this.deps
-          .runScheduledJob(job)
-          .catch((e) => console.error(`[scheduler] scheduled job ${job.name} failed:`, e))
-          .finally(() => this.runningJobs.delete(job.id));
+        const task=Promise.resolve().then(()=>{signal.throwIfAborted();return this.deps.runScheduledJob!(job,signal);})
+          .catch((e) => {if(!signal.aborted)console.error(`[scheduler] scheduled job ${job.name} failed:`, e);})
+          .finally(() => {this.runningJobs.delete(job.id);this.tasks.delete(task);});
+        this.tasks.add(task);
       }
     }
   }
@@ -119,7 +137,7 @@ export class Scheduler {
     }
   }
 
-  private async runEmailWatch(w: store.WatchRow): Promise<void> {
+  private async runEmailWatch(w: store.WatchRow,signal:AbortSignal): Promise<void> {
     const accountId = String(w.config.accountId ?? '');
     const from = String(w.config.from ?? '');
     const keyword = String(w.config.keyword ?? '');
@@ -129,8 +147,9 @@ export class Scheduler {
     const lastSeen = store.getSetting(seenKey, '');
     // listInbox + client-side filters: the inbox search is plain-text only,
     // so sender/keyword filtering is done here.
-    const read=()=>emailService.listInbox(accountId,30);
-    const messages=this.deps.mailboxLane?await this.deps.mailboxLane.read(accountId,read):await read();
+    const messages=await this.mailbox.read(accountId,()=>emailService.listInbox(accountId,30),signal);
+    signal.throwIfAborted();
+    if(this.runtime.closed)return;
     let fresh = messages.filter((m) => new Date(m.date).getTime() > Date.now() - sinceMinutes * 60_000);
     if (from) {
       const f = from.toLowerCase();
@@ -150,11 +169,15 @@ export class Scheduler {
     store.addNotification('watch', `Watch: ${w.name}`, body);
   }
 
-  private async runWebWatch(w: store.WatchRow): Promise<void> {
+  private async runWebWatch(w: store.WatchRow,signal:AbortSignal): Promise<void> {
     const url = String(w.config.url ?? '');
     const keyword = String(w.config.keyword ?? '');
     if (!url || !keyword) return;
-    const page = await browserService.fetchPageText(url);
+    // Browser provider currently has no signal argument. Keep the lease until
+    // its finally/close settles, then suppress notifications after stop.
+    const page = await this.runtime.run({owner:'watch:'+w.id,kind:'browser-io',priority:'background',signal},()=>browserService.fetchPageText(url));
+    signal.throwIfAborted();
+    if(this.runtime.closed)return;
     if (page.text.toLowerCase().includes(keyword.toLowerCase())) {
       this.deps.notify(`Watch: ${w.name}`, `Keyword "${keyword}" found on ${url}.`);
     }
