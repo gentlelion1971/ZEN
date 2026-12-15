@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Windows single-photo delegation — ec24502
+
+On feature/zen-integrated-preview, explicit single-photo extraction and translation can now bind the current attachment in one local planning inference. Other operations delegate to existing planning. Main/preload build and 34 targeted checks passed. A temporary simulated provider probe verified current vs previous photo, both outputs, missing language, unsupported proposal and delegation. Live Windows Qwen remains unverified. Next continue migrating specialist operations and measure real multi-turn latency.
+
 ## Windows Agent Kernel and context — c413ed9, 95110d3, 50832b5
 
 On feature/zen-integrated-preview, reused pinned OpenClaw MMR and multilingual tokenization in conversation search. The DeepSeek-derived loop now supports single-inference adjacent replies and bounded browser proposals. Recent history reads 13 rows and retrieves up to 14 linked rows by chat-scoped ID. Older topic search still scans the chat on demand. The active task keeps up to four recall IDs as text evidence only. Direct chat and camera answers, task state and pending submission removal commit together. Compaction preserves corrections, exchange boundaries and verification flags.
