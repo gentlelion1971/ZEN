@@ -2300,7 +2300,7 @@ async function fetchEmailContent(
 }
 
 import { UnrequestedBrowser } from './browser-launch.js';
-import { resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
+import { resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 let startupProbe: AbortController | undefined;
@@ -3529,6 +3529,9 @@ async function executeChatSend(
   try {
     const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
     let declined=false;
+    let recoveredBrowser:string|undefined;
+    let browserOutcome:string|undefined;
+    const chineseAction=/chinese|zh|中文/i.test(conversationLanguage);
     const answer = await runAgentTurn({
       model,
       think,
@@ -3538,6 +3541,17 @@ async function executeChatSend(
       permissions,
       messages,
       currentRequest: text,
+      recoverBrowser: process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
+        checkAction && !savedAttachments.length && !selectedFiles.length &&
+        (semantic.requiredEffects??[]).every(e=>['launch','navigate','open'].includes(e)) &&
+        ((semantic.requiredEffects?.length??0)<=1||semantic.requiredEffects?.join(',')==='launch,navigate')
+        ? async()=>{
+          const action=await resolveBrowserRequest(ollamaBaseUrl(),model,text,
+            AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]));
+          if(semantic.requiredEffects?.includes('navigate')&&!action?.target)return;
+          recoveredBrowser=action?.name;
+          return action;
+        }:undefined,
       allowSiteSearch:process.platform==='win32'&&source==='local'&&!remote&&!chat.projectId&&
         kind==='web'&&permissions.canRunBrowser&&permissions.canBrowseWeb&&
         (semantic.intent==='action'||semantic.intent==='correction')&&
@@ -3603,6 +3617,16 @@ async function executeChatSend(
         }
       },
       onToolResult: (name,args,result) => {
+        if(name===recoveredBrowser){
+          if(!result.ok)browserOutcome=result.error==='Web access disabled'
+            ? (chineseAction?'网页访问已禁用，未打开网站。':'Web access is disabled. No website was opened.')
+            : (chineseAction?'浏览器请求失败。':'The browser request failed. See the tool details for the error.');
+          else if(name==='computer_open')browserOutcome=chineseAction
+            ? '已请求浏览器打开网站，尚未验证页面是否加载。'
+            : 'I sent the website address to the browser. I could not verify that the page loaded.';
+          else browserOutcome=chineseAction?'已请求系统启动浏览器，尚未验证是否打开。'
+            : 'I asked Windows to launch the browser. I could not verify that it opened.';
+        }
         recordEvidence(name,result);
         if(name==='computer_search_files'){try{activeTask=noteFileSearch(activeTask,args,result);store.setSetting(taskKey,JSON.stringify(activeTask));}catch(e){logSetup('Search state could not be saved: '+String(e));}}
       },
@@ -3637,7 +3661,7 @@ async function executeChatSend(
       return;
     }
     const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage)) : undefined;
-    let finalText = issue || answer || streamed;
+    let finalText = browserOutcome || issue || answer || streamed;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the
     // app-built chart + table go on the answer no matter what the
@@ -3659,7 +3683,7 @@ async function executeChatSend(
     if (source === 'remote') {
       store.addNotification('chat_done', chat.title, finalText.slice(0, 200), chatId);
     }
-    finishTrace(issue ? 'error' : 'done', issue, issue ? 'deterministic' : 'model');
+    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model');
     sendToRenderer('agent:done', chatId);
   } catch (e) {
     // A user-pressed Stop aborts the Ollama stream, which rejects here.

@@ -105,6 +105,13 @@ function selectSources(plan:SemanticPlan, registry:ContentRegistry, offered:Cont
 }
 
 async function ask(base:string,model:string,system:string,user:string,format:object,signal:AbortSignal):Promise<string>{ const r=await fetch(`${base}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[{role:'system',content:system},{role:'user',content:user}],options:{num_ctx:8192,num_predict:512,temperature:0}}),signal}); if(r.status===400)throw new PlannerServiceError('Planner HTTP 400. '+await ollamaBadRequest(r)); if(r.status>=500||r.status===429)throw new PlannerServiceError(`Planner HTTP ${r.status}. The local model service could not handle this request.`); if(!r.ok)throw new Error(`Planner HTTP ${r.status}`); const j=await r.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string}; if(j.error||j.done===false||j.done_reason==='length')throw Error(j.error||'Incomplete planner output');return j.message?.content??''; }
+export async function resolveBrowserRequest(base:string,model:string,current:string,signal:AbortSignal){
+   const raw=await ask(base,model,
+     'Consider only this current request. Choose launch for a direct browser launch without a destination, visit for a direct request to open one named website homepage, and other for everything else including questions about capabilities, negations, follow-ups needing history, searches, and additional tasks. For visit quote the site brand alone exactly from the request. Otherwise site is empty. Copy an explicitly named browser into application or leave it empty. Never invent a URL.',
+     JSON.stringify({request:current}),browserRequestSchema,signal);
+   return browserRequest(JSON.parse(raw),current);
+}
+
 export async function semanticPlan(base:string,model:string,current:string,previous:string,context:string,signal:AbortSignal,feedback='',registry?:ContentRegistry,activeTask?:ActiveTask,history:ContentMessage[]=[],resultFeedback='',adjacent?:{role:string;content:string}[]):Promise<SemanticPlan>{
  const currentPreview=preview(sourceLines(current));
 
@@ -133,10 +140,7 @@ export async function semanticPlan(base:string,model:string,current:string,previ
     browserEffects && requiredEffects.every(effect=>['launch','navigate','open'].includes(effect)) &&
     ['standalone','recent'].includes(scope) && !i.continuation && i.effort==='small' &&
     (!i.nativeAction || (i.nativeAction.name==='computer_open' && !/https?:[/][/]/i.test(current) && /^https?:[/][/]/i.test(i.nativeAction.target)))){
-   const raw=await ask(base,model,
-     'Consider only this current request. Choose launch for a direct browser launch without a destination, visit for a direct request to open one named website homepage, and other for everything else including questions about capabilities, negations, follow-ups needing history, searches, and additional tasks. For visit quote the site brand alone exactly from the request. Otherwise site is empty. Copy an explicitly named browser into application or leave it empty. Never invent a URL.',
-     JSON.stringify({request:current}),browserRequestSchema,signal);
-   const action=browserRequest(JSON.parse(raw),current);
+   const action=await resolveBrowserRequest(base,model,current,signal);
    if(action&&(!requiredEffects.includes('navigate')||action.target))
      return {...initialMeta,kind:'computer',effort:'small',nativeAction:action,contextScope:'standalone',requiredEffects:[action.target?'navigate':'launch']};
  }

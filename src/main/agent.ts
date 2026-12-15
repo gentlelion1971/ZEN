@@ -129,12 +129,13 @@ export function buildSystemPrompt(
   return lines.join('\n');
 }
 
-import { parseNativeAction } from './native-action.js';
+import { parseNativeAction, type NativeAction } from './native-action.js';
 export interface AgentRunOptions {
   browserRequest?:string;
   allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
+  recoverBrowser?:()=>Promise<NativeAction|undefined>;
   model: string;
   /** Chat id, for the diagnostics log only (never sent to the model). */
   chatId?: string;
@@ -290,6 +291,30 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           });
       const { content, toolCalls } = turn;
       if ('toolsUnsupported' in turn && turn.toolsUnsupported) toolsUnsupported = true;
+      // Discovery has no side effects. If the next response ends without
+      // a call, bind a single browser operation from the current turn only.
+      // Never replay a failed, declined, or already executed tool.
+      const selectionExhausted=discoverySteps>=2 && toolCalls.length===1 &&
+        toolCalls[0].function.name===discoverName;
+      if ((!toolCalls.length||selectionExhausted) && !opts.remote && !readingPage && discoverySteps && !toolCallCount &&
+          opts.recoverBrowser && opts.projectId===null && !scopedLookup &&
+          visible.some(t=>['computer_open','computer_launch_app','web_lookup'].includes(t.function.name))) {
+        opts.signal?.throwIfAborted();
+        opts.onThinking?.('No action followed discovery. Checking the current browser request.\n');
+        const action=await opts.recoverBrowser();
+        opts.signal?.throwIfAborted();
+        if(action && byName.has(action.name) && ['computer_open','computer_launch_app'].includes(action.name)){
+          const def=byName.get(action.name)!;
+          if(!def.requiresConfirmation){
+            const {name,...args}=action;
+            const start=Date.now();
+            const result=await def.handler(args,ctx).catch((error:unknown)=>({ok:false,error:String(error)}));
+            recordToolResult(name,result.ok,result.error,Date.now()-start);
+            opts.onToolResult?.(name,args,result);
+            return {kind:'completed',value:result.ok?'Browser request sent. The result is unverified.':'The browser request failed.'};
+          }
+        }
+      }
       if (toolCalls.length === 0) {
         if (toolsUnsupported && opts.remote) {
           return {kind:"completed",value:stripToolError(
