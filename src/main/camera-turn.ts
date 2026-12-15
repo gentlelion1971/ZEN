@@ -9,7 +9,7 @@ export class CameraTurn {
   private pending?:Capture;
   remember(base64:string,result:VisionResult,durationMs:number,now=Date.now()){
     const id=randomUUID();
-    const ocr=result.visionRefused;
+    const ocr=result.visionRefused||!result.description.trim();
     const answer=ocr ? (result.ocrText.trim()
       ? 'I could only extract text from this photo using OCR. It may contain errors.\n\n'+result.ocrText.trim()
       : 'I could not read this photo. Try a clearer, closer shot.') : result.description.trim();

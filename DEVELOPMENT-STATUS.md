@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Lane C · browser binding and photo regression checkpoint
+
+Independent draft PR #2, prior head e1a3030, common base 1dcc71ab, inspected integration 9cd566b3 (12 ahead / 8 behind before this patch). Shared homepage binding now survives both native proposal and downstream dispatch validation without accepting alternate URLs or browsers. Conflicting photo shortcuts defer to scoped planning. Conflicting final analysis/translation flags fail safely. Structured vision transcription preserves short literal text and rejects incomplete output; blank camera descriptions yield a labeled unreadable receipt instead of a missing capture. Added focused fixture regressions. No shared kernel or MCP transport edits.
+
+CI 49446809860: Windows and macOS passed. Ubuntu packaging detected SQLite ABI 127 vs 136, rebuilt, and reported SQLite ABI OK; actual failure was scripts/test-packaged-turn.mjs:69 (4 requests vs 2). Shared fast-response capability schema excludes identity mode while the fixture sends identity first; coordinate with lane A. Do not waive this assertion or claim the Linux gate passed. New regression tests await normal CI; no live Windows/Ollama/camera claims. No paid services or merge.
+
 ## ChatGPT browser research repair — independent PR #2
 
 The owner confirmed the existing INSTALL-ZEN.cmd worked on the Windows test PC. The installed UI then reached document reasoning for an image problem (accuracy unverified), but the request "can you go online to check new deepseek models" stopped at an UnrequestedBrowser gate without running a tool. The displayed preview.1 version does not identify the exact installed SHA.

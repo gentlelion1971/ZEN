@@ -149,8 +149,11 @@ export async function currentPhotoOperation(base:string,model:string,current:str
   const destination=translationArguments(current).language;
   const quoted=choice.language.trim();
   if(quoted&&!current.toLowerCase().includes(quoted.toLowerCase()))return;
-  const translate=choice.operation!=='extract'||!!destination;
-  if(!translate&&quoted)return;
+  const translate=choice.operation!=='extract';
+  // A conflicting extraction shortcut must not silently change the goal.
+  // Delegate to scoped planning when the proposed extraction conflicts with
+  // a supplied translation destination.
+  if(!translate&&(quoted||destination))return;
   const language=destination||targetLanguageValue(quoted)||(!quoted?targetLanguageValue(preference):undefined);
   if(translate&&!language){
     if(quoted)return;
@@ -241,6 +244,8 @@ export async function semanticPlan(base:string,model:string,current:string,previ
     // Reading the image is a prerequisite, not the final operation when
     // the model has also selected a translation destination.
     const destination=translationArguments(current).language;
+    if((details.kind==='vision'||details.kind==='chat')&&details.translateText===true)
+      throw new SourceSelectionError('The photo analysis and translation choices conflict.');
     if(details.translateText===true || (destination && details.kind==='translate'))details.kind='translate';
     else if(details.translateText===false && details.kind==='translate')details.kind=details.extractText?'file':'vision';
     // The final scoped decision supersedes a provisional translation label.

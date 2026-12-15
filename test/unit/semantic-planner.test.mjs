@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
 import {buildContentRegistry} from '../../dist/main/content-registry.js';
 import {browserRequest} from '../../dist/main/native-action.js';
+import {validateBrowserArguments} from '../../dist/main/browser-launch.js';
 import {publicSearchTarget} from '../../dist/main/browser-search.js';
 const signal=new AbortController().signal;
 const plan={kind:'translate',effort:'normal',sourceRef:'current-message',language:'Chinese'};
@@ -109,4 +110,38 @@ test('visible public search uses a host-generated provider URL and current-reque
   assert.throws(()=>publicSearchTarget('invented query',request),/could not be bound/);
   assert.throws(()=>publicSearchTarget('https://example.org','search https://example.org'),/could not be bound/);
   assert.throws(()=>publicSearchTarget('account 123456789','search account 123456789'),/could not be bound/);
+});
+
+test('named homepage binding survives the downstream browser dispatch guard',()=>{
+  const request='Open Amazon.com in Microsoft Edge';
+  const action=browserRequest({operation:'visit',site:'Amazon.com',application:'Microsoft Edge'},request);
+  assert.equal(action.target,'https://www.amazon.com/');
+  assert.doesNotThrow(()=>validateBrowserArguments(request,action.application,action.target));
+  for(const wrong of ['https://www.google.com/','http://www.amazon.com/','https://www.amazon.com/private']){
+    assert.throws(()=>validateBrowserArguments(request,action.application,wrong));
+  }
+  assert.throws(()=>validateBrowserArguments(request,'default-browser',action.target));
+  assert.throws(()=>validateBrowserArguments('Open Amazon.com or google.com','default-browser',action.target));
+  assert.throws(()=>validateBrowserArguments('Open amazon.com.example.org','default-browser',action.target));
+  assert.throws(()=>validateBrowserArguments('Open amazon.com and https://example.org','default-browser',action.target));
+  const exact='https://example.org/Path?x=MixedCase#Part';
+  assert.doesNotThrow(()=>validateBrowserArguments('Open '+exact,'default-browser',exact));
+  assert.throws(()=>validateBrowserArguments('Open '+exact,'default-browser',exact.toLowerCase()));
+});
+
+test('photo shortcut delegates inconsistent extraction and translation choices',async()=>{
+  const request='Extract this and translate into Chinese';
+  const registry=buildContentRegistry([],{id:'now',role:'user',content:request,attachments:[{filename:'page.jpg',storedPath:'chat-attachments/test/page.jpg',mimeType:'image/jpeg',kind:'image'}]},request);
+  const old=globalThis.fetch;
+  const reply=value=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(value)}}));
+  try{
+    globalThis.fetch=async()=>reply({operation:'extract',language:''});
+    assert.equal(await currentPhotoOperation('http://localhost','mock',request,registry,'',signal),undefined);
+    globalThis.fetch=async()=>reply({operation:'extract_and_translate',language:'Chinese'});
+    const plan=await currentPhotoOperation('http://localhost','mock',request,registry,'',signal);
+    assert.equal(plan.kind,'translate');
+    assert.equal(plan.language,'Chinese');
+    assert.equal(plan.extractText,true);
+    assert.equal(plan.translateText,true);
+  }finally{globalThis.fetch=old;}
 });
