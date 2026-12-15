@@ -6,7 +6,7 @@ import {boundSearch,publicSearchTarget,searchSite} from '../browser-search.js';
 
 import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
-import {BrowserSession} from '../browser-session.js';
+import {BrowserSession,createScopedBrowserSession} from '../browser-session.js';
 import {navigateVisible} from '../browser-mcp.js';
 import {validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
 import {systemBrowserSpecs} from '../browser-setup.js';
@@ -477,14 +477,7 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
     const browser=await chromium.launch({channel:spec.channel,headless:false,chromiumSandbox:true,timeout:15000});
     try{
       ctx.signal?.throwIfAborted();
-      const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
-      await context.route('**/*',route=>{
-        const req=route.request();
-        const allowed=['GET','HEAD'].includes(req.method())&&new URL(req.url()).origin===target.origin;
-        return allowed?route.continue():route.abort();
-      });
-      await context.routeWebSocket('**/*',socket=>socket.close());
-      session=new BrowserSession(ctx.browserChat,target.origin,spec.channel,browser,context);
+      session=await createScopedBrowserSession(ctx.browserChat,target.origin,spec.channel,browser);
     }catch(error){await browser.close().catch(()=>{});throw error;}
   }
   const close=()=>session.close();
@@ -511,7 +504,7 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
     }
     const data=query?await searchSite(session,query,ctx.onProgress):landing;
     session.finish();
-    return data;
+    return {...data,browser:spec.label};
   }catch(error){session.close();throw error;}
   finally{ctx.signal?.removeEventListener('abort',close);}
 }
@@ -520,19 +513,21 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read the current viewport or scroll one screen up or down. Inspect a visible link card using a ref from the most recent read. Use next for the declared next results page only when comparing multiple listings. Use previous to return to the last verified results page in this search. No arbitrary clicks or form submission. Use fresh refs after each observation.',
-    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous']},ref:{type:'string'}},additionalProperties:false},
+    description:'Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
-      if(typeof action!=='string'||!['read','up','down','inspect','next','previous'].includes(action)||
-         (action==='inspect'?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
-         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>k!=='action'&&k!=='ref'))
-        return {ok:false,error:'This turn cannot read the browser page.'};
+      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','open_listing','return_listing'].includes(action)||
+         (['inspect','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
+         (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:args.query!==undefined)||
+         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query'].includes(k)))
+        return {ok:false,error:'This turn cannot access the requested browser action.'};
       try{
-        ctx.onProgress?.(action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
-        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined)};
-      }catch{return {ok:false,error:'The page changed or is no longer available.'};}
+        const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,''):undefined;
+        ctx.onProgress?.(action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};
+      }catch{return {ok:false,error:'The page, reference or requested action could not be verified.'};}
     }
   };
 }

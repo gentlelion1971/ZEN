@@ -58,7 +58,7 @@ export class ActionEvidence {
     }
     const index = this.remaining.indexOf(effect);
     if (index >= 0) this.remaining.splice(index, 1);
-    if (!denied && (data?.verified || data?.outcomeVerified || data?.navigationVerified)) this.verified.push(effect);
+    if (!denied && (data?.verified===true || data?.outcomeVerified===true || data?.navigationVerified===true)) this.verified.push(effect);
     else this.unverified.push(effect);
   }
   fail() { this.failures++; }

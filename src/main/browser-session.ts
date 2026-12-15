@@ -1,5 +1,5 @@
 import {navigateVisible} from './browser-mcp.js';
-import {nextResults} from './browser-search.js';
+import {nextResults,searchSite} from './browser-search.js';
 import {productObservations} from './product-observations.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
@@ -22,6 +22,22 @@ export function closeBrowsers(chat?:string){
   for(const session of sessions.values())if(chat===undefined||session.chat===chat)session.close();
 }
 
+// Shared by the production visible browser and disposable fixture. Never
+// allow downloads, service workers, sockets or external-origin requests.
+export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
+  const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
+  try{
+    await context.route('**/*',route=>{
+      const request=route.request();
+      const url=new URL(request.url());
+      return ['GET','HEAD'].includes(request.method())&&url.origin===origin&&!url.username&&!url.password
+        ?route.continue():route.abort();
+    });
+    await context.routeWebSocket('**/*',socket=>socket.close());
+    return new BrowserSession(chat,origin,channel,browser,context);
+  }catch(error){await context.close().catch(()=>{});throw error;}
+}
+
 export class BrowserSession {
   readonly id=randomUUID();
   mode:Mode='running';
@@ -29,13 +45,16 @@ export class BrowserSession {
   private wake?:()=>void;
   private timer?:NodeJS.Timeout;
   private busy=true;
+  private inFlight=false;
+  private manualPending=false;
   private verifiedUrl?:string;
   private results=new Set<string>();
   coverage(){
     return {distinctPages:this.results.size,scope:'Observed pages only. Up to five structured offers per page. No guarantee of complete coverage.'};
   }
   private previousResults:string[]=[];
-  beginResults(){this.results.clear();this.previousResults=[];}
+  private listingReturn?:string;
+  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;}
   private async paginate(expected:string,back:boolean){
     if(!back){
       const result=await nextResults(this,expected);
@@ -56,7 +75,7 @@ export class BrowserSession {
     return {...result,canReturn:this.previousResults.length>0};
   }
   private references=new Map<string,{index:number;label:string;href:string}>();
-  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string){
+  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string){
     const session=sessions.get(chat);
     if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
       throw Error('The browser is no longer available for this request.');
@@ -68,6 +87,53 @@ export class BrowserSession {
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
+      if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing'].includes(action))
+        throw Error('Unsupported page action.');
+      if(action==='search'||action==='open_listing'||action==='return_listing'){
+        const revision=await session.checkpoint();
+        const pages=session.context.pages();
+        const page=pages[0];
+        if(pages.length!==1||!page||page.url()!==expected)throw Error('The active browser page changed.');
+        if(action==='search'){
+          if(!phrase)throw Error('A bound current-request search phrase is required.');
+          session.references.clear();
+          return await searchSite(session,phrase);
+        }
+        if(action==='return_listing'){
+          const target=session.listingReturn;
+          if(!target||!session.results.has(target))throw Error('No verified listing return page.');
+          session.references.clear();
+          const result=await navigateVisible(session.context,target,session.signal,session);
+          session.listingReturn=undefined;
+          return {...result,returnedToResults:true};
+        }
+        // Only follow an observed product link that still matches the live
+        // anchor and structured offer. Do not execute page event handlers,
+        // click arbitrary buttons, submit forms or carry URL parameters.
+        if(session.listingReturn)throw Error('Return to results before opening another listing.');
+        const selected=reference?session.references.get(reference):undefined;
+        session.references.clear();
+        if(!selected)throw Error('Stale page reference.');
+        const target=new URL(selected.href);
+        if(target.origin!==session.origin||target.username||target.password||target.search||target.hash||target.href===expected)
+          throw Error('Not a supported read-only listing address.');
+        const matched=await page.evaluate(({address,selected})=>{
+          if(location.href!==address)return false;
+          const link=document.links[selected.index];
+          if(!(link instanceof HTMLAnchorElement)||link.href!==selected.href||link.hasAttribute('download')||
+             link.innerText.trim().replace(/\s+/g,' ').slice(0,120)!==selected.label)return false;
+          const rect=link.getBoundingClientRect();
+          return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth&&
+            getComputedStyle(link).visibility==='visible';
+        },{address:expected,selected});
+        const offers=await productObservations(page);
+        if(!matched||!offers.some(offer=>offer.url===target.href)||revision!==await session.checkpoint()||
+           page.url()!==expected||session.context.pages().length!==1)
+          throw Error('The selected product listing could not be verified.');
+        const result=await navigateVisible(session.context,target.href,session.signal,session);
+        session.listingReturn=expected;
+        return {...result,openedListing:true,canReturnToResults:true};
+      }
       if(action==='next'||action==='previous'){
         session.references.clear();
         try{return await session.paginate(expected,action==='previous');}
@@ -85,12 +151,12 @@ export class BrowserSession {
       const page=activePage();
       let moved=false;
       if(action==='down'||action==='up'){
-        moved=await page.evaluate(({address,direction})=>{
+        moved=await session.perform(revision,()=>page.evaluate(({address,direction})=>{
           if(location.href!==address)throw Error('Page changed.');
           const before=scrollY;
           window.scrollBy({top:direction*Math.floor(innerHeight*.8),behavior:'instant'});
           return before!==scrollY;
-        },{address:expected,direction:action==='down'?1:-1});
+        },{address:expected,direction:action==='down'?1:-1}));
       }
       return await session.observe(async()=>{
         if(page!==activePage())throw Error('The active page changed.');
@@ -131,7 +197,7 @@ export class BrowserSession {
           return {title:document.title.slice(0,160),text:text.slice(0,2000),anchors,
             atTop:scrollY<=0,atBottom:scrollY+innerHeight>=document.documentElement.scrollHeight-1};
         },{address:expected,selected});
-        const listedOffers=action==='read'?await productObservations(page):undefined;
+        const listedOffers=await productObservations(page);
         if(page!==activePage())throw Error('The page changed during inspection.');
         const {anchors,...result}=view;
         session.references.clear();
@@ -139,10 +205,15 @@ export class BrowserSession {
         const links=anchors.map((anchor,index)=>{
           const ref=prefix+'-'+index;
           session.references.set(ref,anchor);
-          return {ref,label:anchor.label};
+          return {ref,label:anchor.label,listing:listedOffers.some(offer=>offer.url===anchor.href)};
         });
-        return {...result,links,moved,listedOffers,coverage:session.coverage()};
+        return {...result,links,moved,listedOffers,canReturnToResults:!!session.listingReturn,coverage:session.coverage()};
       });
+    }catch(error){
+      // A failed mutation may have navigated away. Do not retain a session
+      // whose verified page no longer describes the actual active page.
+      if(!session.signal.aborted&&(session.context.pages().length!==1||session.context.pages()[0]?.url()!==session.verifiedUrl))session.close();
+      throw error;
     }finally{
       signal?.removeEventListener('abort',stop);
       if(!session.signal.aborted)session.finish();
@@ -179,10 +250,14 @@ export class BrowserSession {
   control(command:'pause'|'manual'|'resume'){
     if(this.signal.aborted)return;
     if(command==='manual'){
-      this.mode='manual';
-      void this.context.pages()[0]?.bringToFront().catch(()=>{});
+      // Do not hand the window to the user while a previously dispatched
+      // browser mutation is still settling. No further mutations may start.
+      this.manualPending=this.inFlight;
+      this.mode=this.inFlight?'paused':'manual';
+      if(!this.inFlight)void this.context.pages()[0]?.bringToFront().catch(()=>{});
     }else if(command==='pause'&&this.mode==='running')this.mode='paused';
     else if(command==='resume'&&(this.mode==='manual'||this.mode==='paused')){
+      this.manualPending=false;
       this.mode=this.busy?'running':'idle';
       this.wake?.();
     }else return;
@@ -198,6 +273,25 @@ export class BrowserSession {
     }
     this.signal.throwIfAborted();
     return this.revision;
+  }
+  async perform<T>(revision:number,action:()=>Promise<T>):Promise<T>{
+    this.signal.throwIfAborted();
+    if(this.inFlight||this.mode!=='running'||revision!==this.revision)
+      throw Error('Browser control changed before execution.');
+    this.inFlight=true;
+    try{
+      const result=await action();
+      this.signal.throwIfAborted();
+      return result;
+    }finally{
+      this.inFlight=false;
+      if(this.manualPending&&!this.signal.aborted){
+        this.manualPending=false;
+        this.mode='manual';
+        void this.context.pages()[0]?.bringToFront().catch(()=>{});
+        this.changed();
+      }
+    }
   }
   async observe<T>(read:()=>Promise<T>){
     for(;;){
