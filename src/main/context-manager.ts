@@ -138,7 +138,9 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
     };
     // Preserve the original request and most recent correction before
     // retaining lengthy intermediate explanations. Never mutate the archive.
-    for(const m of history)if(m.role==='assistant')m.content=shorten(m.content);
+    for(const m of history)if(m.role==='assistant'){
+      m.content=limit>=128&&m.content.length>limit?referenceExcerpt(m.content,limit):shorten(m.content);
+    }
     if(Buffer.byteLength(encode())<=budget)break;
     if(limit<=256){
       while(updates.length>1 && Buffer.byteLength(encode())>budget)updates.shift();
@@ -265,4 +267,18 @@ export function linkedExchange(pair:ReturnType<typeof adjacentExchange>,rows:Con
   const recalled=link.task.recallIds?.length?recentDiscussion(rows,task)[0]?.recalled?.slice(-2):undefined;
   if(!original&&!recalled?.length)return pair;
   return [{...pair[0],earlierContext:{original,corrections,recalled}},pair[1]];
+}
+
+
+// Preserve the linked user constraints and latest question before spending
+// remaining space on the previous answer. Never edit the source exchange.
+export function fitAdjacent<T extends {role:string;content:string}>(pair:T[],request:string,budget:number){
+  const fits=(adjacent:T[])=>Buffer.byteLength(JSON.stringify({adjacent,request}))<=budget;
+  if(fits(pair))return pair;
+  if(pair.length!==2||pair[0].role!=='user'||pair[1].role!=='assistant')return;
+  for(const limit of [1600,960,640,400,256,160]){
+    const answer=referenceExcerpt(pair[1].content,limit);
+    const candidate=[pair[0],{...pair[1],content:answer}];
+    if(fits(candidate))return candidate;
+  }
 }

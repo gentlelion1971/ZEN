@@ -545,6 +545,25 @@ export function stopQueuedSubmission(chatId:string,id:string){
 export function startSubmission(id:string){
   return getDb().prepare("UPDATE pending_submissions SET phase='running' WHERE message_id=? AND phase='queued'").run(id).changes===1;
 }
+// Early exits have no new plan in many cases. Never replace an unrelated
+// task or bind it to an arbitrary last message. Successful settlement is a no-op here.
+export function closeUnsettledTurn(chatId:string,id:string,reply?:string,stopped=false){
+  const db=getDb();
+  return db.transaction(()=>{
+    if(!db.prepare("DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'").run(chatId,id).changes)return false;
+    const saved=reply?addMessage(chatId,'assistant',reply):undefined;
+    const key='active-task:'+chatId;
+    let task;
+    try{task=JSON.parse(getSetting(key,''));}catch{return true;}
+    if(task?.status==='running'&&Array.isArray(task.requestIds)&&task.requestIds.at(-1)===id){
+      task.status=stopped?'stopped':'error';
+      task.failure=reply??(stopped?'Stopped before completion.':'Execution ended without a confirmed result.');
+      task.lastResultId=saved?.id;
+      setSetting(key,JSON.stringify(task));
+    }
+    return true;
+  })();
+}
 export function finishSubmission(id:string){
   return getDb().prepare('DELETE FROM pending_submissions WHERE message_id=?').run(id).changes===1;
 }

@@ -2386,20 +2386,21 @@ async function handleChatSend(
     try{
       if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
         const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
-        store.addMessage(chatId,'assistant',reply);
+        store.closeUnsettledTurn(chatId,userMessage.id,reply);
         sendToRenderer('agent:token',chatId,reply);
         sendToRenderer('agent:done',chatId);
         return;
       }
       if(selection()!==selected){
-        store.addMessage(chatId,'assistant','Model settings changed while waiting. This request was saved without executing.');
+        store.closeUnsettledTurn(chatId,userMessage.id,'Model settings changed while waiting. This request was saved without executing.');
         sendToRenderer('agent:done',chatId);
         return;
       }
       await executeChatSend(chatId,text,source,userMessage,count,captureId);
     } finally {
+      const stopped=abortControllers.get(chatId)?.signal.aborted;
       abortControllers.delete(chatId);
-      store.finishSubmission(userMessage.id);
+      store.closeUnsettledTurn(chatId,userMessage.id,undefined,stopped);
     }
   },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
   if(outcome!=='finished'){
@@ -2611,7 +2612,7 @@ async function executeChatSend(
             requestIds:[userMessage.id],sourceIds:[e.pendingPhoto.id],
             awaitingPhotoLanguage:{extractText:e.pendingPhoto.extractText}};
           store.settleTurn(chatId,userMessage.id,pending,'stopped',undefined,e.message);
-        }else store.addMessage(chatId,'assistant',e.message);
+        }else store.closeUnsettledTurn(chatId,userMessage.id,e.message);
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
         trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');

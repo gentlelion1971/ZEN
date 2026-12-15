@@ -6,6 +6,7 @@ export class TurnLane {
   private readonly run=pLimit(1);
   private readonly waiting=new Map<string,AbortController>();
   private active?:string;
+  private held=0;
   private controls=new Map<string,{id:string;paused:boolean;change:(paused:boolean)=>void}>();
   requestId(chat:string){return this.controls.get(chat)?.id;}
   setPaused(chat:string,id:string,paused:boolean){
@@ -28,7 +29,7 @@ export class TurnLane {
       for(const id of this.waiting.keys())if(id!==chat)this.publish(id,this.position(id));
     }catch{/* Renderer shutdown cannot affect execution ownership. */}
   }
-  get depth(){return Math.max(this.waiting.size+Number(!!this.active),this.run.activeCount+this.run.pendingCount);}
+  get depth(){return this.run.activeCount+this.run.pendingCount+this.held;}
   // Background workers share the same conservative model budget as chat.
   // Saturation returns control to the worker's non-model fallback.
   async withModel<T>(execute:()=>Promise<T>):Promise<T|null>{
@@ -79,8 +80,11 @@ export class TurnLane {
         });
         const result=await Promise.race([pending,cancelled]);
         if(result!=='held')return result;
-        if(control.paused)await Promise.race([new Promise<void>(resolve=>{wake=resolve;}),cancelled]);
-        wake=undefined;
+        if(control.paused){
+          this.held++;
+          try{await Promise.race([new Promise<void>(resolve=>{wake=resolve;}),cancelled]);}
+          finally{this.held--;wake=undefined;}
+        }
         if(controller.signal.aborted)return 'cancelled';
         this.waiting.delete(chat);
         this.waiting.set(chat,controller);

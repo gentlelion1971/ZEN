@@ -1,3 +1,4 @@
+import {fitAdjacent} from './context-manager.js';
 // ZEN: a tool-free semantic front desk. No action execution and no model-name guesses.
 export type FastIdentity = {appVersion:string; selectedModel:string};
 export type FastResponse = {answer:string; model:string; elapsedMs:number; linkedReply?:boolean; identity?:boolean; diagnostics?:boolean};
@@ -49,8 +50,8 @@ export async function fastResponse(base:string,model:string,request:string,langu
   const local=localBase(base);if(!local)return null;
   const started=performance.now();
   try {
-    const adjacent=capability?.adjacent;
-    if(adjacent && Buffer.byteLength(JSON.stringify({adjacent,request}))>contextLength-1100)return null;
+    const adjacent=capability?.adjacent&&fitAdjacent(capability.adjacent,request,contextLength-1100);
+    if(capability?.adjacent&&!adjacent)return null;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
     const response=await fetcher(local+'/api/chat',{
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',signal:deadline,
