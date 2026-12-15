@@ -495,6 +495,22 @@ function toMessageRow(r:Record<string,unknown>):MessageRow {
   };
 }
 
+// Never resurrect task state after a chat was deleted or a request settled.
+export function setRunningTurnSetting(chatId:string,requestId:string,key:string,value:string){
+  const db=getDb();
+  if(!['active-task:','conversation-language:','result-validation:'].some(prefix=>key===prefix+chatId))
+    throw Error('Invalid turn setting scope.');
+  db.transaction(()=>{
+    if(!db.prepare("SELECT 1 FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'").get(chatId,requestId))
+      throw Error('This request is no longer active.');
+    setSetting(key,value);
+  })();
+}
+export function updateRunningTask(chatId:string,requestId:string,task:import('./content-registry.js').ActiveTask){
+  if(task.requestIds.at(-1)!==requestId||task.status!=='running')throw Error('Invalid running task owner.');
+  setRunningTurnSetting(chatId,requestId,'active-task:'+chatId,JSON.stringify(task));
+}
+
 // Publish a direct answer, its context links and the submission receipt
 // together. A stale callback cannot attach output to a newer request.
 export function completeDirectTurn(chatId:string,requestId:string,content:string,task:import('./content-registry.js').ActiveTask){

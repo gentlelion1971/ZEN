@@ -1,4 +1,5 @@
 import {ResourceLane,TurnLane} from './turn-lane.js';
+import {TurnOwners,scopedToolSnapshot,closeScopedToolProvider} from './agent-lifecycle.js';
 import {browserState,browserControl,closeBrowsers,onBrowserState} from './browser-session.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
@@ -249,7 +250,7 @@ const pendingConfirmations = new Map<string, (approved: boolean) => void>();
 const turnLane:TurnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position,turnLane.requestId(chat)));
 const mailboxLane=new ResourceLane(2);
 let moving=false;
-const abortControllers = new Map<string, AbortController>();
+const abortControllers = new TurnOwners();
 
 // Background download of the camera's vision model (qwen2.5vl:3b). The
 // user must never have to download a model by hand: the manager starts
@@ -437,12 +438,7 @@ let lastImageSetupProgress: { detail: string; progress: number | null } | null =
 /** Last failure message already shown as a toast — a background retry
  *  that fails the same way must not toast again on every attempt. */
 let lastImageFailureNotified: string | null = null;
-/** Picture drawn by THIS turn (path + file, set on success). The
- *  model may still call image_generate afterwards — a second call in
- *  the same turn returns this picture instead of drawing again, so
- *  one picture request never draws twice. Reset at the start of
- *  every turn (v0.2.27). */
-let imageDrawnThisTurn: { path: string; filename: string; size: number } | null = null;
+// Image results and trace hooks belong to the executing turn, not the process.
 
 /** The last picture prompt drawn (v0.2.35): "draw again" / "再画一张"
  *  repeats it. Set on every draw attempt (even a not-ready one — a
@@ -458,7 +454,7 @@ const IMAGE_MODEL_DISPLAY_NAME = 'Stable Diffusion 1.5';
  *  the not-ready path — finds it waiting. The panel must show each
  *  step WHILE it happens, not only after the turn finishes, so the
  *  callbacks fire at the real points inside requestImageGeneration.
- *  Set per turn (like imageDrawnThisTurn above): the turn handler
+ *  Set per turn: the turn handler
  *  installs the hooks for its chat right after creating the trace,
  *  and requestImageGeneration — called from the pre-turn draw, the
  *  fallback draw, and the image_generate tool — reads them. A hook
@@ -473,7 +469,7 @@ export interface ImageDrawModelHooks {
    *  Ollama models still in VRAM right now. */
   onImageModelWaiting?: (decision: ImageNotReadyDecision, loadedModels: string[]) => void;
 }
-let currentImageModelHooks: ImageDrawModelHooks | null = null;
+
 
 /** Start the picture-model download manager on its own (v0.2.32):
  *  the model download runs INDEPENDENTLY of the engine check — a
@@ -728,13 +724,8 @@ function imageSetupStatusSnapshot(): {
  *  once with the live progress (never blocks a turn on a multi-GB
  *  download). When ready it unloads the Ollama models first (VRAM),
  *  draws with the sidecar, and saves the PNG to ZEN Files. */
-async function requestImageGeneration(prompt: string): Promise<ImageGenerationOutcome> {
-  // v0.2.35: remember the prompt for "draw again" — set on every
-  // attempt, even a not-ready one, so a retry draws the same picture.
-
-  if (imageDrawnThisTurn) {
-    return { ok: true, ...imageDrawnThisTurn };
-  }
+async function requestImageGeneration(prompt: string, hooks:ImageDrawModelHooks, signal:AbortSignal): Promise<ImageGenerationOutcome> {
+  signal.throwIfAborted();
   if (imageSetupState === 'failed') {
     // A failed setup is not "still setting up": the caller prints the
     // real error. Retry in the background anyway, so fixing the cause
@@ -748,7 +739,7 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
     // which models are still loaded — a failed setup used to leave
     // the panel silent. The user-visible messages below are unchanged;
     // the decision is only used for the trace event.
-    currentImageModelHooks?.onImageModelWaiting?.(
+    hooks?.onImageModelWaiting?.(
       resolveImageNotReadyMessage({
         modelReady: imageModelReady(),
         engineOk: imagePackagesOk === true,
@@ -793,6 +784,7 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
   ensureImageModelPreprocessorMirror();
   const imageManager = getImageDownloadManager();
   await imageManager.recheck();
+  signal.throwIfAborted();
   const modelReadyNow = imageModelReady();
   if (imagePackagesOk !== true || !modelReadyNow) {
     if (imageSetupState !== 'setting-up') {
@@ -815,7 +807,7 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
     // which models are still loaded — the 2026-12-01 screenshot
     // showed a picture turn with TOOLS USED (0) and nothing
     // explaining why.
-    currentImageModelHooks?.onImageModelWaiting?.(notReady, await listLoadedOllamaModels());
+    hooks?.onImageModelWaiting?.(notReady, await listLoadedOllamaModels());
     // Engine is the only blocker (known broken, or never checked):
     // say so plainly instead of "still downloading", which would
     // hide the true model state.
@@ -842,9 +834,11 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
     // v0.2.35: both steps are trace events, live — the panel must
     // say which model was offloaded and which model was loaded for
     // this picture, while the draw runs.
+    signal.throwIfAborted();
     const stopped = await unloadOllamaModels();
-    if (stopped.length > 0) currentImageModelHooks?.onModelsUnloaded?.(stopped);
-    currentImageModelHooks?.onImageModelLoading?.();
+    signal.throwIfAborted();
+    if (stopped.length > 0) hooks?.onModelsUnloaded?.(stopped);
+    hooks?.onImageModelLoading?.();
     const saved = await imageSidecar.generate(prompt, outPath, { width: 512, height: 512, steps: 25 });
     let size = 0;
     try {
@@ -852,7 +846,7 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
     } catch {
       size = 0;
     }
-    imageDrawnThisTurn = { path: saved, filename: path.basename(saved), size };
+    if(size<=0)throw Error('The generated image file was empty or unavailable.');
     // v0.2.35: free the picture pipeline's video memory NOW, before
     // the caption call reloads the chat model — the ~4 GB pipeline
     // and the ~9 GB chat model do not fit together on a 12 GB card,
@@ -865,6 +859,7 @@ async function requestImageGeneration(prompt: string): Promise<ImageGenerationOu
     // (or half-loaded) — free the memory anyway so the next chat
     // turn is not the one that pays for it. Best effort, never throws.
     await imageSidecar.release();
+    signal.throwIfAborted();
     const raw = e instanceof Error ? e.message : String(e ?? '');
     if (isImageMissingFileError(raw)) {
       // v0.2.33 — the 2026-11-29 19:02 failure: the model folder is
@@ -2384,6 +2379,7 @@ async function handleChatSend(
   const count=attachmentInputs.length;
   const outcome=await turnLane.submit(chatId,async()=>{
     if(!store.startSubmission(userMessage.id))return;
+    const controller=abortControllers.begin(chatId);
     try{
       if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
         const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
@@ -2397,11 +2393,24 @@ async function handleChatSend(
         sendToRenderer('agent:done',chatId);
         return;
       }
-      await executeChatSend(chatId,text,source,userMessage,count,captureId);
+      await executeChatSend(chatId,text,source,userMessage,count,controller,captureId);
+    } catch(error) {
+      if(!controller.signal.aborted)sendToRenderer('agent:error',chatId,error instanceof Error?error.message:String(error));
+      else sendToRenderer('agent:done',chatId);
     } finally {
-      const stopped=abortControllers.get(chatId)?.signal.aborted;
-      abortControllers.delete(chatId);
-      store.closeUnsettledTurn(chatId,userMessage.id,undefined,stopped);
+      // Keep ownership until persistence and trace cleanup have settled.
+      const stopped=controller.signal.aborted;
+      try{
+        store.closeUnsettledTurn(chatId,userMessage.id,stopped?'Stopped before completion. Your message was saved.':undefined,stopped);
+        const unfinished=runningTraces.get(chatId);
+        if(unfinished){
+          runningTraces.delete(chatId);
+          if(store.listChats(undefined,true).some(c=>c.id===chatId)){
+            const trace=traceFinish(unfinished,stopped?'stopped':'error',stopped?undefined:'Execution ended without a confirmed result.');
+            getTraceStore().recordTurn(trace);emitTrace(trace);
+          }
+        }
+      }finally{abortControllers.end(chatId,controller);}
     }
   },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
   if(outcome!=='finished'){
@@ -2411,9 +2420,10 @@ async function handleChatSend(
 }
 async function executeChatSend(
   chatId:string,text:string,source:'local'|'remote'|'wechat',
-  userMessage:store.MessageRow,attachmentCount:number,captureId?:string,
+  userMessage:store.MessageRow,attachmentCount:number,controller:AbortController,captureId?:string,
 ):Promise<void>{
   const turnStartedAt=Date.now();
+  controller.signal.throwIfAborted();
   startupProbe?.abort();
   const chats = store.listChats(undefined, true);
   const chat = chats.find((c) => c.id === chatId);
@@ -2449,10 +2459,7 @@ async function executeChatSend(
     resolved.entry.kind === 'local'
       ? `${model} (local Ollama model)`
       : `${model} (remote model: ${resolved.entry.label})`;
-  // The abort controller is created here, before the self-heal below,
-  // so a Stop press during a model download ends the turn quietly.
-  const controller = new AbortController();
-  abortControllers.set(chatId, controller);
+  // The caller owns the controller through execution and settlement.
   let healContext: string | null = null;
   // Orchestrator v1: pick the right tool/model for this turn and record
   // the choice. Thinking is OFF by default (v0.2.24) — the user enables
@@ -2489,7 +2496,8 @@ async function executeChatSend(
       if(chat.title==='New chat')store.renameChat(chatId,question.slice(0,48));
       const registry=buildContentRegistry([],{...userMessage,attachments:savedAttachments},question);
       const task=taskForPlan(undefined,{kind:'vision',goal:question},userMessage,registry.entries.filter(e=>e.type==='attachment'));
-      store.completeDirectTurn(chatId,userMessage.id,capture.answer,task);
+      controller.signal.throwIfAborted();
+      store.settleTurn(chatId,userMessage.id,task,capture.readable?'done':'error',capture.readable?undefined:'Camera content was unreadable.',capture.answer);
       let trace=newTurnTrace(userMessage.id,chatId,question,{kind:'vision',thinking:false,model:capture.model,reason:'Current camera capture'},turnStartedAt);
       trace.appVersion=app.getVersion();
       trace=traceAddTool(trace,{name:capture.ocr?'camera_ocr':'camera_vision',ok:capture.readable,ts:Date.now(),durationMs:capture.durationMs});
@@ -2498,7 +2506,6 @@ async function executeChatSend(
       sendToRenderer('agent:token',chatId,capture.answer);
       sendToRenderer('agent:done',chatId);
     } catch(e){sendToRenderer('agent:error',chatId,e instanceof Error?e.message:String(e));}
-    finally{abortControllers.delete(chatId);}
     return;
   }
   const preferredPlanner=store.getSetting('orchestrator-model','automatic');
@@ -2521,7 +2528,7 @@ async function executeChatSend(
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
         ? ()=>recentDiscussion(conversationRows(),previousTask) : undefined,
     });
-    if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
+    if(controller.signal.aborted){sendToRenderer('agent:done',chatId);return;}
     const direct=emptyComputerTurn && (proposal?.recent||proposal?.linkedReply||proposal?.move||proposal?.picture)
       ? null : proposal;
     if(direct?.picture){
@@ -2545,11 +2552,11 @@ async function executeChatSend(
           ? linkedChat(conversationRows(),previousTask)?.task : undefined;
         const directTask=taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]);
         if(direct.recallIds?.length){directTask.recallIds=direct.recallIds;directTask.recallOffsets=direct.recallOffsets;}
+        controller.signal.throwIfAborted();
         store.completeDirectTurn(chatId,userMessage.id,direct.answer,directTask);
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
       } catch(e){sendToRenderer('agent:error',chatId,String(e));}
-      finally{abortControllers.delete(chatId);}
       return;
     }
   }
@@ -2602,18 +2609,19 @@ async function executeChatSend(
     semantic = directPlan ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
+    controller.signal.throwIfAborted();
     executionSources = resolveExecutionSources(semantic,{...registry,offered:registry.entries});
     planningLog.push(`Context scope: ${semantic.contextScope}; planner model: ${semantic.plannerModel}`);
     const linkedQuestion=source==='local' && !remote && semantic.kind==='chat' && semantic.intent==='question' &&
       semantic.contextScope==='recent' && !executionSources.length && !savedAttachments.length &&
       !!linkedChat(allPriorMessages,previousTask);
     activeTask = taskForPlan(previousTask,linkedQuestion?{...semantic,continuation:true}:semantic,userMessage,executionSources);
-    store.setSetting(taskKey,JSON.stringify(activeTask));
+    store.updateRunningTask(chatId,userMessage.id,activeTask);
     planningLog.push('Selected content: '+(executionSources.map(e=>`${e.ref} (${e.role}, ${e.attachment?.filename??'text'}, message ${e.messageId})`).join('; ')||'none'));
-    if (semantic.preference) { conversationLanguage = semantic.preference; store.setSetting(languageKey, conversationLanguage); }
+    if (semantic.preference) { conversationLanguage = semantic.preference; store.setRunningTurnSetting(chatId,userMessage.id,languageKey,conversationLanguage); }
   } catch(e) {
     if((e instanceof TranslationClarification || e instanceof UnrequestedBrowser) && !controller.signal.aborted){
-      try {
+      {
         if(source==='local'&&e instanceof TranslationClarification&&e.pendingPhoto){
           const pending:ActiveTask={kind:'translate',status:'stopped',goal:'Translate the attached image',
             requestIds:[userMessage.id],sourceIds:[e.pendingPhoto.id],
@@ -2626,7 +2634,7 @@ async function executeChatSend(
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,e.message);
         sendToRenderer('agent:done',chatId);
-      } finally { abortControllers.delete(chatId); }
+      }
       return;
     }
     const message = e instanceof Error?e.message:String(e);
@@ -2636,17 +2644,18 @@ async function executeChatSend(
     failedTrace = traceAddThinking(failedTrace, planningLog.join('\n'));
     failedTrace = traceFinish(failedTrace, controller.signal.aborted?'stopped':'error',message);
     getTraceStore().recordTurn(failedTrace); emitTrace(failedTrace);
-    abortControllers.delete(chatId); sendToRenderer('agent:error',chatId,message); return;
+     sendToRenderer('agent:error',chatId,message); return;
   }
   let selectedSkill: Skill | undefined;
   try { if(!directPlan && !semantic.nativeAction)selectedSkill=await chooseSkill(ollamaBaseUrl(),skillModel,readSkills(store.getSetting('personal-skills','[]')),text.slice(0,3000)+'\n'+text.slice(-1500),AbortSignal.any([controller.signal,AbortSignal.timeout(60000)])); } catch(e) { planningLog.push(`Skill selection unavailable: ${String(e)}`); }
+  controller.signal.throwIfAborted();
   if(selectedSkill) planningLog.push(`Skill selected: ${selectedSkill.name} v${selectedSkill.version}`);
   const selectedFiles = executionSources.flatMap(e=>e.attachment?[e.attachment]:[]);
   const selectedTextEntries = executionSources.filter(e=>e.type==='text');
   const documentRoute = ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
   const kind = semantic.kind;
   if(documentRoute || kind==='translate')remote=null;
-  if(kind==='computer'){remote=null;const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname)){abortControllers.delete(chatId);sendToRenderer('agent:error',chatId,'Computer operations require local Ollama.');return;}}
+  if(kind==='computer'){remote=null;const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname)){sendToRenderer('agent:error',chatId,'Computer operations require local Ollama.');return;}}
   // Legacy helpers are used only to extract parameters after semantic authorization.
   const legacy = ['chart','email'].includes(kind) ? routeChatTurn({text:semantic.instruction || text}) : null;
   const plan: import('./orchestrator.js').TaskPlan = {
@@ -2662,7 +2671,7 @@ async function executeChatSend(
       const source = selectedText(executionSources,semantic.instruction);
       if(!source || !semantic.language) throw new Error('Translation source or language missing');
       plan.translationRequest={sourceText:source,targetLanguage:semantic.language!,needsChunking:true};
-    } catch(e) { abortControllers.delete(chatId); sendToRenderer('agent:error',chatId,String(e)); return; }
+    } catch(e) {  sendToRenderer('agent:error',chatId,String(e)); return; }
   }
   if (semantic.nativeAction) {
     modelLabel = (semantic.plannerModel ?? skillModel) + ' (planner, native execution)';
@@ -2675,10 +2684,7 @@ async function executeChatSend(
     if (tag) { model = tag; modelLabel = tag + ' (semantic local selection)'; }
   }
   const think = plan.thinking;
-  // One picture per turn (v0.2.27): a picture drawn by an earlier turn
-  // must never satisfy this turn's image_generate call — the cache is
-  // per turn, so it resets here.
-  imageDrawnThisTurn = null;
+  // One image execution per explicitly authorized turn.
 
   // Save the user message first so its id exists, then store any files
   // sent with it (camera photo / upload) under that message's folder. A
@@ -2715,7 +2721,7 @@ async function executeChatSend(
   /** The picture draw's model hooks for THIS turn (v0.2.35): the
    *  draw unloads the chat model, loads the picture model, or finds
    *  it waiting — each step lands in the trace as it happens. */
-  currentImageModelHooks = {
+  const imageModelHooks:ImageDrawModelHooks = {
     onModelsUnloaded: (names) => {
       for (const name of names) {
         recordModelEvent({
@@ -2751,10 +2757,14 @@ async function executeChatSend(
   // (the description itself was produced by the renderer before the
   // turn started, so there is no later point to catch it at).
   let settled=false;
+  let pendingImageTask:ImageTask|undefined;
   const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string): void => {
     if(settled)return;
+    if(controller.signal.aborted && outcome==='done')outcome='stopped';
+    if(!reply&&createdFiles.length)reply=outcome==='stopped'?'Stopped after producing the attached files.':'Files produced before the turn ended.';
     activeTask=store.settleTurn(chatId,userMessage.id,activeTask,outcome,error,reply,id=>{
       attachCreatedFiles(id);
+      if(pendingImageTask)store.setSetting(imageTaskKey(chatId),JSON.stringify(pendingImageTask));
       if(source==='remote'&&reply&&outcome==='done')store.addNotification('chat_done',chat.title,reply.slice(0,200),chatId);
     });
     settled=true;
@@ -2802,7 +2812,7 @@ async function executeChatSend(
     const feedback=`${verdict.status.toUpperCase()}: ${verdict.feedback}`;
     const running=runningTraces.get(chatId);
     if(running){const updated=traceAddThinking(running,`\nResult Validator — ${feedback}\n`);runningTraces.set(chatId,updated);emitTrace(updated);}
-    try {store.setSetting(`result-validation:${chatId}`,verdict.status==='pass'?'':feedback);} catch(e) {logSetup(`Result validation feedback could not be saved: ${String(e)}`);}
+    try {store.setRunningTurnSetting(chatId,userMessage.id,`result-validation:${chatId}`,verdict.status==='pass'?'':feedback);} catch(e) {logSetup(`Result validation feedback could not be saved: ${String(e)}`);}
     if(verdict.status!=='pass')sendToRenderer('agent:notify','Result validation: '+verdict.status,verdict.feedback);
   };
   const attachCreatedFiles = (messageId: string) => {
@@ -2869,10 +2879,10 @@ async function executeChatSend(
   for(const detail of planningLog) recordTaskEvent(detail);
   const evidence = new ActionEvidence(semantic.requiredEffects);
   const saveReceipt=(receipt:ActionReceipt)=>{
-    if(kind!=='computer'&&kind!=='web')return;
-    activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),progress:evidence.snapshot()};
-    try{store.setSetting(taskKey,JSON.stringify(activeTask));}
-    catch{logSetup('Unable to save action progress.');}
+    activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
+      ...(kind==='computer'||kind==='web'?{progress:evidence.snapshot()}:{})};
+    // A failed receipt write must stop execution; do not replay an uncertain effect.
+    store.updateRunningTask(chatId,userMessage.id,activeTask);
   };
   const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult)=>{
       evidence.record(name, result);
@@ -2933,7 +2943,7 @@ async function executeChatSend(
       else answer = chinese ? '已发送操作请求，尚未验证结果。' : 'Sent the request to the operating system. The result is unverified.';
       const final=answer+(data?.matches?.length?'\n\n'+(chinese?'可能的应用：':'Possible applications:')+'\n'+data.matches.map(n=>'- '+n).join('\n'):'');
       if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic',final);}else finishTrace('stopped');
-      sendToRenderer('agent:done',chatId);abortControllers.delete(chatId);return;
+      sendToRenderer('agent:done',chatId);return;
     }
   }
   // Document processing is isolated from generic history and all external tools.
@@ -3059,7 +3069,7 @@ async function executeChatSend(
       await validateCompletedResult(final,{documentCoverage:{completed,total,failures}});
       finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model',final);sendToRenderer('agent:done',chatId);
     }catch(e){const message=String(e);emit(`\n\nDocument processing incomplete: ${message}`);finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
-    finally{abortControllers.delete(chatId);}return;
+    return;
   }
 
   // No image tool in the general executor. A scoped request is required here.
@@ -3082,7 +3092,7 @@ async function executeChatSend(
         sendToRenderer('agent:token',chatId,message);
       }
       finishTrace(controller.signal.aborted?'stopped':'error',message,'deterministic',controller.signal.aborted?undefined:message);
-      abortControllers.delete(chatId);
+      
       sendToRenderer('agent:done',chatId);
       return;
     }
@@ -3114,7 +3124,7 @@ async function executeChatSend(
           sendToRenderer('agent:token',chatId,message);
         }
         finishTrace('stopped',undefined,'deterministic',controller.signal.aborted?undefined:message);
-        abortControllers.delete(chatId);
+        
         sendToRenderer('agent:done',chatId);
         return;
       }
@@ -3131,7 +3141,7 @@ async function executeChatSend(
           sendToRenderer('agent:token',chatId,message);
         }
         finishTrace(stopped?'stopped':'error',stopped?undefined:message,'deterministic',stopped?undefined:message);
-        abortControllers.delete(chatId);
+        
         sendToRenderer('agent:done',chatId);
         return;
       }
@@ -3146,7 +3156,7 @@ async function executeChatSend(
         noteImageFile({path:version.path,filename:path.basename(version.path),size:fs.statSync(version.path).size});
         imageOnlyAnswer = 'Here is the previously generated image. No new image was generated.';
       } else imageOnlyAnswer = 'That saved image is not available.';
-      if (imageTask) { imageTask.lastUserId = userMessage.id; store.setSetting(imageTaskKey(chatId), JSON.stringify(imageTask)); }
+      if (imageTask && version && fs.existsSync(version.path)) pendingImageTask={...imageTask,lastUserId:userMessage.id};
     } else {
     const drawingLine = 'Drawing your picture with the local image model…\n';
     sendToRenderer('agent:thinking', chatId, drawingLine);
@@ -3160,14 +3170,14 @@ async function executeChatSend(
       ? {...imageTask,revisions:[...imageTask.revisions],versions:[...imageTask.versions],prompt:imagePrompt,lastUserId:userMessage.id}
       : {original:imagePrompt,prompt:imagePrompt,revisions:[],versions:[],lastUserId:userMessage.id};
     if (follow?.revision) task.revisions.push(follow.revision);
-    const pre = await requestImageGeneration(imagePrompt);
+    const pre = await requestImageGeneration(imagePrompt,imageModelHooks,controller.signal);
     const decision = resolveImageTurn(pre);
     recordImageTrace(decision);
-    if (decision.file && !controller.signal.aborted) {
+    if (decision.file) {
       noteImageFile(decision.file);
       task.versions.push({messageId:userMessage.id,path:decision.file.path,prompt:imagePrompt});
-      store.setSetting(imageTaskKey(chatId), JSON.stringify(task));
-      imageOnlyAnswer = (follow ? 'A new image was regenerated using the previous requirements and your revisions. ' : 'The image file was generated and is attached. ') + 'Its visual content has not been independently verified.';
+      pendingImageTask=task;
+      imageOnlyAnswer = controller.signal.aborted?'Stopped after an image file was generated. Its visual content has not been independently verified.':(follow ? 'A new image was regenerated using the previous requirements and your revisions. ' : 'The image file was generated and is attached. ') + 'Its visual content has not been independently verified.';
     } else {
       imageOnlyAnswer = decision.answerText ?? 'I could not draw the picture.';
     }
@@ -3208,7 +3218,7 @@ async function executeChatSend(
     const incomplete = imageOnlyAnswer !== null && !createdFiles.some(f=>f.mimeType.startsWith('image/'));
     finishTrace(incomplete ? 'error' : 'done', incomplete ? 'No image produced' : undefined, 'deterministic',earlyAnswer);
     sendToRenderer('agent:done', chatId);
-    abortControllers.delete(chatId);
+    
 
     return;
   }
@@ -3374,7 +3384,7 @@ async function executeChatSend(
 
       finishTrace('done', undefined, 'model',translation);
       sendToRenderer('agent:done', chatId);
-      abortControllers.delete(chatId);
+      
 
       return;
     } catch (e) {
@@ -3382,12 +3392,12 @@ async function executeChatSend(
       if (controller.signal.aborted) {
         finishTrace('stopped',undefined,undefined,partial);
         sendToRenderer('agent:done', chatId);
-        abortControllers.delete(chatId);
+        
         return;
       }
       const message = e instanceof Error ? e.message : String(e);
       finishTrace('error', message,undefined,partial); sendToRenderer('agent:error', chatId, message);
-      abortControllers.delete(chatId);  return;
+        return;
     }
   }
   // Price history (v0.2.24, deterministic in v0.2.26): for a stock
@@ -3627,7 +3637,13 @@ async function executeChatSend(
     let recoveredBrowser:string|undefined;
     let browserOutcome:string|undefined;
     const chineseAction=/chinese|zh|中文/i.test(conversationLanguage);
+    controller.signal.throwIfAborted();
+    const scoped=scopedToolSnapshot(chat.projectId,source==='local'&&!remote&&resolved.entry.kind==='local'&&!!localBase(ollamaBaseUrl()),
+      [...ALL_TOOLS.map(t=>t.name),'zen_select_tools','web_current_page']);
+    const scopedNames=new Set(scoped.tools.map(t=>t.name));
     const answer = await runAgentTurn({
+      requestId:userMessage.id,
+      refreshTool:tool=>scopedNames.has(tool.name)?scoped.resolve(tool.name):tool,
       model,
       think,
       remote,
@@ -3659,7 +3675,7 @@ async function executeChatSend(
       },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer') ? text : undefined,
-      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS]:ALL_TOOLS) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
+      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
         .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))).map(visibleHome),
       onToken: (token) => {
@@ -3727,12 +3743,12 @@ async function executeChatSend(
             : 'I asked Windows to launch the browser. I could not verify that it opened.';
         }
         recordEvidence(name,result);
-        if(name==='computer_search_files'){try{activeTask=noteFileSearch(activeTask,args,result);store.setSetting(taskKey,JSON.stringify(activeTask));}catch(e){logSetup('Search state could not be saved: '+String(e));}}
+        if(name==='computer_search_files'){activeTask=noteFileSearch(activeTask,args,result);store.updateRunningTask(chatId,userMessage.id,activeTask);}
       },
       onTraceEvent: (event) => {
         if(!event.ok){
           evidence.fail();
-          const known=event.name==='web_current_page'||ALL_TOOLS.some(tool=>tool.name===event.name);
+          const known=event.name==='web_current_page'||scopedNames.has(event.name)||ALL_TOOLS.some(tool=>tool.name===event.name);
           saveReceipt({tool:known?event.name:'unknown',outcome:'failed'});
         }
         const running = runningTraces.get(chatId);
@@ -3830,9 +3846,6 @@ async function executeChatSend(
     }
     finishTrace('error', traceError);
     sendToRenderer('agent:error', chatId, message);
-  } finally {
-    abortControllers.delete(chatId);
-
   }
 }
 
@@ -4061,6 +4074,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   closeBrowsers();
   appQuitting = true;
+  abortControllers.cancelAll();
+  void closeScopedToolProvider().catch(()=>logSetup('Scoped tool provider close failed.'));
   turnLane.stop();
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();

@@ -79,3 +79,6 @@ test('explicit document language is host-bound and a late response after Stop is
   assert.equal(await proposeSpecialist('http://localhost','local',request,registry,binding,controller.signal,
     async()=>{controller.abort();return specialistResponse(value)}),undefined);
 });
+
+// Include the shared lifecycle regressions in the existing Windows CI suite.
+import './agent-lifecycle.test.mjs';
