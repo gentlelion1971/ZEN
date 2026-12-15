@@ -1,6 +1,6 @@
 // Atomic, process-local admission. Budgets are conservative caller estimates,
 // not hardware measurements or guarantees about other processes.
-export const resourceKeys = ['cpuSlots', 'ramMiB', 'gpuSlots', 'vramMiB', 'modelSlots'] as const;
+export const resourceKeys = Object.freeze(['cpuSlots', 'ramMiB', 'gpuSlots', 'vramMiB', 'modelSlots'] as const);
 export type ResourceKey = typeof resourceKeys[number];
 export type ResourceBudget = Readonly<Record<ResourceKey, number>>;
 export interface ResourceRequest {
@@ -85,11 +85,11 @@ export class ResourceAdmission {
   }
   // Cancellation is cooperative after grant. Never reclaim a running lease
   // until its actual work and cleanup have settled.
-  async run<T>(request: ResourceRequest, execute: (lease: ResourceLease) => T | Promise<T>): Promise<T> {
+  async run<T>(request: ResourceRequest, execute: (lease: Omit<ResourceLease, 'release'>) => T | Promise<T>): Promise<T> {
     const lease = await this.acquire(request);
     try {
       lease.signal?.throwIfAborted();
-      return await execute(lease);
+      return await execute(Object.freeze({owner: lease.owner, resources: lease.resources, signal: lease.signal}));
     } finally { lease.release(); }
   }
   private drain(): void {
