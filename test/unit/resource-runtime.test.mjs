@@ -97,3 +97,26 @@ test('scheduler web watch holds lease until close; stop suppresses late receipt 
     const closing=next.shutdown();assert.ok(signal.aborted);jobHold.resolve();await closing;assert.equal(next.isBusy(),false);
   }finally{hook.deregister();delete globalThis[key];}
 });
+
+test('idle-only budget refresh never replaces an active allocator',async()=>{
+  const runtime=new ResourceRuntime({...budget,gpuSlots:0,vramMiB:0}),hold=deferred(),entered=deferred();
+  const work=runtime.run({owner:'active',kind:'model'},async()=>{entered.resolve();await hold.promise;});await entered.promise;
+  assert.equal(runtime.refreshBudget(budget),false);assert.equal(runtime.snapshot().budget.gpuSlots,0);
+  hold.resolve();await work;assert.equal(runtime.refreshBudget(budget),true);
+  assert.equal(await runtime.run({owner:'gpu',kind:'gpu'},()=>42),42);
+  await runtime.shutdown();assert.equal(runtime.refreshBudget(budget),false);
+});
+
+test('resumed turn returns to queue tail and low RAM refuses before execution',async()=>{
+  const runtime=new ResourceRuntime(budget),lane=new TurnLane(()=>{},runtime),hold=deferred(),entered=deferred(),order=[];
+  const first=lane.submit('first',async()=>{entered.resolve();await hold.promise;},()=>{});await entered.promise;
+  const b=lane.submit('b',async()=>{order.push('b');},()=>{},'b1');
+  const c=lane.submit('c',async()=>{order.push('c');},()=>{});
+  assert.ok(lane.setPaused('b','b1',true));assert.ok(lane.setPaused('b','b1',false));
+  assert.equal(lane.position('c'),1);assert.equal(lane.position('b'),2);
+  await tick();hold.resolve();await Promise.all([first,b,c]);assert.deepEqual(order,['c','b']);
+  const low=new TurnLane(()=>{},new ResourceRuntime({...budget,ramMiB:0}));
+  assert.equal(await low.submit('x',async()=>assert.fail('impossible work ran'),()=>{}),'full');
+  assert.equal(await low.withModel(async()=>assert.fail('impossible triage ran')),null);
+  assert.equal(low.depth,0);
+});
