@@ -73,17 +73,48 @@ export function createInstallWorkspace(dest,existing,io=fs,pathApi=path){
  }
  return {root,stage:pathApi.join(root,'stage'),backup:pathApi.join(root,'backup'),cache:pathApi.join(root,'cache')};
 }
+// lstat also recognizes dangling links, unlike existsSync.
+function entryStat(p){try{return fs.lstatSync(p);}catch(e){if(e.code==='ENOENT')return null;throw e;}}
+function preflightEntries(stage,dest,names){
+ const seen=new Set(),present=[];
+ for(const n of names){
+  if(typeof n!=='string'||!n||n==='.'||n==='..'||/[\\/:]/.test(n)||n!==path.basename(n)||n==='BACKUP-MANIFEST.json')
+   throw Error('Invalid managed entry');
+  const key=win?n.toLowerCase():n;
+  if(seen.has(key))throw Error('Duplicate managed entry');
+  seen.add(key);
+  const src=entryStat(path.join(stage,n)),dst=entryStat(path.join(dest,n));
+  if(!src)throw Error('Staged entry missing: '+n);
+  if(src.isSymbolicLink()||dst?.isSymbolicLink()||(!src.isFile()&&!src.isDirectory())||
+     (dst&&(!dst.isFile()&&!dst.isDirectory()||src.isDirectory()!==dst.isDirectory())))
+   throw Error('Unsafe managed entry or incompatible destination: '+n);
+  if(dst)present.push(n);
+ }
+ return present;
+}
 // All replaced files are moved into a same-volume backup before stage files are committed.
 // A failed rename rolls back the files already changed. Unmanaged files are not touched.
 export function commitStage(stage,dest,backup,names,move=fs.renameSync,finalize=()=>{}){
  ensureDirectory(dest);ensureDirectory(backup);const saved=[],added=[];
  try{
   if(!emptyDir(backup)||fs.lstatSync(backup).isSymbolicLink())throw Error('Backup must be a new empty directory');
-  if(new Set(names).size!==names.length)throw Error('Duplicate managed entry');
-  for(const n of names){if(n!==path.basename(n)||n==='.'||n==='..')throw Error('Invalid managed entry');const dst=path.join(dest,n),src=path.join(stage,n);if(!exists(src))throw Error('Staged entry missing: '+n);if(exists(dst)){move(dst,path.join(backup,n));saved.push(n);}move(src,dst);added.push(n);}
+  const present=preflightEntries(stage,dest,names);
+  for(const n of names){const dst=path.join(dest,n),src=path.join(stage,n);
+   if(present.includes(n)){move(dst,path.join(backup,n));saved.push(n);}
+   move(src,dst);added.push(n);
+  }
   finalize(saved);
  }
- catch(e){const failures=[];for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){failures.push(String(x));}for(const n of saved.reverse())try{move(path.join(backup,n),path.join(dest,n));}catch(x){failures.push(String(x));}if(failures.length)throw Object.assign(Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`),{rollbackIncomplete:true});throw Object.assign(Error(String(e)),{rollbackComplete:true,cause:e});}
+ catch(e){
+  const failures=[],blocked=new Set();
+  for(const n of added.reverse())try{move(path.join(dest,n),path.join(stage,n));}catch(x){blocked.add(n);failures.push(String(x));}
+  for(const n of saved.reverse())try{
+   if(blocked.has(n)||entryStat(path.join(dest,n)))throw Error('Refusing to overwrite surviving entry during rollback: '+n);
+   move(path.join(backup,n),path.join(dest,n));
+  }catch(x){failures.push(String(x));}
+  if(failures.length)throw Object.assign(Error(`${e}; rollback incomplete, recover from ${backup}: ${failures.join('; ')}`),{rollbackIncomplete:true});
+  throw Object.assign(Error(String(e)),{rollbackComplete:true,cause:e});
+ }
 }
 // Keep the registry switch inside the rollback boundary. A failed disk write
 // must leave the old installation and registration usable together.
@@ -110,23 +141,78 @@ export function moveWithLockRecovery(from,to,dest,{move=fs.renameSync,release=di
   }
  }
 }
-export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile}) {
+// A single per-user pending receipt survives interruption before registration.
+// Never guess whether a partial upgrade is safe from folder names alone.
+export function pendingInstall(registryFile){
+ const file=registryFile+'.pending';
+ try{
+  const stat=entryStat(file);
+  if(!stat)return null;
+  if(!stat.isFile()||stat.isSymbolicLink())throw Error('Unsafe pending receipt');
+  const receipt=JSON.parse(fs.readFileSync(file,'utf8'));
+  if(receipt.schema!==1||typeof receipt.id!=='string'||typeof receipt.destination!=='string'||
+     typeof receipt.version!=='string'||typeof receipt.backup!=='string'||typeof receipt.stage!=='string'||
+     !Array.isArray(receipt.entries)||!Array.isArray(receipt.previousEntries))throw Error('Invalid pending receipt');
+  const current=json(registryFile);
+  let committed=false;
+  if(current?.transactionId===receipt.id&&current.version===receipt.version&&
+     current.path===receipt.destination&&current.backup===(receipt.previousVersion?receipt.backup:null)){
+   try{committed=pkgAt(receipt.destination).version===receipt.version&&
+       exists(path.join(receipt.destination,'dist','renderer','index.html'));}catch{}
+  }
+  return {file,status:committed?'committed':'interrupted',receipt};
+ }catch(error){return {file,status:'unreadable',reason:String(error)};}
+}
+function requireSettledInstall(registryFile,{clear=false}={}){
+ const pending=pendingInstall(registryFile);
+ if(!pending)return;
+ if(pending.status==='committed'){
+  if(clear)fs.unlinkSync(pending.file);
+  return;
+ }
+ throw Error('An interrupted installation requires recovery before another install. Preserve its files and inspect '+pending.file);
+}
+export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile,writeRegistration=writeRecord}) {
  if (!existing && exists(dest) && !emptyDir(dest))
   throw Object.assign(Error('Installation folder changed during staging'),{rollbackComplete:true});
+ const file=registryFile+'.pending';
+ let receipt;
+ try{
+  requireSettledInstall(registryFile,{clear:true});
+  if(existing&&pkgAt(dest).version!==existing)throw Error('Installed version changed during staging');
+  if(pkgAt(stage).version!==version||!exists(path.join(stage,'dist','renderer','index.html')))
+   throw Error('Staged version or renderer verification failed');
+  const previousEntries=preflightEntries(stage,dest,entries);
+  receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries};
+  // Exclusive creation prevents overwriting an unresolved receipt. Flush
+  // before moving any application files. A torn receipt fails closed.
+  fs.writeFileSync(file,JSON.stringify(receipt,null,2),{flag:'wx',mode:0o600,flush:true});
+ }catch(error){
+  if(!entryStat(file))throw Object.assign(Error(String(error)),{rollbackComplete:true,cause:error});
+  throw error;
+ }
  const move=win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync;
- commitStage(stage,dest,backup,entries,move,saved=>{
-  if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
-   throw Error('Installed version or renderer verification failed');
-  if (existing) {
-   if (pkgAt(backup).version !== existing || !saved.includes('package.json'))
-    throw Error('Rollback package verification failed');
-   writeRecord(path.join(backup,'BACKUP-MANIFEST.json'),{
-    destination:dest,previousVersion:existing,installedVersion:version,
-    entries:saved,createdAt:new Date().toISOString(),
-   });
-  }
-  writeRecord(registryFile,{path:dest,version,backup:existing?backup:null,log:logFile});
- });
+ try{
+  commitStage(stage,dest,backup,entries,move,saved=>{
+   if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
+    throw Error('Installed version or renderer verification failed');
+   if (existing) {
+    if (pkgAt(backup).version !== existing || !saved.includes('package.json'))
+     throw Error('Rollback package verification failed');
+    writeRecord(path.join(backup,'BACKUP-MANIFEST.json'),{
+     destination:dest,previousVersion:existing,installedVersion:version,
+     entries:saved,createdAt:new Date().toISOString(),
+    });
+   }
+   writeRegistration(registryFile,{path:dest,version,backup:existing?backup:null,log:logFile,transactionId:receipt.id});
+  });
+ }catch(error){
+  if(error.rollbackComplete)try{fs.unlinkSync(file);}catch{/* Keep unresolved receipt for review. */}
+  throw error;
+ }
+ // Registration is the commit point. A failed receipt cleanup must never
+ // roll back the application behind a successfully published registry.
+ try{fs.unlinkSync(file);}catch{/* Next locked install can clear committed receipt. */}
 }
 
 // Clean only the exact workspace created by this invocation. Keep evidence on
@@ -354,7 +440,12 @@ export async function prepareAndBuild({compatible,checkRuntime,repairDependencie
  await build();
 }
 async function main(){
- const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const hw=hardware();const registry=json(path.join(config,'installation.json'));const homeTarget=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'ZEN'):mac?path.join(os.homedir(),'Library','Application Support','ZENApp'):path.join(os.homedir(),'.local','opt','ZEN');
+ const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const registryFile=path.join(config,'installation.json');const pending=pendingInstall(registryFile);
+ if(pending&&pending.status!=='committed'){
+  if(args.includes('--plan')){console.log(JSON.stringify({recoveryRequired:true,pending},null,2));return;}
+  requireSettledInstall(registryFile);
+ }
+ const hw=hardware();const registry=json(registryFile);const homeTarget=win?path.join(process.env.LOCALAPPDATA||os.homedir(),'ZEN'):mac?path.join(os.homedir(),'Library','Application Support','ZENApp'):path.join(os.homedir(),'.local','opt','ZEN');
  const legacy=win?['D:\\ZEN',homeTarget,...hw.roots.map(r=>path.join(r,'ZEN'))]:['/opt/ZEN',homeTarget];
  if(!['win32','linux','darwin'].includes(hw.platform))throw Error('Unsupported platform.');
  const target=chooseDestination({explicit:arg('--destination'),registered:registry?.path,legacy,preferred:win?'D:\\ZEN':undefined,candidates:[homeTarget,...hw.roots.map(r=>path.join(r,'ZEN'))],sourcePath:source});const dest=target.path;
@@ -368,6 +459,8 @@ async function main(){
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
  const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
+  requireSettledInstall(registryFile,{clear:true});
+  if(JSON.stringify(json(registryFile))!==JSON.stringify(registry))throw Error('Installation registration changed during preflight; restart setup.');
   if(existing&&!win)await requestIdleShutdown(dest,existing);
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
   const names=managedEntries(source);for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
