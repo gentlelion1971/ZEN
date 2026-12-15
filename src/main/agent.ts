@@ -1,3 +1,4 @@
+import {toolEffect,type ActionEvidence} from './action-evidence.js';
 import {discoverName,localStepMessages,localToolCatalog} from './agent-context.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
@@ -135,6 +136,7 @@ export interface AgentRunOptions {
   allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
+  progress?:()=>ReturnType<ActionEvidence['snapshot']>;
   recoverBrowser?:()=>Promise<NativeAction|undefined>;
   model: string;
   /** Chat id, for the diagnostics log only (never sent to the model). */
@@ -208,6 +210,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let observations=0;
   const scopedLookup=!!opts.browserRequest&&/https?:\/\//i.test(opts.browserRequest);
   const failedCalls=new Set<string>();
+  const completedCalls=new Set<string>();
+  let lastRecovery=-1;
+  let recoveryCount=0;
+  let reminder:string|undefined;
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
   // tool arguments, message bodies, passwords or tokens). Before this, a
@@ -264,7 +270,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     },
     step: async () => {
       const visible=readingPage?(reader?toOllamaTools([reader]):[]):opts.remote?tools:catalog.current();
-      const context=opts.remote?messages:localStepMessages(opts.messages,messages,visible);
+      const input=reminder?[{role:'system' as const,content:reminder},...opts.messages]:opts.messages;
+      reminder=undefined;
+      const context=opts.remote?messages:localStepMessages(input,messages,visible);
       if(!context){
         const value='I stopped because this step exceeded the local context window. I could not verify completion.';
         opts.onToken(value);
@@ -316,6 +324,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
       }
       if (toolCalls.length === 0) {
+        const progress=opts.progress?.();
+        // One correction per newly verified prefix. A proposal or a
+        // discovery receipt alone never authorizes another action.
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&progress?.pending.length&&
+           !progress.failures&&!progress.unverified.length&&progress.verified.length>0&&
+           progress.verified.length>lastRecovery&&recoveryCount<2){
+          lastRecovery=progress.verified.length;
+          recoveryCount++;
+          reminder='The current task is incomplete. Verified effects: '+JSON.stringify(progress.verified)+
+            '. Pending effects: '+JSON.stringify(progress.pending)+
+            '. Continue only steps explicitly authorized by the current request. Never repeat finished steps. If blocked, explain what is missing.';
+          opts.onThinking?.('Checking remaining steps against verified tool results.\n');
+          return {kind:'continue'};
+        }
         if (toolsUnsupported && opts.remote) {
           return {kind:"completed",value:stripToolError(
             `${content}\n\nNote: ${opts.remote.label} does not support tool calling, so I answered without using tools — I could not check email, calendar, or files with this model. Pick a model that supports function calling to use tools.`,
@@ -361,6 +383,17 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(def.name==='web_lookup'&&args.siteQuery!==undefined&&!opts.allowSiteSearch)
           return {kind:'completed',value:'I could not verify a site search request. No search ran.'};
         const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
+        const effect=toolEffect(def.name);
+        if(!opts.remote&&effect&&opts.progress){
+          const prior=opts.progress();
+          if(prior.failures||prior.unverified.length)
+            return {kind:"completed",value:"Stopped before a dependent action because a previous step failed or could not be verified."};
+        }
+        if(!opts.remote&&effect&&opts.progress&&completedCalls.has(signature)){
+          const pending=opts.progress().pending;
+          if(pending[0]!==effect)
+            return {kind:'completed',value:'Stopped before repeating a completed operation.'};
+        }
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
@@ -402,6 +435,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             if(observations>=5||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
           }
           opts.onToolResult?.(def.name,args,result);
+          if(!opts.remote&&opts.progress&&effect){
+            if(result.ok)completedCalls.add(signature);
+            const state=opts.progress();
+            if(!result.ok||state.unverified.length){
+              opts.onThinking?.('Stopped dependent actions because the previous effect was not verified.\n');
+              return {kind:'completed',value:'I could not verify the previous operation. No dependent step was run.'};
+            }
+          }
           messages.push({ role: 'tool', content: JSON.stringify(result) });
           // Forward files the tool just created (v0.2.23) right away, so
           // they survive even when the turn is aborted afterwards: the
@@ -413,6 +454,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           const error = e instanceof Error ? e.message : String(e);
           if(!opts.remote)failedCalls.add(signature);
           recordToolResult(def.name, false, error);
+          if(!opts.remote&&opts.progress&&effect)
+            return {kind:'completed',value:'The operation failed. No dependent step was run.'};
           messages.push({
             role: 'tool',
             content: JSON.stringify({ ok: false, error }),

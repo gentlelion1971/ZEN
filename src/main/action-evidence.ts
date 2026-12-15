@@ -17,6 +17,10 @@ const toolEffects: Record<string, ActionEffect> = {
   computer_window_control:'window', web_submit_form:'submit',
 };
 
+export function toolEffect(name:string):ActionEffect|undefined {
+  return Object.hasOwn(toolEffects,name)?toolEffects[name]:undefined;
+}
+
 const labels: Record<ActionEffect, [string,string]> = {
   launch:['app launch','启动应用'], open:['opening the item','打开项目'], navigate:['page load','加载网页'],
   move:['cursor position','鼠标位置'], type:['text entry','输入文字'], key:['keystroke','按键'],
@@ -46,7 +50,7 @@ export class ActionEvidence {
     const data = r.data;
     const navigation=name==='computer_open'||name==='web_lookup'||name==='web_current_page';
     const effect = navigation && typeof data?.navigationVerified === 'boolean'
-      ? 'navigate' : Object.hasOwn(toolEffects,name) ? toolEffects[name] : undefined;
+      ? 'navigate' : toolEffect(name);
     const denied = data?.navigationVerified === false || data?.outcomeVerified === false || data?.verified === false;
     if (!effect) {
       if (denied) this.unverified.push(name);

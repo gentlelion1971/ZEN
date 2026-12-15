@@ -3613,6 +3613,7 @@ async function executeChatSend(
       permissions,
       messages,
       currentRequest: text,
+      progress:checkAction&&!remote?()=>evidence.snapshot():undefined,
       recoverBrowser: process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         checkAction && !savedAttachments.length && !selectedFiles.length &&
         (semantic.requiredEffects??[]).every(e=>['launch','navigate','open'].includes(e)) &&
