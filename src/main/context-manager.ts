@@ -1,3 +1,4 @@
+import {applyMMRToHybridResults} from './vendor/openclaw/mmr.js';
 import {excerpt,conversationText,type ContentEntry,type ContentRegistry,type ContentMessage,type ActiveTask} from './content-registry.js';
 export type ContextScope = 'standalone'|'recent'|'task'|'search'|'all';
 export type SourceMode = 'none'|'single'|'multiple'|'all';
@@ -13,7 +14,7 @@ const terms=(s:string)=>{
  return tokens;
 };
 /** Recency and lexical relevance rank candidates, never classify an intent. */
-export function rankHistory(entries:ContentEntry[],query:string):ContentEntry[]{
+function scoredHistory(entries:ContentEntry[],query:string){
  const q=terms(query);
  if(!q.size)return [];
  const frequency=new Map<string,number>();
@@ -28,7 +29,10 @@ export function rankHistory(entries:ContentEntry[],query:string):ContentEntry[]{
  return candidates.map(({entry,i,hits})=>{
    const relevance=hits.reduce((sum,t)=>sum+weight(t),0)/total;
    return {entry,i,score:0.85*relevance+0.15*Math.exp(-(entries.length-1-i)/8)};
- }).sort((a,b)=>b.score-a.score||b.i-a.i).map(x=>x.entry);
+ }).sort((a,b)=>b.score-a.score||b.i-a.i);
+}
+export function rankHistory(entries:ContentEntry[],query:string):ContentEntry[]{
+ return scoredHistory(entries,query).map(x=>x.entry);
 }
 /** The first intent request sees ONLY current-message entries. Historical bytes
  * remain in the archive, but are not offered without a semantic retrieval decision. */
@@ -67,14 +71,24 @@ export function linkedChat(rows:ContentMessage[],task?:ActiveTask) {
  return {first,task};
 }
 
-type DiscussionRow = Pick<ContentMessage,'role'|'content'> & {earlierUpdates?:string[]};
+type DiscussionRow = Pick<ContentMessage,'role'|'content'> & {recalled?:{role:string;content:string}[];earlierUpdates?:string[]};
 
 export function recentDiscussion(rows:ContentMessage[],task?:ActiveTask):DiscussionRow[] {
  const recent=workingHistory(rows.slice(-12),'recent');
  const link=linkedChat(rows,task);
  if(!link)return recent;
+ // Never turn recalled material into executable source references.
+ const recalled=(link.task.recallIds??[]).slice(-4).flatMap(id=>{
+   const row=rows.find(m=>m.id===id && m.chatId===link.first.chatId);
+   return row&&['user','assistant'].includes(row.role)
+     ? [{role:row.role,content:excerpt(conversationText(row),480)}] : [];
+ });
  const start=recent.findIndex(m=>m.id===link.first.id);
- if(start>=0)return recent.slice(start);
+ if(start>=0){
+   const linked:DiscussionRow[]=recent.slice(start);
+   if(recalled.length)linked[0]={...linked[0],recalled};
+   return linked;
+ }
 
  // Keep user amendments in order, without treating old generated answers
  // as user constraints. The latest complete exchange stays verbatim if it fits.
@@ -83,7 +97,7 @@ export function recentDiscussion(rows:ContentMessage[],task?:ActiveTask):Discuss
  const earlierUpdates=rows.filter(m=>ids.has(m.id) && m.role==='user' &&
    !m.attachments?.length && !tail.some(t=>t.id===m.id))
    .slice(-8).map(m=>excerpt(conversationText(m),200));
- return [{role:'user',content:excerpt(conversationText(link.first),500),earlierUpdates},...tail];
+ return [{role:'user',content:excerpt(conversationText(link.first),500),earlierUpdates,recalled},...tail];
 }
 
 // Bind the exchange to the current question so provider-side history trimming
@@ -100,7 +114,8 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   // Amendments follow the original question and precede the recent exchange.
   // Retain newer corrections first when the model has a small context window.
   const updates=rows[0]?.earlierUpdates?.slice(-8)??[];
-  const encode=()=>JSON.stringify({history:updates.length
+  let recalled=rows[0]?.recalled;
+  const encode=()=>JSON.stringify({recalled,history:updates.length
     ? [history[0],...updates.map(content=>({role:'user',content})),...history.slice(1)]
     : history,request,replyLanguage:replyLanguage||'match user'});
   // Shorten excerpts before dropping older exchanges to preserve
@@ -108,7 +123,10 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const lastUser=history.map(m=>m.role).lastIndexOf('user');
 
   // Keep the immediately preceding reference intact before shortening it.
-  if(adjacent && Buffer.byteLength(encode())>budget){
+  if(recalled?.length&&Buffer.byteLength(encode())>budget){
+    recalled=recalled.slice(-2).map(m=>({...m,content:excerpt(m.content,200)}));
+  }
+  if(adjacent && !updates.length && !recalled?.length && Buffer.byteLength(encode())>budget){
     const pair=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
     if(Buffer.byteLength(pair)<=budget)return pair;
   }
@@ -118,6 +136,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
       if(Buffer.byteLength(encode())<=budget)break;
     }
     if(limit===64 && lastUser>0)history.splice(0,lastUser);
+    if(limit===32)recalled=undefined;
     if(limit<32)return;
     for(const m of history)if(m.content.length>limit)m.content=m.content.slice(0,Math.floor(limit/2))+'…'+m.content.slice(1-Math.ceil(limit/2));
   }
@@ -127,14 +146,14 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
 // Retrieve whole exchanges from this chat. Keep the strongest match last so
 // the bounded reply payload retains it even on small local context windows.
 function exchangeIndex(rows:ContentMessage[]) {
-  const exchanges:{role:string;content:string}[][]=[];
+  const exchanges:{id:string;role:string;content:string}[][]=[];
   const entries:ContentEntry[]=[];
   for(const row of rows){
     if(row.role!=='user'&&row.role!=='assistant')continue;
     if(row.role==='user'||!exchanges.length)exchanges.push([]);
     const exchange=exchanges.at(-1)!;
     const content=conversationText(row);
-    exchange.push({role:row.role,content});
+    exchange.push({id:row.id,role:row.role,content});
     entries.push({id:row.id,messageId:row.id,ref:String(exchanges.length-1),role:row.role,type:'text',current:false,text:content});
   }
   return {entries,exchanges};
@@ -142,12 +161,18 @@ function exchangeIndex(rows:ContentMessage[]) {
 
 export function searchExchanges(rows:ContentMessage[],query:string) {
   const {entries,exchanges}=exchangeIndex(rows);
-  const matches=new Set<string>();
-  for(const hit of rankHistory(entries,query)){
-    matches.add(hit.ref);
-    if(matches.size===2)break;
+  // Group a question and its answer before diversity selection. Only
+  // compare bounded excerpts of the highest scoring exchanges.
+  const candidates=new Map<string,{score:number;snippet:string;ref:string}>();
+  for(const {entry,score} of scoredHistory(entries,query)){
+    const ref=entry.ref;
+    if(candidates.has(ref))continue;
+    const snippet=exchanges[Number(ref)].map(row=>excerpt(row.content,480)).join(' ').slice(0,1200);
+    candidates.set(ref,{score,snippet,ref});
+    if(candidates.size>=16)break;
   }
-  return [...matches].reverse().flatMap(ref=>{
+  const unique=[...candidates.values()].filter((item,i,all)=>all.findIndex(x=>x.snippet===item.snippet)===i);
+  return applyMMRToHybridResults(unique,0.65).slice(0,2).reverse().flatMap(({ref})=>{
     const exchange=exchanges[Number(ref)];
     return exchange.length<=2?exchange:[exchange[0],exchange.at(-1)!];
   });

@@ -472,14 +472,40 @@ export function listMessages(chatId: string, limit = 200): MessageRow[] {
   const rows = getDb()
     .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
     .all(chatId, limit) as Record<string, unknown>[];
-  return rows.reverse().map((r) => ({
+  return rows.reverse().map(toMessageRow);
+}
+
+// Resolve only explicit task references, always within the owning chat.
+export function linkedMessages(chatId:string,ids:string[]):MessageRow[]{
+  const keys=[...new Set(ids)].slice(0,14);
+  if(!keys.length)return [];
+  const rows=getDb().prepare(`SELECT * FROM messages WHERE chat_id=? AND id IN (${keys.map(()=>'?').join(',')}) ORDER BY created_at,rowid`)
+    .all(chatId,...keys) as Record<string,unknown>[];
+  return rows.map(toMessageRow);
+}
+
+function toMessageRow(r:Record<string,unknown>):MessageRow {
+  return {
     id: r.id as string,
     chatId: r.chat_id as string,
     role: r.role as 'user' | 'assistant' | 'system' | 'tool',
     content: r.content as string,
     createdAt: r.created_at as string,
     attachments: parseMessageAttachments(r.attachments),
-  }));
+  };
+}
+
+// Publish a direct answer, its context links and the submission receipt
+// together. A stale callback cannot attach output to a newer request.
+export function completeDirectTurn(chatId:string,requestId:string,content:string,task:import('./content-registry.js').ActiveTask){
+  const db=getDb();
+  db.transaction(()=>{
+    if(task.requestIds.at(-1)!==requestId || !db.prepare(
+      "DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'"
+    ).run(chatId,requestId).changes)throw Error('This request is no longer active.');
+    const saved=addMessage(chatId,'assistant',content);
+    setSetting('active-task:'+chatId,JSON.stringify({...task,status:'done',lastResultId:saved.id}));
+  })();
 }
 
 // Prepare the whole attachment set before publishing a visible user turn.

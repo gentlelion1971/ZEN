@@ -2443,10 +2443,19 @@ async function executeChatSend(
   // it in Settings, and only then does the orchestrator turn it on for
   // turns that warrant it. Never routes to a remote model — remote is
   // opt-in only, via the model selected in Settings (resolved above).
-  const allPriorMessages = store.listMessages(chatId, -1).filter(m=>m.id!==userMessage.id);
-  const priorMessages = allPriorMessages.slice(-12);
+  const priorMessages=store.listMessages(chatId,13).filter(m=>m.id!==userMessage.id).slice(-12);
+  let archive:typeof priorMessages|undefined;
+  const historyForSearch=()=>archive??=store.listMessages(chatId,-1).filter(m=>m.id!==userMessage.id);
   const taskKey = `active-task:${chatId}`;
   const previousTask = readActiveTask(store.getSetting(taskKey,''));
+  let linkedRows:typeof priorMessages|undefined;
+  const conversationRows=()=>{
+    if(linkedRows)return linkedRows;
+    if(previousTask?.kind!=='chat'||previousTask.lastResultId!==priorMessages.at(-1)?.id)return priorMessages;
+    const ids=[...previousTask.requestIds.slice(0,1),...previousTask.requestIds.slice(-9),...(previousTask.recallIds??[]).slice(-4)];
+    const missing=ids.filter(id=>id!==userMessage.id&&!priorMessages.some(row=>row.id===id));
+    return linkedRows=[...store.linkedMessages(chatId,missing),...priorMessages];
+  };
   const hasCurrentAttachment = attachmentCount > 0;
   const languageKey = `conversation-language:${chatId}`;
   const defaultResponseLanguage = store.getSetting('default-response-language', 'auto');
@@ -2462,10 +2471,9 @@ async function executeChatSend(
       if(!capture||attachmentCount!==1)throw Error('The photo could not be matched to this capture. Please take it again.');
       const question=text.split('\n\n',1)[0];
       if(chat.title==='New chat')store.renameChat(chatId,question.slice(0,48));
-      const saved=store.addMessage(chatId,'assistant',capture.answer);
       const registry=buildContentRegistry([],{...userMessage,attachments:savedAttachments},question);
       const task=taskForPlan(undefined,{kind:'vision',goal:question},userMessage,registry.entries.filter(e=>e.type==='attachment'));
-      store.setSetting(taskKey,JSON.stringify({...task,status:'done',lastResultId:saved.id}));
+      store.completeDirectTurn(chatId,userMessage.id,capture.answer,task);
       let trace=newTurnTrace(userMessage.id,chatId,question,{kind:'vision',thinking:false,model:capture.model,reason:'Current camera capture'},turnStartedAt);
       trace.appVersion=app.getVersion();
       trace=traceAddTool(trace,{name:capture.ocr?'camera_ocr':'camera_vision',ok:capture.readable,ts:Date.now(),durationMs:capture.durationMs});
@@ -2486,10 +2494,10 @@ async function executeChatSend(
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
-      adjacent, candidates:()=>recallCandidates(allPriorMessages),
-      search:allPriorMessages.length>4 ? query=>searchExchanges(allPriorMessages,query) : undefined,
+      adjacent, candidates:()=>recallCandidates(historyForSearch()),
+      search:priorMessages.length>4 ? query=>searchExchanges(historyForSearch(),query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
-        ? ()=>recentDiscussion(allPriorMessages,previousTask) : undefined,
+        ? ()=>recentDiscussion(conversationRows(),previousTask) : undefined,
     });
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct?.picture){
@@ -2506,11 +2514,11 @@ async function executeChatSend(
         if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
         trace=traceFinish(traceSetAnswerSource(trace,direct.math || direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
-        const saved=store.addMessage(chatId,'assistant',direct.answer);
         const priorChat=direct.recent && !direct.searched && !direct.denied
-          ? linkedChat(allPriorMessages,previousTask)?.task : undefined;
-        const directTask={...taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]),status:'done',lastResultId:saved.id};
-        store.setSetting(taskKey,JSON.stringify(directTask));
+          ? linkedChat(conversationRows(),previousTask)?.task : undefined;
+        const directTask=taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]);
+        if(direct.recallIds?.length)directTask.recallIds=direct.recallIds;
+        store.completeDirectTurn(chatId,userMessage.id,direct.answer,directTask);
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
       } catch(e){sendToRenderer('agent:error',chatId,String(e));}
@@ -2518,6 +2526,7 @@ async function executeChatSend(
       return;
     }
   }
+  const allPriorMessages=historyForSearch();
   const registry = buildContentRegistry(allPriorMessages,{...userMessage,attachments:savedAttachments},text,previousTask);
   if(source==='local'&&!hasCurrentAttachment&&!directPlan){
     directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
@@ -3504,10 +3513,13 @@ async function executeChatSend(
     ? semantic.historyQuery : undefined;
   const useAdjacent=adjacent&&kind==='chat'&&semantic.intent==='question'&&
     (semantic.contextScope==='standalone'||semantic.contextScope==='recent')&&!executionSources.length;
+  const recalledRows=searchQuery&&semantic.intent==='question'&&!savedAttachments.length
+    ? searchExchanges(allPriorMessages,searchQuery):undefined;
   const followUp = useAdjacent ? followUpPayload(semantic.contextScope==='recent'?recentDiscussion(allPriorMessages,previousTask):[],text,conversationLanguage,6000,adjacent)
     : semantic.intent==='question' && (semantic.contextScope==='recent'||searchQuery) && !savedAttachments.length
-    ? followUpPayload(searchQuery?searchExchanges(allPriorMessages,searchQuery):recentDiscussion(allPriorMessages,source==='local' && !remote ? previousTask : undefined),text,conversationLanguage,4800) : undefined;
+    ? followUpPayload(recalledRows??recentDiscussion(allPriorMessages,source==='local' && !remote ? previousTask : undefined),text,conversationLanguage,4800) : undefined;
   if(followUp){
+    if(recalledRows?.length)activeTask.recallIds=recalledRows.map(row=>row.id).slice(-4);
     const running=runningTraces.get(chatId);
     if(running) runningTraces.set(chatId,traceAddThinking(running,searchQuery?'\nRetrieved older same-chat exchanges.\n':'\nIncluded same-chat history with the current question.\n'));
   }

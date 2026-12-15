@@ -6,19 +6,19 @@ import {runTurn} from './vendor/deepseek/turn.js';
 import {localBase, fastResponse, warmFastModel, type FastIdentity, type FastResponse} from './fast-response.js';
 import {processDiagnostics} from './background-process.js';
 
-type Exchange = {role:string;content:string}[];
+type Exchange = {id?:string;role:string;content:string}[];
 export interface LocalTurn {
   adjacent?:Exchange;
   candidates?:()=>Exchange[];
   base:string; resident?:string; identity:FastIdentity; text:string; language:string;
   signal:AbortSignal; fetcher?:typeof fetch;
-  search?:(query:string)=>{role:string;content:string}[];
-  recent?:()=>{role:string;content:string}[];
+  search?:(query:string)=>Exchange;
+  recent?:()=>Exchange;
 }
 
 type Move = {name:'computer_mouse_move';x:number;y:number};
 type Navigate = {name:'computer_open';target:string;application?:string};
-type LocalResult = FastResponse & {picture?:boolean;math?:boolean;recent?:boolean;searched?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
+type LocalResult = FastResponse & {recallIds?:string[];picture?:boolean;math?:boolean;recent?:boolean;searched?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
 const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
   properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
 
@@ -88,7 +88,7 @@ async function semanticRecall(input:LocalTurn,base:string,model:string,contextLe
 
 // Retrieval ends in a text-only step. Never feed a tool proposal from
 // historical context back to the action dispatcher or legacy planner.
-async function answerRecent(input:LocalTurn,model:string,contextLength:number,query:string):Promise<string|null>{
+async function answerRecent(input:LocalTurn,model:string,contextLength:number,query:string):Promise<{answer:string;recallIds?:string[]}|null>{
   const {signal,fetcher=fetch,text,language}=input;
   const base=localBase(input.base);
   if(!base||signal.aborted)return null;
@@ -111,7 +111,9 @@ async function answerRecent(input:LocalTurn,model:string,contextLength:number,qu
     if(deadline.aborted||data.done!==true||data.done_reason==='length'||data.error||data.message?.tool_calls?.length)return null;
     const result=JSON.parse(data.message.content);
     if(Object.keys(result).length!==1||typeof result.answer!=='string'||result.answer.length>1000||/<\/?think>/i.test(result.answer))return null;
-    return result.answer.trim()||null;
+    const answer=result.answer.trim();
+    const recallIds=query?rows.flatMap(row=>row.id?[row.id]:[]).slice(-4):undefined;
+    return answer?{answer,recallIds}:null;
   } catch {return null;}
 }
 
@@ -144,10 +146,10 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
   try {
     return await runTurn<LocalResult|null>({signal,limit:2,exhausted:null,step:async()=>{
       if(recent){
-        const answer=await answerRecent(input,selected,warm?.contextLength??8192,query);
+        const response=await answerRecent(input,selected,warm?.contextLength??8192,query);
         const clarification=/^(zh|Chinese|中文)/i.test(language)?'请说明你指的是哪一段内容。':'Could you specify which earlier text you mean?';
         return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
-          recent:true,searched:!!query,denied:!answer,answer:answer??clarification}};
+          recent:true,searched:!!query,denied:!response,answer:response?.answer??clarification,recallIds:response?.recallIds}};
       }
       if (diagnostics) {
         const events=processDiagnostics();
