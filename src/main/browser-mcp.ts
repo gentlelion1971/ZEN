@@ -12,7 +12,7 @@ interface Server{
   close():Promise<void>;
 }
 
-export async function navigateVisible(context:BrowserContext,url:string,signal?:AbortSignal,session?:BrowserSession){
+export async function navigateVisible(context:BrowserContext,url:string,signal?:AbortSignal,session?:BrowserSession,expectedRevision?:number,expectedFrom?:string){
   const {tools}=createRequire(import.meta.url)('playwright-core/lib/coreBundle');
   const server:Server=await tools.createConnection({
     ignoreRoots:true,saveSession:false,snapshot:{mode:'none'},webMcp:false,
@@ -57,8 +57,12 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
     await server.connect(transport);
     await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ZEN',version:'0.3.0'}});
     transport.onmessage!({jsonrpc:'2.0',method:'notifications/initialized'});
-    await session?.checkpoint();
-    await request('tools/call',{name:'browser_navigate',arguments:{url}});
+    const revision=await session?.checkpoint();
+    if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error('Browser control changed before navigation.');
+    if(expectedFrom!==undefined&&(context.pages().length!==1||context.pages()[0]?.url()!==expectedFrom))
+      throw Error('The active page changed before navigation.');
+    const navigate=()=>request('tools/call',{name:'browser_navigate',arguments:{url}});
+    if(session)await session.perform(revision!,navigate);else await navigate();
     const initial=context.pages()[0]?.url();
     const read=async()=>{
       if(context.pages()[0]?.url()!==initial)throw Error('The active page changed during takeover.');
@@ -66,7 +70,7 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       if(pages.length!==1)throw Error('The browser did not reach a single page.');
       const page=pages[0];
       const observed=page.url();
-      if(new URL(observed).origin!==new URL(url).origin)throw Error('Navigation left the requested site.');
+      if(observed!==new URL(url).href)throw Error('Navigation did not reach the exact requested address.');
       if(!loaded||observed.split('#')[0]!==loaded.split('#')[0])
         throw Error('The requested page did not return a successful response.');
       const title=await page.title();

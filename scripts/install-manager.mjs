@@ -30,6 +30,33 @@ export function modelPlan({ramBytes,vramBytes,installed=[]}){
  const preferred=choices.find(t=>installed.includes(t))||choices[0];
  return {resident,preferred,required:[...new Set([resident,preferred])], estimatedBytes:{'qwen3:1.7b':2*G,'qwen3:4b':4*G,'qwen3:8b':7*G,'qwen2.5:7b':6*G}};
 }
+// Model inventory from the running provider is authoritative for reuse.
+ // On Windows a single existing compatible model can serve both roles.
+ // No additional weights are required merely to create a second role.
+export function planWindowsModels(hw,installed=[]){
+ const fallback=modelPlan({...hw,installed});
+ const choices=hw.ramBytes>=12*G&&hw.vramBytes>=8*G
+  ?['qwen3.5:9b','qwen3:8b','qwen3:8b-q8_0','qwen2.5:7b','qwen3:4b','qwen3:1.7b']
+  :hw.ramBytes>=12*G?['qwen3:4b','qwen2.5:7b','qwen3:1.7b']
+  :hw.ramBytes>=8*G?['qwen3:4b','qwen3:1.7b']:['qwen3:1.7b'];
+ const tag=choices.find(t=>installed.includes(t));
+ return tag?{...fallback,resident:tag,preferred:tag,required:[tag],reused:true}: {...fallback,reused:false};
+}
+export function checkStageCapacity({destination,sourceBytes=0,reusedDependencyBytes=0,available=free,canWrite=writable}){
+ const bytes=available(destination);
+ const requiredBytes=Math.max(6*G,sourceBytes+reusedDependencyBytes+3*G);
+ if(!Number.isFinite(sourceBytes)||!Number.isFinite(reusedDependencyBytes)||sourceBytes<0||reusedDependencyBytes<0||
+    !canWrite(destination)||!Number.isFinite(bytes)||bytes<requiredBytes)
+  throw Error('The installation disk lacks verified writable staging space. Need at least '+Math.ceil(requiredBytes/G)+' GiB.');
+ return {freeBytes:bytes,requiredBytes,sourceBytes,reusedDependencyBytes};
+}
+function treeBytes(p){
+ const st=fs.lstatSync(p);
+ if(st.isSymbolicLink())return 0;
+ if(st.isFile())return st.size;
+ if(!st.isDirectory())throw Error('Unexpected file type in staging inventory');
+ return fs.readdirSync(p).reduce((sum,n)=>sum+treeBytes(path.join(p,n)),0);
+}
 export function chooseDestination({explicit,registered,legacy=[],candidates=[],preferred,sourcePath,existsInstall=isInstall,available=free,canWrite=writable}){
  if(explicit)return {path:path.resolve(explicit),reason:'Explicit installation location'};
  if(registered&&existsInstall(registered))return {path:registered,reason:'Registered existing installation'};
@@ -163,6 +190,111 @@ export function pendingInstall(registryFile){
   return {file,status:committed?'committed':'interrupted',receipt};
  }catch(error){return {file,status:'unreadable',reason:String(error)};}
 }
+// Recovery is limited to the exact managed entries and workspace recorded by
+// the installer. No profile, model, credential or arbitrary data path is moved.
+function recoveryEntry(n){
+ return typeof n==='string' && n===path.basename(n) && !/[\\/:]/.test(n) &&
+  (['src','scripts','test','python','companion-ios','voice-eval','node_modules','dist',
+    'install-report.json','.zen-install.json'].includes(n) ||
+   /^(?:package(?:-lock)?\.json|tsconfig(?:\.[a-z]+)?\.json|vite\.config\.ts|electron-builder\.yml|[A-Z][A-Z0-9._-]*\.(?:md|txt|cmd|ps1|sh|command)|LICENSE|\.gitignore|[a-z_]+\.traineddata|image-model\.js|image-turn\.js|math-function\.js)$/.test(n));
+}
+function recoveryDirectory(p,optional=false){
+ const st=entryStat(p);
+ if(!st&&optional)return;
+ if(!st?.isDirectory()||st.isSymbolicLink()||canonical(p)!==(win?path.resolve(p).toLowerCase():path.resolve(p)))
+  throw Error('Unsafe recovery directory: '+p);
+}
+function fileFingerprint(file){
+ const st=entryStat(file);
+ if(!st)return null;
+ if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe recovery file: '+file);
+ return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+function recoveryLayout(receipt){
+ const {destination:dest,stage,backup,entries,previousEntries}=receipt;
+ if(![dest,stage,backup].every(p=>path.isAbsolute(p)&&path.resolve(p)===p))
+  throw Error('Invalid recovery paths');
+ const root=path.dirname(stage),parent=path.dirname(root);
+ const sibling=parent===path.dirname(dest)&&workspacePattern.test(path.basename(root));
+ const nested=maintenanceNames.some(n=>parent===path.join(dest,n))&&/^work-[\w-]+$/.test(path.basename(root));
+ if(stage!==path.join(root,'stage')||backup!==path.join(root,'backup')||dest===root||(!sibling&&!nested))
+  throw Error('Unrecognized recovery workspace');
+ for(const p of [parent,root,stage])recoveryDirectory(p);
+ recoveryDirectory(dest,true);recoveryDirectory(backup,true);
+ const keys=entries.map(n=>win?String(n).toLowerCase():n);
+ if((receipt.previousVersion!==null&&typeof receipt.previousVersion!=='string')||
+    !['registryBefore','previousPackageHash','previousRendererHash'].every(k=>!Object.hasOwn(receipt,k)||receipt[k]===null||/^[a-f0-9]{64}$/.test(receipt[k]))||
+    !entries.every(recoveryEntry)||new Set(keys).size!==entries.length||
+    new Set(previousEntries).size!==previousEntries.length||!previousEntries.every(n=>entries.includes(n))||
+    !entries.includes('package.json')||!entries.includes('dist')||
+    (receipt.previousVersion&&!previousEntries.includes('package.json'))||
+    (!receipt.previousVersion&&previousEntries.length))
+  throw Error('Invalid recovery entry list');
+ if(entryStat(backup)&&fs.readdirSync(backup).some(n=>n!=='BACKUP-MANIFEST.json'&&!previousEntries.includes(n)))
+  throw Error('Unexpected entry in rollback backup');
+ return {dest,stage,backup,root,entries,previousEntries};
+}
+function recoveryMoves(layout){
+ const {dest,stage,backup,entries,previousEntries}=layout;
+ const moves=[];
+ for(const n of [...entries].reverse()){
+  const src=path.join(stage,n),dst=path.join(dest,n),old=path.join(backup,n);
+  const a=entryStat(src),b=entryStat(dst),c=entryStat(old),had=previousEntries.includes(n);
+  const stats=[a,b,c].filter(Boolean);
+  if(stats.some(x=>x.isSymbolicLink()||(!x.isFile()&&!x.isDirectory()))||
+     stats.some(x=>x.isDirectory()!==stats[0].isDirectory()))
+   throw Error('Unsafe recovery entry: '+n);
+  if(had){
+   if(a&&b&&!c)continue; // Not moved, or already restored.
+   if(a&&!b&&c){moves.push([old,dst]);continue;}
+   if(!a&&b&&c){moves.push([dst,src],[old,dst]);continue;}
+  }else{
+   if(a&&!b&&!c)continue;
+   if(!a&&b&&!c){moves.push([dst,src]);continue;}
+  }
+  throw Error('Ambiguous recovery state; original files retained: '+n);
+ }
+ return moves;
+}
+// Caller must hold the per-user installer lock. All renames are reversible
+// and the receipt remains until the old build is verified. No recursive delete.
+export function recoverInterruptedInstall(registryFile,{isRunning=runningAt,move=fs.renameSync}={}){
+ const pending=pendingInstall(registryFile);
+ if(!pending)return {status:'nothing-to-recover'};
+ if(pending.status==='unreadable')throw Error('Unreadable recovery receipt; preserve it for review.');
+ if(pending.status==='committed'){
+  fs.unlinkSync(pending.file);return {status:'already-committed'};
+ }
+ const r=pending.receipt,l=recoveryLayout(r),current=json(registryFile);
+ if(current?.transactionId===r.id)throw Error('Published installation failed verification; automatic rollback stopped.');
+ if(Object.hasOwn(r,'registryBefore')){
+  if(fileFingerprint(registryFile)!==r.registryBefore)throw Error('Registration changed since staging; recovery stopped.');
+ }else if(entryStat(registryFile)&&(!current||current.version!==r.previousVersion||current.path!==l.dest)){
+  throw Error('Legacy receipt does not match registered installation.');
+ }
+ if(isRunning(l.dest))throw Error('Close the affected ZEN installation before recovery.');
+ const moves=recoveryMoves(l);
+ if(r.previousVersion){
+  const original=n=>path.join(entryStat(path.join(l.backup,n))?l.backup:l.dest,n);
+  if(json(original('package.json'))?.version!==r.previousVersion)throw Error('Original package version could not be verified.');
+  if(r.previousEntries.includes('dist')&&!entryStat(path.join(original('dist'),'renderer','index.html'))?.isFile())
+   throw Error('Original renderer could not be verified.');
+  if(r.previousPackageHash&&fileFingerprint(original('package.json'))!==r.previousPackageHash)
+   throw Error('Original package checksum mismatch.');
+  if(r.previousRendererHash&&fileFingerprint(path.join(original('dist'),'renderer','index.html'))!==r.previousRendererHash)
+   throw Error('Original renderer checksum mismatch.');
+ }
+ for(const [from,to] of moves){
+  if(entryStat(to))throw Error('Recovery destination appeared unexpectedly: '+to);
+  if(!entryStat(from))throw Error('Recovery source disappeared: '+from);
+  move(from,to);
+ }
+ if(recoveryMoves(l).length)throw Error('Recovery incomplete; receipt preserved.');
+ if(r.previousVersion&&pkgAt(l.dest).version!==r.previousVersion)throw Error('Restored package verification failed.');
+ if(Object.hasOwn(r,'registryBefore')&&fileFingerprint(registryFile)!==r.registryBefore)throw Error('Registration changed during recovery.');
+ fs.unlinkSync(pending.file);
+ return {status:'rolled-back',destination:l.dest,previousVersion:r.previousVersion,workspace:l.root};
+}
 function requireSettledInstall(registryFile,{clear=false}={}){
  const pending=pendingInstall(registryFile);
  if(!pending)return;
@@ -172,7 +304,7 @@ function requireSettledInstall(registryFile,{clear=false}={}){
  }
  throw Error('An interrupted installation requires recovery before another install. Preserve its files and inspect '+pending.file);
 }
-export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile,writeRegistration=writeRecord}) {
+export function installStage({stage,dest,backup,entries,existing,version,registryFile,logFile,writeRegistration=writeRecord,moveEntry}) {
  if (!existing && exists(dest) && !emptyDir(dest))
   throw Object.assign(Error('Installation folder changed during staging'),{rollbackComplete:true});
  const file=registryFile+'.pending';
@@ -183,7 +315,9 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
   if(pkgAt(stage).version!==version||!exists(path.join(stage,'dist','renderer','index.html')))
    throw Error('Staged version or renderer verification failed');
   const previousEntries=preflightEntries(stage,dest,entries);
-  receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries};
+  receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries,
+   registryBefore:fileFingerprint(registryFile),previousPackageHash:existing?fileFingerprint(path.join(dest,'package.json')):null,
+   previousRendererHash:existing?fileFingerprint(path.join(dest,'dist','renderer','index.html')):null};
   // Exclusive creation prevents overwriting an unresolved receipt. Flush
   // before moving any application files. A torn receipt fails closed.
   fs.writeFileSync(file,JSON.stringify(receipt,null,2),{flag:'wx',mode:0o600,flush:true});
@@ -191,7 +325,7 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
   if(!entryStat(file))throw Object.assign(Error(String(error)),{rollbackComplete:true,cause:error});
   throw error;
  }
- const move=win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync;
+ const move=moveEntry??(win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync);
  try{
   commitStage(stage,dest,backup,entries,move,saved=>{
    if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
@@ -378,14 +512,15 @@ const base='http://127.0.0.1:11434';
 export const OLLAMA_BASELINE='0.13.5';
 export function olderThan(a,b){const x=String(a||'').match(/^v?(\d+)\.(\d+)\.(\d+)/),y=String(b||'').match(/^v?(\d+)\.(\d+)\.(\d+)/);if(!x||!y)return false;for(let i=1;i<=3;i++){if(+x[i]!==+y[i])return +x[i]<+y[i];}return false;}
 async function api(endpoint,body,ms=10000){const r=await fetch(base+endpoint,{redirect:'error',signal:AbortSignal.timeout(ms),...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(`Ollama ${endpoint}: HTTP ${r.status}`);return r.json();}
-async function status(){try{return {version:(await api('/api/version')).version,models:(await api('/api/tags')).models||[]};}catch{return null;}}
+async function status(){try{const version=(await api('/api/version')).version,models=(await api('/api/tags')).models;if(typeof version!=='string'||!/^v?\d+\.\d+\.\d+/.test(version)||!Array.isArray(models))return null;return {version,models};}catch{return null;}}
 function ollamaExe(){const registered=json(path.join(config,'ollama-runtime.json'));const c=[...(registered?.exe?[registered.exe]:[]),...(win?[path.join(process.env.LOCALAPPDATA||os.homedir(),'Programs','Ollama','ollama.exe'),path.join(process.env.LOCALAPPDATA||os.homedir(),'Ollama','ollama.exe')]:['/opt/homebrew/bin/ollama','/usr/local/bin/ollama','/usr/bin/ollama',...(mac?['/Applications/Ollama.app/Contents/Resources/ollama']:[])])];return c.find(exists)||(win?probe('where.exe',['ollama.exe'])?.split(/\r?\n/)[0]:probe('which',['ollama']));}
 async function waitOllama(){for(let i=0;i<60;i++){const s=await status();if(s)return s;await new Promise(r=>setTimeout(r,2000));}throw Error('Ollama is installed but its local server did not start.');}
 function startOllama(exe){const c=spawn(exe,['serve'],{env:{...process.env,OLLAMA_HOST:'127.0.0.1:11434'},detached:true,stdio:'ignore',windowsHide:true});c.on('error',e=>log(`Ollama launch error: ${e.message}`));c.unref();}
 function winEnvModelDir(){return ps("[Environment]::GetEnvironmentVariable('OLLAMA_MODELS','User')")||ps("[Environment]::GetEnvironmentVariable('OLLAMA_MODELS','Machine')")||null;}
 function existingModelDir(){const own=json(path.join(config,'ollama-runtime.json'));if(own?.exe&&own?.modelDir&&exists(own.exe))return own.modelDir;if(win)return winEnvModelDir()||process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');if(mac)return process.env.OLLAMA_MODELS||path.join(os.homedir(),'.ollama','models');const service=probe('systemctl',['show','ollama','-p','Environment','-p','User','--value']);if(service){const m=service.match(/OLLAMA_MODELS=(?:"([^"]+)"|([^\s]+))/);if(m)return m[1]||m[2];const u=probe('systemctl',['show','ollama','-p','User','--value']);if(u){const user=probe('getent',['passwd',u]);if(user)return path.join(user.split(':')[5],'.ollama','models');}}return json(path.join(config,'ollama-runtime.json'))?.modelDir||process.env.OLLAMA_MODELS||null;}
 async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
- let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
+ if(process.env.OLLAMA_HOST&&!/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::11434)?\/?$/.test(process.env.OLLAMA_HOST))return {ready:false,reason:'Existing custom Ollama endpoint preserved; local installer did not change it.'};
+ let s=await status(),exe=ollamaExe();const fresh=!s&&!exe;const incompatible=!!s&&olderThan(s.version,OLLAMA_BASELINE);let modelDir=existingModelDir();
  if(skip)return {ready:false,reason:'Model provisioning skipped',...s};
  if(hw.ramBytes<6*G)return {ready:false,reason:'Less than 6 GiB RAM; no model download attempted'};
  if(win&&fresh){
@@ -410,14 +545,18 @@ async function ensureOllama({dest,hardware:hw,upgrade=false,skip=false}){
    }
    process.env.OLLAMA_MODELS=modelDir;
  }
- if(fresh||upgrade||(incompatible&&win)){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
+ if(win&&incompatible&&!upgrade)return {ready:false,reason:'Existing Ollama is below the tested baseline. Explicit runtime upgrade approval is required.'};
+ if(fresh||upgrade){if(incompatible)log(`Ollama ${s.version} is older than the ZEN baseline ${OLLAMA_BASELINE}; upgrading if supported.`);if(win){const location=fresh?path.join(path.dirname(dest),'ZEN Ollama'):null;if(location&&free(location)<12*G)throw Error('Insufficient disk space for Ollama runtime and models.');await run('winget.exe',[fresh?'install':'upgrade','--id','Ollama.Ollama','--exact','--source','winget','--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity',...(location?['--location',location]:[])]);exe=(location&&exists(path.join(location,'ollama.exe'))?path.join(location,'ollama.exe'):ollamaExe());if(exe&&fresh)fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}else if(mac){const brew=['/opt/homebrew/bin/brew','/usr/local/bin/brew'].find(exists)||probe('which',['brew']);if(!brew)throw Error('macOS Ollama provisioning requires the official Ollama application or Homebrew. Existing environment preserved.');await run(brew,[fresh?'install':'upgrade','ollama']);exe=ollamaExe();if(fresh){modelDir=path.join(path.dirname(dest),'ZEN Models');if(free(modelDir)<12*G)throw Error('Insufficient storage for Ollama models');fs.mkdirSync(modelDir,{recursive:true});process.env.OLLAMA_MODELS=modelDir;fs.writeFileSync(path.join(config,'ollama-runtime.json'),JSON.stringify({exe,modelDir}));}}else if(fresh){const local=await provisionLinuxOllama(dest);exe=local.exe;modelDir=local.modelDir;process.env.OLLAMA_MODELS=modelDir;}else{throw Error('Existing Linux Ollama belongs to its system/package service. Automatic replacement is not enabled; preserve it and use its package manager for upgrades.');}s=await status();}
  if(!s){if(!exe)throw Error('Ollama executable not found');const managed=json(path.join(config,'ollama-runtime.json'));if(managed?.exe===exe&&managed.modelDir){process.env.OLLAMA_MODELS=managed.modelDir;modelDir=managed.modelDir;}startOllama(exe);s=await waitOllama();}
  if(olderThan(s.version,OLLAMA_BASELINE))throw Error(`Ollama ${s.version} is older than the supported project baseline ${OLLAMA_BASELINE}. The existing service was preserved.`);
- const installed=s.models.map(m=>m.name||m.model),p=modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
+ const installed=s.models.map(m=>m.name||m.model),p=win?planWindowsModels(hw,installed):modelPlan({...hw,installed});const missing=p.required.filter(t=>!installed.includes(t));
+ // A running existing provider may use a different effective store than the
+ // environment of this installer. Do not pull into an unverified store.
+ if(win&&!fresh&&missing.length)return {ready:false,reason:'Existing Ollama preserved. Install a compatible model via guided setup after verifying its effective storage.',models:installed,storageVerified:false};
  if(missing.length){if(!modelDir)throw Error('Cannot determine existing Ollama model storage. No download attempted; existing models preserved.');const available=free(modelDir);const needed=missing.reduce((n,t)=>n+(p.estimatedBytes[t]||7*G),0)+3*G;if(available===null||available<needed)throw Error(`Model disk has insufficient verified free storage. Need ${Math.ceil(needed/G)} GiB.`);if(!exe)throw Error('Ollama CLI missing; cannot download required model');for(const t of missing)await run(exe,['pull',t],{env:{OLLAMA_HOST:'127.0.0.1:11434'}});}
  s=await status();if(!s||!p.required.every(t=>s.models.some(m=>(m.name||m.model)===t)))throw Error('Required model tags were not verified');
- const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!r.message?.content?.trim())throw Error('Resident model smoke test failed');
- const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!other.message?.content?.trim())throw Error('Everyday model smoke test failed');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true}))};
+ const r=await api('/api/chat',{model:p.resident,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},180000);if(!r.done||!/^OK[.!]?$/i.test(r.message?.content?.trim()||''))throw Error('Resident model smoke test did not return the expected answer');
+ const checks=[p.resident];if(p.preferred!==p.resident){const other=await api('/api/chat',{model:p.preferred,messages:[{role:'user',content:'Reply with OK.'}],stream:false,think:false,keep_alive:0,options:{num_ctx:2048,num_predict:32}},240000);if(!other.done||!/^OK[.!]?$/i.test(other.message?.content?.trim()||''))throw Error('Everyday model smoke test did not return the expected answer');checks.push(p.preferred);}return {ready:true,version:s.version,modelDir,storageVerified:false,preferred:p.preferred,resident:p.resident,models:s.models.map(m=>({name:m.name||m.model,digest:m.digest,size:m.size})),smoke:checks.map(tag=>({model:tag,responseReceived:true,expectedAnswer:true}))};
 }
 async function provisionLinuxOllama(dest){
  // Install an official, digest-verified upstream release into a user-writable
@@ -439,8 +578,71 @@ export async function prepareAndBuild({compatible,checkRuntime,repairDependencie
  catch (error) { if (!compatible) throw error; await repairDependencies(error); await checkRuntime(); }
  await build();
 }
+// Serialize stale PID reclamation as well as ordinary installer entry. Never
+// delete an active or malformed lock, including an uncertain reclaim guard.
+export function acquireInstallerLock(configDir){
+ ensureDirectory(configDir);
+ const lock=path.join(configDir,'installer.lock'),guard=lock+'.reclaim';
+ // All entrants, including fresh installs, share the reclamation guard.
+ // A crash inside this very short critical section requires manual review.
+ const g=fs.openSync(guard,'wx');
+ let fd;
+ try{
+  if(entryStat(lock)){
+   const st=entryStat(lock);
+   if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe installer lock');
+   const raw=fs.readFileSync(lock,'utf8'),pid=Number(raw);
+   if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock; preserve for review.');
+   let alive=true;
+   try{process.kill(pid,0);}catch(e){if(e.code==='ESRCH')alive=false;else throw e;}
+   if(alive)throw Error('An installation is active.');
+   fs.unlinkSync(lock);
+  }
+  fd=fs.openSync(lock,'wx');
+  try{fs.writeFileSync(fd,String(process.pid),{flush:true});}
+  catch(error){fs.closeSync(fd);fs.unlinkSync(lock);throw error;}
+ }finally{fs.closeSync(g);fs.unlinkSync(guard);}
+ return ()=>{
+  fs.closeSync(fd);
+  if(fs.readFileSync(lock,'utf8')===String(process.pid))fs.unlinkSync(lock);
+ };
+}
+// This source installer has evidence for build, SQLite and a narrow chat probe,
+ // not for every desktop/model capability. Keep readiness machine-readable and
+ // fail closed on unprobed functionality. A/B can display this without treating
+ // it as a runtime authorization or a permanent health verdict.
+export function installationReadiness(ai){
+ const ready=(evidence)=>({status:'Ready',evidence});
+ const deferred=(reason)=>({status:'Deferred',reason});
+ return {schema:1,scope:'source-installation',complete:false,capabilities:{
+  application:ready('staged build and acceptance commands completed'),
+  database:ready('staged Electron SQLite ABI probe completed; existing profile not opened'),
+  chat:ai?.ready&&ai.smoke?.length&&ai.smoke.every(x=>x.expectedAnswer===true)
+   ?ready('local provider returned expected answer on selected model(s)')
+   :deferred(ai?.reason||'No verified local chat response'),
+  sharedStorage:deferred('Effective running-provider storage not independently verified'),
+  context:deferred('Real adjacent-turn inference not probed'),
+  browser:deferred('Packaged browser fixture not run by this installer'),
+  desktop:deferred('Interactive desktop not probed'),
+  vision:deferred('Vision and camera not probed'),
+  translation:deferred('Real translation not probed'),
+  speech:deferred('Microphone and speech recognition not probed'),
+  voice:deferred('Speech output not probed'),
+  image:deferred('Image generation not probed'),
+  retrieval:deferred('Private profile and retrieval not probed'),
+  scheduler:deferred('Packaged scheduler not probed'),
+  credentials:deferred('No real credentials accessed; decryption requires disposable profile acceptance')
+ }};
+}
 async function main(){
  const args=process.argv.slice(2);const arg=k=>{const i=args.indexOf(k);return i>=0?args[i+1]:undefined;};const registryFile=path.join(config,'installation.json');const pending=pendingInstall(registryFile);
+ if(args.includes('--recover')){
+  if(!args.includes('--approved')||args.includes('--plan'))throw Error('Recovery requires explicit approval.');
+  const release=acquireInstallerLock(config);
+  try{console.log(JSON.stringify(recoverInterruptedInstall(registryFile),null,2));}
+  finally{release();}
+  return;
+ }
  if(pending&&pending.status!=='committed'){
   if(args.includes('--plan')){console.log(JSON.stringify({recoveryRequired:true,pending},null,2));return;}
   requireSettledInstall(registryFile);
@@ -452,25 +654,29 @@ async function main(){
  if(canonical(dest)===canonical(source))throw Error('Run the installer from an extracted release outside the existing installation.');
  if(exists(dest)&&!emptyDir(dest)&&!isInstall(dest))throw Error('Target is not an existing ZEN installation. Refusing to overwrite an unrelated folder.');
  const version=pkgAt(source).version;const existing=isInstall(dest)?pkgAt(dest).version:null;const lockVersion=json(path.join(source,'package-lock.json'))?.packages?.['']?.version;if(lockVersion!==version)throw Error('Release package and dependency lock versions disagree');const report={version,existing,destination:dest,reason:target.reason,hardware:hw,freeBytes:free(dest),runtime:{node:process.version,npm:probe(process.execPath,[npmCli(),'--version']),electron:json(path.join(source,'package-lock.json'))?.packages?.['node_modules/electron']?.version},modelRecommendation:modelPlan(hw),recoveryWorkspaces:recoveryInventory(dest,registry?.backup)};
+ const names=managedEntries(source);
+ const reusable=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
+ try{report.capacity=checkStageCapacity({destination:dest,sourceBytes:names.reduce((sum,n)=>sum+treeBytes(path.join(source,n)),0),
+  reusedDependencyBytes:reusable?treeBytes(path.join(dest,'node_modules')):0});}
+ catch(error){if(!args.includes('--plan'))throw error;report.capacity={status:'Needs repair',reason:String(error)};}
  if(args.includes('--plan')){console.log(JSON.stringify(report,null,2));return;}
  if(existing&&existing!==version&&!args.includes('--allow-downgrade')&&version.localeCompare(existing,undefined,{numeric:true})<0)throw Error('Refusing to overwrite a newer installation with an older release.');
  if(!args.includes('--approved'))throw Error('Launch through the approved installer (INSTALL-ZEN) to allow downloads and installation.');
- if(!writable(dest)||free(dest)===null||free(dest)<6*G)throw Error('The installation disk is not writable or has less than 6 GiB free for safe staging.');
  fs.mkdirSync(config,{recursive:true});logFile=path.join(config,`install-${version}-${Date.now()}.log`);log(JSON.stringify(report));
- const lock=path.join(config,'installer.lock');let fd;try{fd=fs.openSync(lock,'wx');}catch(e){if(e.code!=='EEXIST')throw e;const pid=Number(fs.readFileSync(lock,'utf8'));let alive=true;try{if(!Number.isSafeInteger(pid)||pid<1)throw Error('Invalid installer lock');process.kill(pid,0);}catch(x){if(x.code==='ESRCH')alive=false;}if(alive)throw Error('An installation is active or its lock cannot be verified. See '+lock);fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');}fs.writeFileSync(fd,String(process.pid));let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
+ const releaseLock=acquireInstallerLock(config);let stage='',backup='',workspace=null;let committed=false,commitStarted=false,rollbackComplete=false;
  try{
   requireSettledInstall(registryFile,{clear:true});
   if(JSON.stringify(json(registryFile))!==JSON.stringify(registry))throw Error('Installation registration changed during preflight; restart setup.');
   if(existing&&!win)await requestIdleShutdown(dest,existing);
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
-  const names=managedEntries(source);for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
+  for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
   const compatible=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
   if(compatible){log('Reusing installed dependencies without reinstalling.');try{fs.cpSync(path.join(dest,'node_modules'),path.join(stage,'node_modules'),{recursive:true,verbatimSymlinks:true});}catch(e){log(`Dependency reuse failed: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});}}
   if(!exists(path.join(stage,'node_modules')))await npm(['ci','--no-audit','--no-fund'],stage);
   await prepareAndBuild({compatible,checkRuntime:async()=>{await fixElectron(stage);await sqlite(stage);},repairDependencies:async(e)=>{log(`Existing dependencies need repair: ${e}`);fs.rmSync(path.join(stage,'node_modules'),{recursive:true,force:true});await npm(['ci','--no-audit','--no-fund'],stage);},build:()=>npm(['run','build'],stage)});
   if(!exists(path.join(stage,'dist','renderer','index.html'))||pkgAt(stage).version!==version)throw Error('Build/version verification failed');log('Checking cross-platform acceptance test loader.');await run(process.execPath,acceptanceLoaderArgs(),{cwd:stage});log('Running release acceptance tests.');await run(process.execPath,acceptanceTestArgs(),{cwd:stage});await run(process.execPath,runtimeAcceptanceArgs(),{cwd:stage});
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
-  const finalReport={...report,ai,log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
+  const finalReport={...report,ai,readiness:installationReadiness(ai),log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
   if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:win?undefined:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
   if(existing)await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});
   const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
@@ -482,6 +688,6 @@ async function main(){
   try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
   log(`ZEN ${version} installed. Previous version backup: ${existing?backup:'none (fresh installation)'}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
   if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
- }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{fs.closeSync(fd);fs.rmSync(lock,{force:true});}}
+ }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{releaseLock();}}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{log(`Installation stopped: ${e.stack||e}`);process.exitCode=1;});

@@ -129,3 +129,22 @@ test('missing destination asks for clarification without starting another model'
  },signal,()=>{}),/Which language/);
  assert.deepEqual(attempts,['qwen3:8b']);
 });
+
+test('single explicitly targeted recent translation binds full original with one planner proposal',async()=>{
+  const rows=[make('u','user','Tell me a story'),make('story','assistant',story)];
+  const {p,r,n}=await mockPlan('Translate your last answer into Chinese',[r=>({...intent('translate','recent'),recentTextRef:alias(r,'story')})],req=>{
+    const input=JSON.parse(req.messages[1].content);
+    assert.equal(input.recentText.length,2);
+    assert.ok(input.recentText.every(e=>e.type==='text'&&!e.current));
+    assert.ok(req.messages[1].content.length<5000);
+  },undefined,rows);
+  assert.equal(n,1);assert.equal(p.language,'Chinese');
+  assert.equal(selectedText(resolveExecutionSources(p,r)),story);
+});
+test('unoffered recent translation reference cannot bind archived content',async()=>{
+  const rows=[make('old','assistant','secret old text'),make('a','user','a'),make('b','assistant','b'),make('c','user','c'),make('d','assistant','d')];
+  const {p,r,n}=await mockPlan('Translate your last answer into Chinese',[
+    r=>({...intent('translate','recent'),recentTextRef:alias(r,'old')}),
+    r=>({kind:'translate',effort:'normal',sourceRefs:[alias(r,'d')],continuation:false,language:'Chinese'})],undefined,undefined,rows);
+  assert.equal(n,2);assert.equal(selectedText(resolveExecutionSources(p,r)),'d');
+});

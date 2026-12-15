@@ -11,6 +11,8 @@ export interface ApprovedMcpServer {
   command: string;
   args: readonly string[];
   cwd: string;
+  /** Host-only: launch the packaged Electron executable in Node mode. */
+  electronRunAsNode?: boolean;
   isAuthorized: () => boolean;
 }
 type Request = { name: string; arguments: Record<string, unknown> };
@@ -33,8 +35,8 @@ export interface McpEndpoint {
 }
 type ModuleLoader = (specifier: string) => Promise<unknown>;
 
-// Official MCP TypeScript SDK v1.29.0 (MIT, Node >=18). Dependency and lockfile
-// are owned by the integration lane. Lazy resolution avoids a startup dependency
+// Official MCP TypeScript SDK 1.32.2 (MIT, Node >=18). Dependency and lockfile
+// are owned by the MCP production lane. Lazy resolution avoids a startup dependency
 // until the host explicitly enables MCP. This does not install anything.
 export async function sdkStdioEndpoint(server: ApprovedMcpServer,
   load: ModuleLoader = id => import(id)): Promise<McpEndpoint> {
@@ -53,6 +55,7 @@ export async function sdkStdioEndpoint(server: ApprovedMcpServer,
     // The SDK inherits its own limited default environment. Never forward
     // process.env or credentials, and discard untrusted server stderr.
     stderr: 'ignore',
+    ...(server.electronRunAsNode ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {}),
   });
   return {
     connect: options => client.connect(transport, options),

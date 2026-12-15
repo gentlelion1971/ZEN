@@ -1,4 +1,5 @@
 import {defaultBrowser, launchBrowser} from '../browser-launch.js';
+import {openVerifiedBrowserDestination} from './browser.js';
 import {desktopCursor} from '../cursor-adapter.js';
 import {dispatchOpenTarget,applicationLabel,classifyOpenTarget} from '../open-target.js';
 import {listApplications,launchApplication,rankApplications} from '../application-registry.js';
@@ -45,6 +46,8 @@ export const computerTools:ToolDefinition[]=[
     website:async(target)=>{
       if(!ctx.permissions.canBrowseWeb)return {ok:false,error:'Web access disabled'};
       const browser = a.application === undefined ? 'default-browser' : applicationLabel(a.application);
+      if(process.platform==='win32'&&ctx.projectId===null&&ctx.browserRequest&&ctx.browserChat&&ctx.permissions.canRunBrowser)
+        return await openVerifiedBrowserDestination(ctx,target,browser);
       if(!defaultBrowser(browser)){
         if(ctx.projectId!==null || !ctx.permissions.canRunBrowser)return {ok:false,error:'Named browser launch is main chat only'};
         return launchBrowser(browser, await listApplications(), target, ctx.signal);
