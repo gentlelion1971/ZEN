@@ -105,6 +105,7 @@ export class Scheduler {
     if (this.deps.runScheduledJob) {
       for (const job of store.listScheduledJobs()) {
         if(signal.aborted||this.runtime.closed)return;
+        if(this.runningJobs.size>=20)break;
         if (!job.active || !job.nextRunAt) continue;
         if (new Date(job.nextRunAt) > now) continue;
         if (this.runningJobs.has(job.id)) continue;
