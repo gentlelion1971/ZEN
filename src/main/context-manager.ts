@@ -108,7 +108,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const history=rows.filter(m=>m.role==='user'||m.role==='assistant').slice(-4)
     .map(({role,content})=>({role,content:excerpt(content,1000)}));
   if(adjacent?.length===2){
-    history.splice(Math.max(0,history.length-2),2,...adjacent.map(m=>({...m})));
+    history.splice(Math.max(0,history.length-2),2,...adjacent.map(({role,content})=>({role,content})));
   }
   if(!history.length)return;
   // Amendments follow the original question and precede the recent exchange.
@@ -138,7 +138,9 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
     };
     // Preserve the original request and most recent correction before
     // retaining lengthy intermediate explanations. Never mutate the archive.
-    for(const m of history)if(m.role==='assistant')m.content=shorten(m.content);
+    for(const m of history)if(m.role==='assistant'){
+      m.content=limit>=128&&m.content.length>limit?referenceExcerpt(m.content,limit):shorten(m.content);
+    }
     if(Buffer.byteLength(encode())<=budget)break;
     if(limit<=256){
       while(updates.length>1 && Buffer.byteLength(encode())>budget)updates.shift();
@@ -250,4 +252,33 @@ export function adjacentExchange(rows:ContentMessage[]){
     role:row.role,content:referenceExcerpt(conversationText(row),row.role==='assistant'?2600:600),
     attachmentIds:row.attachments?.slice(0,8).map(a=>a.attachmentId).filter(Boolean),
   }));
+}
+
+// Supply the first inference with the same linked constraints as expanded recall.
+// Keep the adjacent pair intact. Never copy task IDs, tool arguments or files.
+export function linkedExchange(pair:ReturnType<typeof adjacentExchange>,rows:ContentMessage[],task?:ActiveTask){
+  if(!pair||pair.some(m=>m.attachmentIds?.length))return pair;
+  const link=linkedChat(rows,task);
+  if(!link||link.task.requestIds.at(-1)!==rows.at(-2)?.id)return pair;
+  const ids=new Set(link.task.requestIds.slice(1,-1).slice(-3));
+  const corrections=rows.filter(m=>m.chatId===link.first.chatId&&m.role==='user'&&ids.has(m.id)&&!m.attachments?.length)
+    .map(m=>excerpt(conversationText(m),160));
+  const original=link.first.id===rows.at(-2)?.id?undefined:excerpt(conversationText(link.first),350);
+  const recalled=link.task.recallIds?.length?recentDiscussion(rows,task)[0]?.recalled?.slice(-2):undefined;
+  if(!original&&!recalled?.length)return pair;
+  return [{...pair[0],earlierContext:{original,corrections,recalled}},pair[1]];
+}
+
+
+// Preserve the linked user constraints and latest question before spending
+// remaining space on the previous answer. Never edit the source exchange.
+export function fitAdjacent<T extends {role:string;content:string}>(pair:T[],request:string,budget:number){
+  const fits=(adjacent:T[])=>Buffer.byteLength(JSON.stringify({adjacent,request}))<=budget;
+  if(fits(pair))return pair;
+  if(pair.length!==2||pair[0].role!=='user'||pair[1].role!=='assistant')return;
+  for(const limit of [1600,960,640,400,256,160]){
+    const answer=referenceExcerpt(pair[1].content,limit);
+    const candidate=[pair[0],{...pair[1],content:answer}];
+    if(fits(candidate))return candidate;
+  }
 }

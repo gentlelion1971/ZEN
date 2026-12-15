@@ -362,9 +362,10 @@ const api = {
       captureId?:string,
       submissionId?:string,
     ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId,submissionId),
-    position:(chat:string):Promise<number|null>=>ipcRenderer.invoke('chat:position',chat),
-    onPosition:(cb:(chat:string,position:number|null)=>void)=>{
-      const listener=(_e:unknown,chat:string,position:number|null)=>cb(chat,position);
+    pauseQueued:(chat:string,id:string,paused:boolean):Promise<boolean>=>ipcRenderer.invoke('chat:pauseQueued',chat,id,paused),
+    position:(chat:string):Promise<{position:number|null;id?:string}>=>ipcRenderer.invoke('chat:position',chat),
+    onPosition:(cb:(chat:string,position:number|null,id?:string)=>void)=>{
+      const listener=(_e:unknown,chat:string,position:number|null,id?:string)=>cb(chat,position,id);
       ipcRenderer.on('chat:position',listener);
       return ()=>{ipcRenderer.removeListener('chat:position',listener);};
     },

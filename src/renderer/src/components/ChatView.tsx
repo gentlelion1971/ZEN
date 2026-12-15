@@ -155,15 +155,15 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const streamStateRef = useRef(streamState);
   streamStateRef.current = streamState;
   const view = chatStreamEntry(streamState, chatId);
-  const [task,setTask]=useState<{chat:string;position:number|null}|null>(null);
+  const [task,setTask]=useState<{chat:string;position:number|null;id?:string}|null>(null);
   useEffect(()=>{
     if(!chatId)return;
     let initial=true;
-    const off=window.agent.chats.onPosition((chat,position)=>{
-      if(chat===chatId){initial=false;setTask({chat,position});}
+    const off=window.agent.chats.onPosition((chat,position,id)=>{
+      if(chat===chatId){initial=false;setTask({chat,position,id});}
     });
-    void window.agent.chats.position(chatId).then(position=>{
-      if(initial)setTask({chat:chatId,position});
+    void window.agent.chats.position(chatId).then(({position,id})=>{
+      if(initial)setTask({chat:chatId,position,id});
     }).catch(()=>undefined);
     return ()=>{initial=false;off();};
   },[chatId]);
@@ -1610,9 +1610,12 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           {voiceError} {voiceSetupOffered && <button className="btn primary" disabled={voiceSetupBusy} onClick={()=>void prepareVoiceHere()}>{voiceSetupBusy?'Preparing…':'Set up voice (download)'}</button>} <button className="btn" disabled={voiceSetupBusy} onClick={() => {setVoiceError('');setVoiceSetupOffered(false);}}>Dismiss</button>
         </div>
       )}
-      {position!=null&&position>0&&(
+      {position!=null&&position!==0&&(
         <div role="status" style={{padding:'8px 16px'}}>
-          Saved. Waiting for local execution (queue position {position}). Stop cancels this request.
+          {position===-1?'Paused before execution. Resume while ZEN is open.':`Saved. Waiting for local execution (queue position ${position}).`}{' '}
+          {task?.id&&<button className="btn" onClick={()=>void window.agent.chats.pauseQueued(task.chat,task.id!,position!==-1)
+            .catch(()=>setNotice('Could not update the queue.'))}>{position===-1?'Resume':'Pause'}</button>}
+          {' '}Stop cancels this request.
         </div>
       )}
       {notice && (

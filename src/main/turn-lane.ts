@@ -6,10 +6,21 @@ export class TurnLane {
   private readonly run=pLimit(1);
   private readonly waiting=new Map<string,AbortController>();
   private active?:string;
+  private held=0;
+  private controls=new Map<string,{id:string;paused:boolean;change:(paused:boolean)=>void}>();
+  requestId(chat:string){return this.controls.get(chat)?.id;}
+  setPaused(chat:string,id:string,paused:boolean){
+    const control=this.controls.get(chat);
+    if(!control||control.id!==id||!this.waiting.has(chat)||control.paused===paused)return false;
+    control.change(paused);
+    this.changed(chat);
+    return true;
+  }
   constructor(private readonly publish:(chat:string,position:number|null)=>void=()=>{}){}
   position(chat:string){
     if(this.active===chat)return 0;
-    const index=[...this.waiting.keys()].indexOf(chat);
+    if(this.controls.get(chat)?.paused)return -1;
+    const index=[...this.waiting.keys()].filter(id=>!this.controls.get(id)?.paused).indexOf(chat);
     return index<0?null:index+1;
   }
   private changed(chat:string){
@@ -18,7 +29,7 @@ export class TurnLane {
       for(const id of this.waiting.keys())if(id!==chat)this.publish(id,this.position(id));
     }catch{/* Renderer shutdown cannot affect execution ownership. */}
   }
-  get depth(){return this.run.activeCount+this.run.pendingCount;}
+  get depth(){return this.run.activeCount+this.run.pendingCount+this.held;}
   // Background workers share the same conservative model budget as chat.
   // Saturation returns control to the worker's non-model fallback.
   async withModel<T>(execute:()=>Promise<T>):Promise<T|null>{
@@ -28,31 +39,60 @@ export class TurnLane {
   cancel(chat:string){this.waiting.get(chat)?.abort();}
   stop(){for(const controller of this.waiting.values())controller.abort();}
   canSubmit(chat:string){return this.active!==chat&&!this.waiting.has(chat)&&this.depth<20;}
-  async submit(chat:string,execute:()=>Promise<void>,onWaiting:()=>void){
+  async submit(chat:string,execute:()=>Promise<void>,onWaiting:()=>void,id=chat){
     if(!this.canSubmit(chat))return 'full';
     const controller=new AbortController();
     this.waiting.set(chat,controller);
-    const timer=setTimeout(()=>controller.abort(),120_000);
+    let remaining=120_000,start=performance.now();
+    let timer=setTimeout(()=>controller.abort(),remaining);
+    let wake:(()=>void)|undefined;
+    const control={id,paused:false,change:(paused:boolean)=>{
+      control.paused=paused;
+      if(paused){
+        clearTimeout(timer);
+        remaining=Math.max(0,remaining-(performance.now()-start));
+      }else{
+        start=performance.now();
+        timer=setTimeout(()=>controller.abort(),remaining);
+        wake?.();
+      }
+    }};
+    this.controls.set(chat,control);
     let work:(()=>Promise<void>)|undefined=execute;
     try {
       if(this.depth){this.changed(chat);onWaiting();}
       const cancelled=new Promise<'cancelled'>(resolve=>{
         controller.signal.addEventListener('abort',()=>{work=undefined;resolve('cancelled');},{once:true});
       });
-      const pending=this.run(async()=>{
-        if(!work||controller.signal.aborted)return 'cancelled' as const;
-        clearTimeout(timer);
+      // Wait outside p-limit so a paused request never owns the model.
+      while(true){
+        const pending=this.run(async()=>{
+          if(!work||controller.signal.aborted)return 'cancelled' as const;
+          if(control.paused)return 'held' as const;
+          clearTimeout(timer);
+          this.waiting.delete(chat);
+          this.controls.delete(chat);
+          this.active=chat;
+          this.changed(chat);
+          try{await work();}
+          finally{this.active=undefined;this.changed(chat);}
+          return 'finished' as const;
+        });
+        const result=await Promise.race([pending,cancelled]);
+        if(result!=='held')return result;
+        if(control.paused){
+          this.held++;
+          try{await Promise.race([new Promise<void>(resolve=>{wake=resolve;}),cancelled]);}
+          finally{this.held--;wake=undefined;}
+        }
+        if(controller.signal.aborted)return 'cancelled';
         this.waiting.delete(chat);
-        this.active=chat;
+        this.waiting.set(chat,controller);
         this.changed(chat);
-        try{await work();}
-        finally{this.active=undefined;this.changed(chat);}
-        return 'finished' as const;
-      });
-      return await Promise.race([pending,cancelled]);
+      }
     } finally {
       clearTimeout(timer);
-      if(this.waiting.get(chat)===controller){this.waiting.delete(chat);this.changed(chat);}
+      if(this.waiting.get(chat)===controller){this.controls.delete(chat);this.waiting.delete(chat);this.changed(chat);}
     }
   }
 }

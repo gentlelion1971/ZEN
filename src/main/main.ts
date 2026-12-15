@@ -17,7 +17,7 @@ import {computerTools} from './tools/computer.js';
 import {createSelfManagementTools} from './tools/self-management.js';
 import {readDocument, type DocumentRead} from './document-reader.js';
 import {createHash} from 'node:crypto';
-import {adjacentExchange,plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
+import {linkedExchange,adjacentExchange,plannerCandidates,workingHistory,linkedChat,recentDiscussion,recallCandidates,searchExchanges,followUpPayload,followUpRules} from './context-manager.js';
 import {buildContentRegistry,resolveExecutionSources,selectedText,readActiveTask,taskForPlan,taskForPrompt,stripEdgeInstruction,noteFileSearch,conversationText,type ContentEntry,type ActiveTask,type ActionReceipt} from './content-registry.js';
 import {partitionText} from './document-coverage.js';
 import { readSkills, draftSkill, chooseSkill, type Skill } from './skills.js';
@@ -97,7 +97,8 @@ import {
 } from './math-function.js';
 import { imageTaskKey, readImageTask, imageFollowup, type ImageTask } from './conversation-context.js';
 import { findRecentPhotoTurn, imagePromptFromRequest, routeChatTurn } from './orchestrator.js';
-import { translateTextChunked } from './translation.js';
+import { translateTextChunked, translationArguments } from './translation.js';
+import { proposeSpecialist } from './specialist-proposal.js';
 import {
   emailContentContext,
   formatEmailForChat,
@@ -245,7 +246,7 @@ let appQuitting = false;
 let tray: Tray | null = null;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
-const turnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position));
+const turnLane:TurnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position,turnLane.requestId(chat)));
 const mailboxLane=new ResourceLane(2);
 let moving=false;
 const abortControllers = new Map<string, AbortController>();
@@ -1736,7 +1737,9 @@ function registerIpc(): void {
   // Activity traces (v0.2.24): persisted per-turn traces for one chat,
   // oldest first, with each turn's downloads attached.
   ipcMain.handle('trace:list', (_e, chatId: string) => getTraceStore().tracesForChat(chatId));
-  ipcMain.handle('chat:position',(_e,chat:string)=>turnLane.position(chat));
+  ipcMain.handle('chat:position',(_e,chat:string)=>({position:turnLane.position(chat),id:turnLane.requestId(chat)}));
+  ipcMain.handle('chat:pauseQueued',(_e,chat:string,id:string,paused:boolean)=>
+    typeof id==='string'&&typeof paused==='boolean'&&turnLane.setPaused(chat,id,paused));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
     turnLane.cancel(chatId);
     closeBrowsers(chatId);
@@ -2384,24 +2387,25 @@ async function handleChatSend(
     try{
       if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
         const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
-        store.addMessage(chatId,'assistant',reply);
+        store.closeUnsettledTurn(chatId,userMessage.id,reply);
         sendToRenderer('agent:token',chatId,reply);
         sendToRenderer('agent:done',chatId);
         return;
       }
       if(selection()!==selected){
-        store.addMessage(chatId,'assistant','Model settings changed while waiting. This request was saved without executing.');
+        store.closeUnsettledTurn(chatId,userMessage.id,'Model settings changed while waiting. This request was saved without executing.');
         sendToRenderer('agent:done',chatId);
         return;
       }
       await executeChatSend(chatId,text,source,userMessage,count,captureId);
     } finally {
+      const stopped=abortControllers.get(chatId)?.signal.aborted;
       abortControllers.delete(chatId);
-      store.finishSubmission(userMessage.id);
+      store.closeUnsettledTurn(chatId,userMessage.id,undefined,stopped);
     }
-  },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'));
+  },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
   if(outcome!=='finished'){
-    if(store.finishSubmission(userMessage.id))store.addMessage(chatId,'assistant','Stopped before execution. Your message was saved.');
+    store.stopQueuedSubmission(chatId,userMessage.id);
     sendToRenderer('agent:done',chatId);
   }
 }
@@ -2512,7 +2516,7 @@ async function executeChatSend(
       base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
       allowBrowser:process.platform==='win32'&&permissions.canRunBrowser&&permissions.canBrowseWeb,
-      adjacent, candidates:()=>recallCandidates(historyForSearch()),
+      adjacent:linkedExchange(adjacent,conversationRows(),previousTask), candidates:()=>recallCandidates(historyForSearch()),
       search:priorMessages.length>4 ? query=>searchExchanges(historyForSearch(),query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
         ? ()=>recentDiscussion(conversationRows(),previousTask) : undefined,
@@ -2589,6 +2593,12 @@ async function executeChatSend(
       directPlan=await currentPhotoOperation(ollamaBaseUrl(),skillModel,text,registry,context,timeout());
       if(directPlan)planningLog.push('Bound the current photo to a read-only text operation.');
     }
+    if(!directPlan && canRecover && candidates.length && !remote &&
+       store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
+      directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,text,registry,translationArguments(text),controller.signal);
+      controller.signal.throwIfAborted();
+      if(directPlan)planningLog.push('Bound a current-source specialist tool proposal.');
+    }
     semantic = directPlan ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
@@ -2604,13 +2614,12 @@ async function executeChatSend(
   } catch(e) {
     if((e instanceof TranslationClarification || e instanceof UnrequestedBrowser) && !controller.signal.aborted){
       try {
-        const clarification=store.addMessage(chatId,'assistant',e.message);
         if(source==='local'&&e instanceof TranslationClarification&&e.pendingPhoto){
           const pending:ActiveTask={kind:'translate',status:'stopped',goal:'Translate the attached image',
-            requestIds:[userMessage.id],sourceIds:[e.pendingPhoto.id],lastResultId:clarification.id,
+            requestIds:[userMessage.id],sourceIds:[e.pendingPhoto.id],
             awaitingPhotoLanguage:{extractText:e.pendingPhoto.extractText}};
-          store.setSetting(taskKey,JSON.stringify(pending));
-        }
+          store.settleTurn(chatId,userMessage.id,pending,'stopped',undefined,e.message);
+        }else store.closeUnsettledTurn(chatId,userMessage.id,e.message);
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
         trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');
@@ -2741,15 +2750,21 @@ async function executeChatSend(
   // description in this turn's context came from it. Record it here
   // (the description itself was produced by the renderer before the
   // turn started, so there is no later point to catch it at).
-  const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, source?: TraceAnswerSource): void => {
+  let settled=false;
+  const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string): void => {
+    if(settled)return;
+    activeTask=store.settleTurn(chatId,userMessage.id,activeTask,outcome,error,reply,id=>{
+      attachCreatedFiles(id);
+      if(source==='remote'&&reply&&outcome==='done')store.addNotification('chat_done',chat.title,reply.slice(0,200),chatId);
+    });
+    settled=true;
     const running = runningTraces.get(chatId);
     if (!running) return;
-    const withSource = source ? traceSetAnswerSource(running, source) : running;
+    const withSource = answerSource ? traceSetAnswerSource(running, answerSource) : running;
     const finished = traceFinish(withSource, outcome, error);
-    try { const last=store.listMessages(chatId,1)[0]; activeTask={...activeTask,status:outcome,lastResultId:last?.role==='assistant'?last.id:undefined,failure:error};store.setSetting(taskKey,JSON.stringify(activeTask)); } catch(e){logSetup('Task state update failed: '+String(e));}
-    getTraceStore().recordTurn(finished);
     runningTraces.delete(chatId);
-    emitTrace(finished);
+    try{getTraceStore().recordTurn(finished);emitTrace(finished);}
+    catch(e){logSetup('Trace publication failed: '+String(e));}
   };
   /** Record task execution and planning facts, not semantic approval. */
   const recordTaskEvent = (detail: string): void => {
@@ -2917,7 +2932,7 @@ async function executeChatSend(
       else if (name === 'computer_mouse_move' && data?.verified) answer = chinese ? '已验证鼠标位置。' : 'Verified the cursor at the requested position.';
       else answer = chinese ? '已发送操作请求，尚未验证结果。' : 'Sent the request to the operating system. The result is unverified.';
       const final=answer+(data?.matches?.length?'\n\n'+(chinese?'可能的应用：':'Possible applications:')+'\n'+data.matches.map(n=>'- '+n).join('\n'):'');
-      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);const saved=store.addMessage(chatId,'assistant',final);attachCreatedFiles(saved.id);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic');}else finishTrace('stopped');
+      if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic',final);}else finishTrace('stopped');
       sendToRenderer('agent:done',chatId);abortControllers.delete(chatId);return;
     }
   }
@@ -3042,8 +3057,8 @@ async function executeChatSend(
       emit(`\n\n---\n${failures?'**Incomplete:** ':''}${coverage}\n`);
       if(sourceWarnings)emit(`\n${sourceWarnings} source units have extraction caveats. Check important values against the originals; details are in the execution trace.\n`);
       await validateCompletedResult(final,{documentCoverage:{completed,total,failures}});
-      store.addMessage(chatId,'assistant',final);finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model');sendToRenderer('agent:done',chatId);
-    }catch(e){const message=String(e);emit(`\n\nDocument processing incomplete: ${message}`);store.addMessage(chatId,'assistant',final);finishTrace(controller.signal.aborted?'stopped':'error',message,'model');sendToRenderer('agent:done',chatId);}
+      finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model',final);sendToRenderer('agent:done',chatId);
+    }catch(e){const message=String(e);emit(`\n\nDocument processing incomplete: ${message}`);finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
     finally{abortControllers.delete(chatId);}return;
   }
 
@@ -3063,10 +3078,10 @@ async function executeChatSend(
     if (!authorized || controller.signal.aborted) {
       const message = 'I could not verify an image request. No image was created or downloaded.';
       if (!controller.signal.aborted) {
-        store.addMessage(chatId,'assistant',message);
+
         sendToRenderer('agent:token',chatId,message);
       }
-      finishTrace(controller.signal.aborted?'stopped':'error',message,'deterministic');
+      finishTrace(controller.signal.aborted?'stopped':'error',message,'deterministic',controller.signal.aborted?undefined:message);
       abortControllers.delete(chatId);
       sendToRenderer('agent:done',chatId);
       return;
@@ -3095,10 +3110,10 @@ async function executeChatSend(
       if (!approved || controller.signal.aborted) {
         const message='Picture setup cancelled. No image was generated.';
         if (!controller.signal.aborted) {
-          store.addMessage(chatId,'assistant',message);
+
           sendToRenderer('agent:token',chatId,message);
         }
-        finishTrace('stopped',undefined,'deterministic');
+        finishTrace('stopped',undefined,'deterministic',controller.signal.aborted?undefined:message);
         abortControllers.delete(chatId);
         sendToRenderer('agent:done',chatId);
         return;
@@ -3112,10 +3127,10 @@ async function executeChatSend(
         const stopped=controller.signal.aborted||status==='stopped';
         const message=status==='timeout'?'Picture setup is taking longer than 30 minutes. It can continue in the background. No picture was generated.':imageSetupError||'Picture setup did not finish.';
         if(!stopped){
-          store.addMessage(chatId,'assistant',message);
+
           sendToRenderer('agent:token',chatId,message);
         }
-        finishTrace(stopped?'stopped':'error',stopped?undefined:message,'deterministic');
+        finishTrace(stopped?'stopped':'error',stopped?undefined:message,'deterministic',stopped?undefined:message);
         abortControllers.delete(chatId);
         sendToRenderer('agent:done',chatId);
         return;
@@ -3189,13 +3204,12 @@ async function executeChatSend(
     const earlyAnswer = imageOnlyAnswer ?? emailOnlyAnswer ?? '';
     logAgentEvent({ type: 'orchestrator', chatId, kind: plan.kind, thinking: plan.thinking, model: modelLabel, reason: plan.reason });
     await validateCompletedResult(earlyAnswer);
-    const saved = store.addMessage(chatId, 'assistant', earlyAnswer);
-    attachCreatedFiles(saved.id);
+
     const incomplete = imageOnlyAnswer !== null && !createdFiles.some(f=>f.mimeType.startsWith('image/'));
-    finishTrace(incomplete ? 'error' : 'done', incomplete ? 'No image produced' : undefined, 'deterministic');
+    finishTrace(incomplete ? 'error' : 'done', incomplete ? 'No image produced' : undefined, 'deterministic',earlyAnswer);
     sendToRenderer('agent:done', chatId);
     abortControllers.delete(chatId);
-    
+
     return;
   }
   // Self-healing (v0.2.24): a fresh machine may not have Ollama running
@@ -3357,23 +3371,22 @@ async function executeChatSend(
       });
       const translation = prefix + result.translation;
       await validateCompletedResult(translation);
-      const saved = store.addMessage(chatId, 'assistant', translation);
-      attachCreatedFiles(saved.id);
-      finishTrace('done', undefined, 'model');
+
+      finishTrace('done', undefined, 'model',translation);
       sendToRenderer('agent:done', chatId);
       abortControllers.delete(chatId);
-      
+
       return;
     } catch (e) {
-      if(partialTranslation) store.addMessage(chatId,'assistant',partialTranslation+'\n\n[Translation incomplete]');
+      const partial=partialTranslation?partialTranslation+'\n\n[Translation incomplete]':undefined;
       if (controller.signal.aborted) {
-        finishTrace('stopped');
+        finishTrace('stopped',undefined,undefined,partial);
         sendToRenderer('agent:done', chatId);
         abortControllers.delete(chatId);
         return;
       }
       const message = e instanceof Error ? e.message : String(e);
-      finishTrace('error', message); sendToRenderer('agent:error', chatId, message);
+      finishTrace('error', message,undefined,partial); sendToRenderer('agent:error', chatId, message);
       abortControllers.delete(chatId);  return;
     }
   }
@@ -3739,10 +3752,9 @@ async function executeChatSend(
     if(declined){
       const message=/chinese|zh|中文/i.test(conversationLanguage)
         ? '未獲批准，已停止此操作並跳過餘下步驟。' : answer;
-      const saved=store.addMessage(chatId,'assistant',message);
-      attachCreatedFiles(saved.id);
+
       sendToRenderer('agent:token',chatId,message);
-      finishTrace('stopped',undefined,'deterministic');
+      finishTrace('stopped',undefined,'deterministic',message);
       sendToRenderer('agent:done',chatId);
       return;
     }
@@ -3762,14 +3774,8 @@ async function executeChatSend(
       sendToRenderer('agent:token', chatId, deterministicChartMarkdown);
     }
     await validateCompletedResult(finalText);
-    if (finalText.trim()) {
-      const saved = store.addMessage(chatId, 'assistant', finalText);
-      attachCreatedFiles(saved.id);
-    }
-    if (source === 'remote') {
-      store.addNotification('chat_done', chat.title, finalText.slice(0, 200), chatId);
-    }
-    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model');
+
+    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined);
     sendToRenderer('agent:done', chatId);
   } catch (e) {
     // A user-pressed Stop aborts the Ollama stream, which rejects here.
@@ -3783,15 +3789,7 @@ async function executeChatSend(
       // a streamed offer/refusal is dropped, not saved next to it.
       const hasImage = createdFiles.some((f) => f.mimeType.startsWith('image/'));
       const abortText = hasImage ? pictureTurnAnswer(streamed) : streamed.trim();
-      if (abortText) {
-        // v0.2.32: a stopped turn saves the streamed text — the
-        // supervisor below never runs for it, so a pip instruction or
-        // bare refusal the model streamed would reach the chat as-is.
-        // Run the same text repair the supervisor applies.
-        const saved = store.addMessage(chatId, 'assistant', abortText);
-        attachCreatedFiles(saved.id);
-      }
-      finishTrace('stopped', undefined, abortText ? 'model' : undefined);
+      finishTrace('stopped', undefined, abortText ? 'model' : undefined,abortText||undefined);
       sendToRenderer('agent:done', chatId);
       return;
     }
@@ -3814,8 +3812,7 @@ async function executeChatSend(
     if (createdFiles.some((f) => f.mimeType.startsWith('image/'))) {
       const caption = pictureTurnAnswer(streamed);
       await validateCompletedResult(caption);
-      const saved = store.addMessage(chatId, 'assistant', caption);
-      attachCreatedFiles(saved.id);
+
       const running = runningTraces.get(chatId);
       if (running) {
         runningTraces.set(
@@ -3827,7 +3824,7 @@ async function executeChatSend(
         );
         emitTrace(runningTraces.get(chatId) as TurnTrace);
       }
-      finishTrace('done', undefined, 'model');
+      finishTrace('done', undefined, 'model',caption);
       sendToRenderer('agent:done', chatId);
       return;
     }
@@ -3835,7 +3832,7 @@ async function executeChatSend(
     sendToRenderer('agent:error', chatId, message);
   } finally {
     abortControllers.delete(chatId);
-    
+
   }
 }
 

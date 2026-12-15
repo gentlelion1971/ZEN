@@ -1,5 +1,9 @@
 # ZEN development checkpoint
 
+## Lane C · forward-merge handoff
+
+Merged inspected integration e4631c4c995c5ce9653ff8d9f2020087d0e5ee2c into lane C only, preserving all lane A changes and all independent lane C file blobs from d050b716ca222c980a3831532f86e7273c693878. The only overlap since 1dcc71abf27dbcdce8da503520af753201c8d2a4 was additive DEVELOPMENT-STATUS.md sections; both histories retained. No change to the integration ref or shared interface implementation. Local Node 22.16.0: 4 camera tests against the exact committed camera-turn.ts blob and 5 extracted browser validator checks passed (9 total); no full checkout/build due to DNS restriction. The 5 browser checks include original request offsets, incomplete bare hostname path/port/query/fragment, mismatched browser, and alternate destinations. The vision and planner integration tests are committed but await repository CI. The earlier SQLite mismatch recovered successfully; packaged identity call-count assertion still requires lane A's shared runtime correction (PR #1 coordination comment). Draft PR #2 remains unmerged. New CI had not registered on the diverged branch; recheck after conflict reconciliation.
+
 ## Lane C · browser binding and photo regression checkpoint
 
 Follow-up to 10dc7a5837685bead0fcdfa70028379a94a75f21: reject incomplete bare-host destinations rather than dropping a path, port, query or fragment. Do not infer an image-translation target from the reply-language preference. Added fixture regressions for both. Node 22.16.0 in isolated chat container: four camera tests passed against the exact Git blob bac10b3e8c245af187a6ab959b31afefe58d978f; four initial browser binding harness tests passed against an extracted validator. Full checkout unavailable (GitHub DNS blocked). Lane A coordination comment on PR #1 documents the shared identity-mode contract mismatch; no shared fast-response edits or weakened assertions. GitHub Actions had not registered a run for 10dc7a5 at the last check. Normal PR validation remains required.
@@ -15,6 +19,29 @@ The owner confirmed the existing INSTALL-ZEN.cmd worked on the Windows test PC. 
 On feature/chatgpt-photo-goal-browser-binding (base 1dcc71ab), e31b6bd distinguishes public read-only research from native navigation and allows a bounded semantic correction rather than requiring a URL; e8f531e adds a fixture regression. b77ea0d binds a short current-request public search phrase to a host-generated DuckDuckGo Lite URL. e696ae8 routes eligible local web_search calls through the existing visible Playwright MCP / BrowserSession path, enforcing local main-chat permissions, exact search destination, browser choice, cancellation and existing same-origin restrictions. It does not bypass challenges or introduce another browser runtime. 1340469 adds target binding regressions. No real Windows or live model tests run by this session. Search results are read in the visible window; subsequent cross-site lookups may still use the existing non-visible reader. Generic click/fill/tab handling, persistent profiles, shopping coverage and native desktop verification remain open.
 
 Prior PR #2 Windows and macOS CI at eb6c8cc passed; Linux packaged-turn assertion (4 versus 2 at scripts/test-packaged-turn.mjs:69) failed and is not waived. Validate this new revision with targeted planner/browser regressions and required CI before integrating. Do not change expected assertions merely to pass. No Codex invocation, paid credit purchase, stable release or merge. Use INSTALL-ZEN.cmd for desktop installs, preserving private data and compatible shared models.
+
+## Lane A · current-source specialist migration (ordinary ChatGPT)
+
+Base 9cd566b3df6cfba2f31410e3c7c9c5c241afe082. Added a single model-driven read-only proposal for explicit inline translation and one current non-image document. The host binds source refs, exact request and deterministic target; source content and historical data are excluded from selection. Main uses existing document and chunked translation execution. Ambiguous or unsupported requests remain on the existing planner path; no photo/native-action changes (lane C). Five fixture regressions in the Windows conversation-context suite. Node 22.16.0 isolated run passed six synthetic tests against the exact specialist-proposal.ts Git blob c29ddc492fae4730ef66d146f62ea0193615cfbc (verified with git hash-object): full inline source binding, document isolation, bound language, invalid proposals, zero-call guards, late cancellation. Local full clone unavailable (DNS); integrated tests/build await Windows CI. No live model or physical Windows result. Remaining migration: delegated/context specialist flows, remote/project paths and long-session benchmarks; coordinate lane C before changing its interfaces.
+
+
+## Lane A · queued controls and small-context execution
+
+Base b7685e1, owner instructions a17d4c1 integrated in d89e5df. 30ce877 and f77b672 connect queued pause/resume through TurnLane, main, preload and ChatView. Controls check the request ID. Held work frees the model and keeps its remaining queue timeout. Shutdown cancels held work without replay. Running actions still use Stop. Store closes early exits against matching running submissions. Context manager and fast response preserve formatted references in bounded adjacent prompts.
+
+Typecheck and 80 existing checks passed. Temporary probes exercised 20 submissions, stale controls, cancellation, resume, shutdown, mailbox progress, SQLite rollback and early exits. Simulated 2048 and 8192 context prompts retained a middle equation. Windows UI, live Ollama and physical hardware remain unverified.
+
+Next verify queued controls on packaged Windows, extend safe interruption boundaries for running tasks and coordinate lane D admission before scheduler changes. PRs #2 and #3 remain separate. No release or manual build.
+
+
+## Windows kernel and linked context · 7d62a30
+
+PR #1, base 1dcc71a. Main and store now commit tool replies, result IDs, task outcome, attachment metadata and running receipt removal in one SQLite transaction. Queued cancellation is conditional and atomic. Context manager and fast response include the original linked question, up to three intervening corrections and two recalled excerpts on the first local inference. File copies remain outside SQLite rollback guarantees.
+
+Main/preload build and 80 existing focused checks passed. Temporary SQLite probes covered attachment rollback, duplicate completion, stale links, cancellation, restart, isolation and correction order. No live Windows or Qwen verification.
+
+Draft PR #2 e1a3030 remains separate. Hosted Ubuntu log shows a better-sqlite3 load error and assertion failure. Reconcile that gate before integration. Next extend durable receipts to remaining early exits and verify linked first-turn context under small local model budgets, then check live Windows cancellation and recovery.
+
 
 ## Windows Agent Kernel and context · 2026-12-15
 
