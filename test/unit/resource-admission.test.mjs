@@ -92,3 +92,30 @@ test('20 tasks never oversubscribe or leak any dimension', async () => {
   assert.equal(count, 20);
   assert.deepEqual(gate.snapshot(), {used: zero, active: 0, queued: 0});
 });
+
+test('managed work cannot release early; abort between grant and execution skips callback', async () => {
+  const gate = new ResourceAdmission(budget);
+  await gate.run(req('managed', gpu), lease => {
+    assert.equal(lease.release, undefined);
+    assert.ok(Object.isFrozen(lease.resources));
+    assert.equal(gate.snapshot().used.gpuSlots, 1);
+  });
+  const controller = new AbortController();
+  const work = gate.run(req('race', gpu, {signal: controller.signal}), () => assert.fail('aborted work started'));
+  controller.abort();
+  await assert.rejects(work, {name: 'AbortError'});
+  assert.deepEqual(gate.snapshot(), {used: zero, active: 0, queued: 0});
+});
+
+test('weighted RAM and VRAM limits apply even with spare execution slots', async () => {
+  const gate = new ResourceAdmission({...budget, gpuSlots: 2, modelSlots: 2});
+  const first = await gate.acquire(req('one', {gpuSlots: 1, vramMiB: 6000, ramMiB: 3072}));
+  const second = gate.acquire(req('two', {gpuSlots: 1, vramMiB: 3000, ramMiB: 2048}));
+  const third = gate.acquire(req('three', {cpuSlots: 1, ramMiB: 2048}));
+  assert.equal(gate.snapshot().queued, 2);
+  first.release();
+  const leases = await Promise.all([second, third]);
+  assert.equal(gate.snapshot().used.ramMiB, 4096);
+  for (const lease of leases) lease.release();
+  assert.deepEqual(gate.snapshot().used, zero);
+});
