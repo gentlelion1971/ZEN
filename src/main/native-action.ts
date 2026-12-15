@@ -90,12 +90,28 @@ export function browserRequest(value:unknown,request:string):NativeAction|undefi
   const site=proposal.site.trim().toLowerCase();
   if(proposal.operation==='launch'&&!site)
     return parseNativeAction({name:'computer_launch_app',application},request);
-  if(proposal.operation!=='visit'||/https?:[/][/]/i.test(request))return;
-  const target=homePages.get(site);
-  if(!target)return;
+  if(proposal.operation!=='visit')return;
+  // The model chooses navigation; the host binds the supplied destination.
+  // An explicit URL must be copied verbatim, including case, query and fragment.
+  const literals=request.match(/https?:\/\/[^\s<>"'，。]+/gi)??[];
+  if(literals.length){
+    const literal=literals[0];
+    if(literals.length!==1||proposal.site.trim()!==literal)return;
+    return parseNativeAction({name:'computer_open',application,target:literal},request);
+  }
+  // Known homepages may also be supplied as a bare hostname. Do not infer
+  // arbitrary domains or accept a brand mention beside another destination.
   const labels:string[]=request.toLowerCase().match(/[a-z0-9]+(?:[.-][a-z0-9]+)*/g)??[];
-  if(labels.filter(label=>homePages.has(label)).length!==1||!labels.includes(site)||
-     labels.some(label=>label.includes('.'))||request.includes('@'))return;
+  const homes=new Map(homePages);
+  for(const target of homePages.values()){
+    const host=new URL(target).hostname;
+    homes.set(host,target);
+    if(host.startsWith('www.'))homes.set(host.slice(4),target);
+  }
+  const target=homes.get(site);
+  if(!target||request.includes('@'))return;
+  if(labels.filter(label=>homes.has(label)).length!==1||!labels.includes(site)||
+     labels.some(label=>label.includes('.')&&label!==site))return;
   validateBrowserChoice(request,application);
   return {name:'computer_open',application,target};
 }
