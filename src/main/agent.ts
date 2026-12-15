@@ -132,6 +132,9 @@ export function buildSystemPrompt(
 
 import { parseNativeAction, type NativeAction } from './native-action.js';
 export interface AgentRunOptions {
+  requestId?:string;
+  /** Host-side revocation check; must return the same authorized tool contract. */
+  refreshTool?:(tool:ToolDefinition)=>ToolDefinition|undefined;
   browserRequest?:string;
   allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
@@ -192,8 +195,9 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 /** Run one agent turn. Returns the final assistant text. */
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
-  const ctx: ToolContext = { browserRequest:opts.browserRequest,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => opts.onThinking?.(message+"\n") };
+  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)opts.onThinking?.(message+"\n");} };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
+  const refresh=(tool:ToolDefinition|undefined)=>tool&&(opts.refreshTool?opts.refreshTool(tool):tool);
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
   const tools=toOllamaTools(opts.tools);
   if(opts.allowSiteSearch&&opts.browserRequest&&!opts.remote){
@@ -208,6 +212,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let readingPage=false;
   let reader:ToolDefinition|undefined;
   let observations=0;
+  let lastPageCall:string|undefined;
   const scopedLookup=!!opts.browserRequest&&/https?:\/\//i.test(opts.browserRequest);
   const failedCalls=new Set<string>();
   const completedCalls=new Set<string>();
@@ -247,6 +252,23 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     // arguments or results — name, ok/failed and duration only.
     opts.onTraceEvent?.({ name: toolName, ok, error, durationMs, ts: Date.now() });
   };
+  // Record the actual handler outcome, even after Stop. Callback/persistence
+  // failures propagate outside the handler catch: never replay a side effect
+  // simply because its receipt could not be saved.
+  const invoke=async(def:ToolDefinition,args:Record<string,unknown>):Promise<ToolResult>=>{
+    opts.signal?.throwIfAborted();
+    const start=Date.now();
+    let result:ToolResult;
+    try{result=await def.handler(args,ctx);}
+    catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
+    try{
+      recordToolResult(def.name,result.ok,result.error,Date.now()-start);
+      opts.onToolResult?.(def.name,args,result);
+    }finally{
+      if(opts.onCreatedFile)for(const file of ctx.createdFiles.splice(0))opts.onCreatedFile(file);
+    }
+    return result;
+  };
   // When a tool failed in this turn, the error is recorded for the
   // trace (lastError above) — but it is NEVER appended to the visible
   // reply. v0.2.34: the old code appended "\n\nTool error:
@@ -261,7 +283,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
 
   return runTurn<string>({
     signal: opts.signal,
-    limit: MAX_TOOL_ITERATIONS,
+    limit: opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
     exhausted: 'I ran out of tool steps before finishing. Please try a smaller request.',
     record: (event, step, reason) => {
       if (event === 'turn/end') logTurn();
@@ -285,7 +307,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             model: opts.remote.modelName,
             messages,
             tools,
-            onToken: opts.onToken,
+            onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
             signal: opts.signal,
           })
         : await ollamaChatStream({
@@ -293,10 +315,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             messages:context,
             tools:visible,
             think: opts.think,
-            onToken: opts.onToken,
-            onThinking: opts.onThinking,
+            onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
+            onThinking: token=>{if(!opts.signal?.aborted)opts.onThinking?.(token);},
             signal: opts.signal,
           });
+      opts.signal?.throwIfAborted();
       const { content, toolCalls } = turn;
       if ('toolsUnsupported' in turn && turn.toolsUnsupported) toolsUnsupported = true;
       // Discovery has no side effects. If the next response ends without
@@ -312,14 +335,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         const action=await opts.recoverBrowser();
         opts.signal?.throwIfAborted();
         if(action && byName.has(action.name) && ['computer_open','computer_launch_app'].includes(action.name)){
-          const def=byName.get(action.name)!;
-          if(!def.requiresConfirmation){
-            const {name,...args}=action;
-            const start=Date.now();
-            const result=await def.handler(args,ctx).catch((error:unknown)=>({ok:false,error:String(error)}));
-            recordToolResult(name,result.ok,result.error,Date.now()-start);
-            opts.onToolResult?.(name,args,result);
-            return {kind:'completed',value:result.ok?'Browser request sent. The result is unverified.':'The browser request failed.'};
+          const def=refresh(byName.get(action.name));
+          if(def&&!def.requiresConfirmation){
+            const {name:_name,...args}=action;
+            const result=await invoke(def,args);
+            opts.signal?.throwIfAborted();
+            return {kind:'completed',value:!result.ok?'The browser request failed.':(result.data as {navigationVerified?:boolean}|undefined)?.navigationVerified===true?'I verified the requested page loaded.':'Browser request sent. The result is unverified.'};
           }
         }
       }
@@ -347,7 +368,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       }
 
       if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
-      if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(scopedLookup&&call.function.name==='web_lookup')))
+      if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(opts.browserRequest&&['web_lookup','computer_open'].includes(call.function.name))))
         return {kind:'completed',value:'I could not safely combine page inspection with other actions. No action ran in this step.'};
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
       if(!opts.remote && catalog.lazy){
@@ -368,7 +389,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
       }
       for (const call of toolCalls) {
-        const def = readingPage?reader:byName.get(call.function.name);
+        const offered=readingPage?reader:byName.get(call.function.name);
+        let def=refresh(offered);
+        if(offered&&!def){
+          recordToolResult(offered.name,false,'Tool authorization changed.');
+          return {kind:'completed',value:'Tool authorization changed. No action ran.'};
+        }
         if (!def) {
           const error = `Unknown tool: ${call.function.name}`;
           recordToolResult(call.function.name, false, error);
@@ -394,6 +420,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(pending[0]!==effect)
             return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
+        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare'].includes(String(args.action??'read'))&&lastPageCall===signature)
+          return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
@@ -418,23 +446,26 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           }
         }
         opts.signal?.throwIfAborted();
-        try {
-          const toolStart = Date.now();
-          const result = await def.handler(args, ctx);
-          if(!opts.remote){
-            if(result.ok){discoverySteps=0;failedCalls.clear();}
-            else failedCalls.add(signature);
-          }
-          recordToolResult(def.name, result.ok, result.error, Date.now() - toolStart);
-          if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')){
+        // Check revocation again after a potentially long confirmation dialog.
+        def=refresh(def);
+        if(!def)return {kind:'completed',value:'Tool authorization changed. No action ran.'};
+        const result=await invoke(def,args);
+        opts.signal?.throwIfAborted();
+        if(!opts.remote){
+          if(result.ok)discoverySteps=0;
+          else failedCalls.add(signature);
+        }
+          const page=result.data as {moved?:boolean;navigationVerified?:boolean}|undefined;
+          const verifiedOpen=result.ok&&page?.navigationVerified===true&&!!opts.browserRequest&&
+            ['computer_open','web_lookup'].includes(def.name);
+          if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')||verifiedOpen){
             if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
-            if(!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
+            if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
             observations++;
-            const page=result.data as {moved?:boolean}|undefined;
-            if(observations>=5||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
+            lastPageCall=signature;
+            if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
           }
-          opts.onToolResult?.(def.name,args,result);
           if(!opts.remote&&opts.progress&&effect){
             if(result.ok)completedCalls.add(signature);
             const state=opts.progress();
@@ -443,24 +474,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               return {kind:'completed',value:'I could not verify the previous operation. No dependent step was run.'};
             }
           }
-          messages.push({ role: 'tool', content: JSON.stringify(result) });
-          // Forward files the tool just created (v0.2.23) right away, so
-          // they survive even when the turn is aborted afterwards: the
-          // file exists on disk either way, and the chat must show it.
-          if (opts.onCreatedFile) {
-            for (const file of ctx.createdFiles.splice(0)) opts.onCreatedFile(file);
-          }
-        } catch (e) {
-          const error = e instanceof Error ? e.message : String(e);
-          if(!opts.remote)failedCalls.add(signature);
-          recordToolResult(def.name, false, error);
-          if(!opts.remote&&opts.progress&&effect)
-            return {kind:'completed',value:'The operation failed. No dependent step was run.'};
-          messages.push({
-            role: 'tool',
-            content: JSON.stringify({ ok: false, error }),
-          });
-        }
+        messages.push({ role: 'tool', content: JSON.stringify(result) });
       }
       return {kind:'continue'};
     },

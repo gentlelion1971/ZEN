@@ -80,3 +80,35 @@ export async function productObservations(page:Page){
   }
   return offers;
 }
+
+/** Compare only offers from independently observed exact detail-page URLs.
+ * Merchant metadata is not proof of stock, visible price, taxes or shipping.
+ * No cross-currency/size ranking, inferred quantities or global minimum. */
+export function compareObservedOffers(observations:ReadonlyMap<string,readonly Record<string,unknown>[]>){
+  const offers:{url:string;name:string;price:number;currency:string;size?:string;quantity?:number;perItem?:number;brand?:string;color?:string}[]=[];
+  for(const [url,rows] of [...observations].slice(0,10)){
+    for(const row of rows.slice(0,5)){
+      if(row.url!==url||typeof row.name!=='string'||!row.name||typeof row.price!=='number'||!Number.isFinite(row.price)||row.price<0||
+         typeof row.currency!=='string'||!/^[A-Z]{3}$/.test(row.currency))continue;
+      const quantity=typeof row.quantity==='number'&&Number.isSafeInteger(row.quantity)&&row.quantity>0?row.quantity:undefined;
+      const field=(key:string)=>typeof row[key]==='string'?(row[key] as string).slice(0,100):undefined;
+      offers.push({url,name:row.name.slice(0,100),price:row.price,currency:row.currency,size:field('size'),quantity,
+        perItem:quantity?row.price/quantity:undefined,brand:field('brand'),color:field('color')});
+    }
+  }
+  const byGroup=new Map<string,typeof offers>();
+  for(const offer of offers){
+    const key=JSON.stringify([offer.currency,offer.size??null]);
+    const group=byGroup.get(key)??[];
+    group.push(offer);byGroup.set(key,group);
+  }
+  const groups=[...byGroup.values()].filter(rows=>new Set(rows.map(row=>row.url)).size>=2).map(rows=>{
+    const lowest=Math.min(...rows.map(row=>row.price));
+    const unitKnown=rows.every(row=>row.perItem!==undefined);
+    const unit=unitKnown?Math.min(...rows.map(row=>row.perItem!)):undefined;
+    return {currency:rows[0].currency,size:rows[0].size??null,offers:rows,
+      lowestListedPrice:lowest,lowestListedOffers:rows.filter(row=>row.price===lowest),
+      lowestUnitPrice:unit,lowestUnitOffers:unitKnown?rows.filter(row=>row.perItem===unit):undefined};
+  });
+  return {groups,observedDetailPages:observations.size,scope:'Observed merchant metadata only; confirm the requested variant, visible price, availability, tax and shipping. Unknown sizes and quantities are not inferred. No global minimum is claimed.'};
+}

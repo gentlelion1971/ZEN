@@ -43,7 +43,7 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
     throw Error('The page did not provide a compatible same-site search form.');
   if(version!==await session.checkpoint())throw Error('The browser changed before search.');
   progress?.('Filling the visible search box.');
-  await input.fill(phrase,{timeout:4000});
+  await session.perform(version,()=>input.fill(phrase,{timeout:4000}));
   if(version!==await session.checkpoint()||JSON.stringify(await inspect())!==JSON.stringify(form)||
      await input.inputValue({timeout:3000})!==phrase)throw Error('The search form changed.');
   const target=new URL(form.action);
@@ -51,9 +51,9 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
   if(version!==await session.checkpoint()||page.url()!==address)throw Error('The browser changed before search.');
   progress?.('Checking results on the requested site.');
   session.beginResults();
-  const data=await navigateVisible(session.context,target.href,session.signal,session);
+  const data=await navigateVisible(session.context,target.href,session.signal,session,version,address);
   const loaded=new URL(page.url());
-  if(loaded.origin!==target.origin||loaded.pathname!==target.pathname||loaded.searchParams.get(form.name)!==phrase)
+  if(loaded.href!==target.href||loaded.searchParams.get(form.name)!==phrase)
     throw Error('The search destination could not be verified.');
   return {...data,searchVerified:true};
 }
@@ -82,7 +82,7 @@ export async function nextResults(session:BrowserSession,expected:string){
   stable.searchParams.delete(key);
   if(before.searchParams.toString()!==stable.searchParams.toString())throw Error('Search terms or filters changed.');
   if(version!==await session.checkpoint()||page.url()!==expected)throw Error('The active page changed.');
-  const observation=await navigateVisible(session.context,after.href,session.signal,session);
+  const observation=await navigateVisible(session.context,after.href,session.signal,session,version,expected);
   if(page.url()!==after.href)throw Error('The requested page did not load.');
   return {...observation,pageNumber:Number(previous)+1};
 }

@@ -288,7 +288,13 @@ export interface WeChatStatusResponse {
   senders: WeChatSender[];
 }
 
+type LocalMcpStatus={state:'off'|'connecting'|'ready'|'closing'|'failed';projectId:string|null;tools:string[]};
 const api = {
+  mcp:{
+    status:():Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:status'),
+    enable:(projectId:string|null):Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:enable',projectId),
+    revoke:():Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:revoke'),
+  },
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
     openDataFolder: (): Promise<void> => ipcRenderer.invoke('app:open-data-folder'),
