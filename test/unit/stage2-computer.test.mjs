@@ -21,6 +21,10 @@ test('real local browser: bound search, observed listing navigation, return, com
     const url=new URL(req.url,'http://127.0.0.1');
     if(req.method!=='GET'){res.writeHead(405).end();return;}
     if(url.pathname==='/redirect'){res.writeHead(302,{location:'/other'}).end();return;}
+    if(url.pathname==='/slow'){
+      const timer=setTimeout(()=>{if(!res.destroyed)res.end('<title>Late page</title>');},4000);
+      res.once('close',()=>clearTimeout(timer));return;
+    }
     res.setHeader('content-type','text/html; charset=utf-8');
     const form='<form role="search" method="get" action="/results"><input type="search" name="q"></form>';
     const product=(name,price,path)=>({ '@type':'Product',name,size:'7',numberOfItems:1,offers:{'@type':'Offer',price,priceCurrency:'USD',url:path}});
@@ -88,6 +92,12 @@ test('real local browser: bound search, observed listing navigation, return, com
   }
   assert.deepEqual(observed.map(x=>[x.name,x.size,x.currency,x.price]),[['Alpha shoes','7','USD',22],['Beta shoes','7','USD',17]]);
   assert.ok(observed[1].price<observed[0].price);
+  const compared=await invoke('compare');
+  assert.equal(compared.ok,true,compared.error);
+  assert.equal(compared.data.groups[0].lowestListedPrice,17);
+  assert.equal(compared.data.groups[0].lowestUnitPrice,17);
+  assert.equal(compared.data.groups[0].lowestListedOffers[0].name,'Beta shoes');
+  assert.equal(compared.data.observedDetailPages,2);
   assert.ok(requests.some(([method,url])=>method==='GET'&&url==='/alpha'));
   assert.ok(requests.some(([method,url])=>method==='GET'&&url==='/beta'));
   assert.ok(requests.every(([method])=>method==='GET'));
@@ -109,6 +119,25 @@ test('real local browser: bound search, observed listing navigation, return, com
   session.close();
   assert.equal(browserState(chat),null);
   assert.equal((await invoke('read')).ok,false);
+  // Real in-flight cancellation against a loopback-only delayed document.
+  const secondBrowser=await chromium.launch({channel,headless:true,timeout:15000});
+  t.after(async()=>secondBrowser.close().catch(()=>{}));
+  const secondChat=randomUUID();
+  const second=await createScopedBrowserSession(secondChat,origin,channel,secondBrowser);
+  t.after(()=>second.close());
+  const controller=new AbortController();
+  const abort=()=>second.close();
+  controller.signal.addEventListener('abort',abort,{once:true});
+  const cancelled=navigateVisible(second.context,origin+'/slow',second.signal,second);
+  const rejection=assert.rejects(cancelled);
+  try{
+    const deadline=Date.now()+10000;
+    while(!requests.some(([,url])=>url==='/slow')&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
+    assert.ok(requests.some(([,url])=>url==='/slow'));
+    controller.abort();
+    await rejection;
+    assert.equal(browserState(secondChat),null);
+  }finally{controller.abort();controller.signal.removeEventListener('abort',abort);}
 });
 
 test('desktop focus verifies fresh native ID and owner; no activation on stale or cancelled input',async()=>{
@@ -144,6 +173,8 @@ test('Windows focus script checks HWND owner and foreground before a verified re
     return scripts.length===1?JSON.stringify({id:'123',pid:444,title:'Fixture'}):'';
   });
   assert.equal((await focusObservedWindow(adapter,'123',444)).outcomeVerified,true);
+  assert.ok(scripts[0].includes('[OBDesktop]::ListWindows()'));
+  assert.ok(scripts[0].includes('EnumWindows'));
   const script=scripts[1],activation=script.indexOf('[void][OBDesktop]::SetForegroundWindow($h)');
   assert.ok(script.indexOf('$observedOwner -ne 444')<activation);
   assert.ok(script.lastIndexOf('$observedOwner -ne 444')>activation);

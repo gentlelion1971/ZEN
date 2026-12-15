@@ -1,6 +1,6 @@
 import {navigateVisible} from './browser-mcp.js';
 import {nextResults,searchSite} from './browser-search.js';
-import {productObservations} from './product-observations.js';
+import {productObservations,compareObservedOffers} from './product-observations.js';
 import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
@@ -23,8 +23,9 @@ export function closeBrowsers(chat?:string){
   for(const session of sessions.values())if(chat===undefined||session.chat===chat)session.close();
 }
 
-// Shared by the production visible browser and disposable fixture. Never
-// allow downloads, service workers, sockets or external-origin requests.
+// Shared by production and disposable fixtures. Block direct off-origin
+// requests, non-read methods, downloads, service workers and sockets. Refuse
+// document redirects; this is not a network sandbox for subresource redirects.
 export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
   const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
   try{
@@ -68,7 +69,8 @@ export class BrowserSession {
   }
   private previousResults:string[]=[];
   private listingReturn?:string;
-  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;}
+  private detailOffers=new Map<string,Record<string,unknown>[]>();
+  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;this.detailOffers.clear();}
   private async paginate(expected:string,back:boolean){
     if(!back){
       const result=await nextResults(this,expected);
@@ -115,8 +117,17 @@ export class BrowserSession {
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
-      if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing'].includes(action))
+      if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action))
         throw Error('Unsupported page action.');
+      if(action==='compare'){
+        return await session.observe(async()=>{
+          const pages=session.context.pages();
+          if(pages.length!==1||pages[0].url()!==expected)throw Error('The active browser page changed.');
+          const comparison=compareObservedOffers(session.detailOffers);
+          if(!comparison.groups.length)throw Error('At least two comparable observed detail pages are required.');
+          return {...comparison,coverage:session.coverage()};
+        });
+      }
       if(action==='search'||action==='open_listing'||action==='return_listing'){
         const revision=await session.checkpoint();
         const pages=session.context.pages();
@@ -160,6 +171,8 @@ export class BrowserSession {
           throw Error('The selected product listing could not be verified.');
         const result=await navigateVisible(session.context,target.href,session.signal,session,revision,expected);
         session.listingReturn=expected;
+        if(session.detailOffers.size<10||session.detailOffers.has(target.href))
+          session.detailOffers.set(target.href,result.listedOffers);
         return {...result,openedListing:true,canReturnToResults:true};
       }
       if(action==='next'||action==='previous'){

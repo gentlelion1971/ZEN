@@ -8,7 +8,7 @@ import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
 import {BrowserSession,createScopedBrowserSession} from '../browser-session.js';
 import {navigateVisible} from '../browser-mcp.js';
-import {validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
+import {boundHomepage,validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
 import {systemBrowserSpecs} from '../browser-setup.js';
 import fs from 'node:fs';
 
@@ -509,16 +509,31 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
   finally{ctx.signal?.removeEventListener('abort',close);}
 }
 
+// The native computer_open adapter uses the same verified browser path as
+// research. The host must pass the original request, not a model-written URL.
+export async function openVerifiedBrowserDestination(ctx:ToolContext,url:string,application:string):Promise<ToolResult>{
+  const request=ctx.browserRequest;
+  if(!request||!ctx.browserChat||ctx.projectId!==null||!ctx.permissions.canBrowseWeb||!ctx.permissions.canRunBrowser)
+    return {ok:false,error:'A local, authorized browser request is required.'};
+  try{
+    validateBrowserArguments(request,application,url);
+    const observed=await visibleLookup(ctx,url,request);
+    if(Array.isArray(observed)||observed.navigationVerified!==true||!observed.browser)
+      return {ok:false,error:'The exact requested page could not be verified.'};
+    return {ok:true,data:{navigationVerified:true,application:observed.browser,origin:new URL(url).origin}};
+  }catch(error){return fail(error);}
+}
+
 // A turn-scoped capability. The model receives no session or chat identifier.
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
-    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
+    description:'Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
-      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','open_listing','return_listing'].includes(action)||
+      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action)||
          (['inspect','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
          (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:args.query!==undefined)||
          ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query'].includes(k)))
@@ -526,7 +541,7 @@ export function currentPageTool(chat:string,id:string):ToolDefinition{
       try{
         if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
         const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,''):undefined;
-        ctx.onProgress?.(action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        ctx.onProgress?.(action==='compare'?'Comparing the observed product metadata.':action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
         return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};
       }catch{return {ok:false,error:'The page, reference or requested action could not be verified.'};}
     }
@@ -550,15 +565,17 @@ export const browserTools: ToolDefinition[] = [
       const denied = gateBrowse(ctx);
       if (denied) return { ok: false, error: denied };
       const literals=ctx.browserRequest?.match(/https?:\/\/[^\s<>"'，。]+/gi);
-      const url = toStringArg(args.url)||(literals?.length===1?literals[0]:'');
+      const homepage=ctx.browserRequest?boundHomepage(ctx.browserRequest):undefined;
+      const bound=literals?.length===1?literals[0]:homepage;
+      const url = toStringArg(args.url)||bound||'';
       const urlError = requireHttpUrl(url);
       if (urlError) return { ok: false, error: urlError };
       try {
         const request=ctx.browserRequest;
-        if(args.siteQuery!==undefined&&(!request||literals?.length!==1||url!==literals[0]))
-          return {ok:false,error:'Site search needs one explicit address.'};
+        if(args.siteQuery!==undefined&&(!request||!bound||url!==bound))
+          return {ok:false,error:'Site search needs one bound address.'};
         const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url);
-        const data=request && /https?:\/\//i.test(request)
+        const data=request && (literals?.length||homepage)
           ? await visibleLookup(ctx,url,request,query)
           : await browserService.fetchPageText(url);
         return { ok: true, data };
