@@ -21,7 +21,8 @@ export default function App() {
   const [view, setView] = useState<View>('chat');
   const [chatId, setChatId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
-  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [confirmQueue,setConfirmQueue]=useState<ConfirmRequest[]>([]);
+  const confirmReq=confirmQueue[0];
   const [toast, setToast] = useState<string | null>(null);
   /** Custom avatar picture (data URL) or null for the built-in default. */
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -89,19 +90,20 @@ export default function App() {
       void window.agent.settings.get('result-validator-enabled','false').then(v=>setVerifierEnabled(v==='true'));
       void window.agent.models.list().then(ml=>setModelEntry(ml?.entries?.find(e=>e.id===ml.selectedId)??null));
     });
-    const offConfirm = window.agent.agent.onConfirm((req) => setConfirmReq(req));
+    const offConfirm = window.agent.agent.onConfirm(req=>setConfirmQueue(q=>[...q,req]));
+    const offClosed=window.agent.agent.onConfirmClosed?.(id=>setConfirmQueue(q=>q.filter(r=>r.id!==id)));
     const offNotify = window.agent.agent.onNotify((title, body) => {
       setToast(`${title}: ${body}`);
       window.setTimeout(() => setToast(null), 6000);
     });
-    return () => { offAvatarChanged(); offConfirm(); offNotify(); offSettings?.(); };
+    return () => { offAvatarChanged(); offConfirm(); offClosed?.(); offNotify(); offSettings?.(); };
   }, []);
 
   useEffect(() => {
     // Yawn after a long idle (v0.2.36): any real input resets the clock,
     // and a yawn never fires while the assistant is doing something
     // (the activity check) or while one is already running. The
-    // threshold is read from window.__openbuddyYawnAfterMs on every
+    // threshold is read from window.__zenYawnAfterMs on every
     // tick when set — the preview harness sets it short so the yawn can
     // be exercised without waiting three minutes; the app itself never
     // sets it, so production always uses AVATAR_YAWN_IDLE_MS.
@@ -117,7 +119,7 @@ export default function App() {
       if (yawningRef.current) return;
       if (avatarActivityRef.current !== 'idle') return;
       const yawnAfterMs =
-        (window as unknown as { __openbuddyYawnAfterMs?: number }).__openbuddyYawnAfterMs ?? AVATAR_YAWN_IDLE_MS;
+        (window as unknown as { __zenYawnAfterMs?: number }).__zenYawnAfterMs ?? AVATAR_YAWN_IDLE_MS;
       if (Date.now() - lastInteractRef.current < yawnAfterMs) return;
       yawningRef.current = true;
       setYawning(true);
@@ -183,17 +185,17 @@ export default function App() {
         )}
       </div>
       {confirmReq && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" key={confirmReq.id}>
           <div className="modal">
             <h3>Confirmation required</h3>
             <p>{confirmReq.summary}</p>
             <details><summary>Technical details (optional)</summary><pre>{JSON.stringify(confirmReq.details, null, 2)}</pre></details>
             <p className="muted">The agent will only proceed if you approve.</p>
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn" onClick={() => { window.agent.agent.confirm(confirmReq.id, false); setConfirmReq(null); }}>
+              <button className="btn" onClick={() => { window.agent.agent.confirm(confirmReq.id, false); }}>
                 Deny
               </button>
-              <button className="btn primary" onClick={() => { window.agent.agent.confirm(confirmReq.id, true); setConfirmReq(null); }}>
+              <button className="btn primary" onClick={() => { window.agent.agent.confirm(confirmReq.id, true); }}>
                 Approve
               </button>
             </div>

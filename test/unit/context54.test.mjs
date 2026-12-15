@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildContentRegistry,resolveExecutionSources,selectedText,taskForPlan} from '../../dist/main/content-registry.js';
 import {scopedRegistry,rankHistory,workingHistory,plannerCandidates} from '../../dist/main/context-manager.js';
-import {semanticPlan} from '../../dist/main/semantic-planner.js';
+import {semanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
 import {checkTranslationOutput,translateTextChunked} from '../../dist/main/translation.js';
 const make=(id,role,content)=>({id,role,content,attachments:[]});
 const story='A spaceship story.\n\n'+('The teenagers explored the alien ship.\n'.repeat(5000));
@@ -25,7 +25,126 @@ test('explicit entire-conversation request can read archive in chronological ord
 test('search ranks relevant records with recency tie breaker, no unrelated zero matches',()=>{const r=buildContentRegistry(history,make('now','user','Amazon shopping cart PDF'),'Amazon shopping cart PDF');const older=r.entries.filter(e=>!e.current);const ranked=rankHistory(older,'Amazon shopping cart PDF');assert.equal(ranked[0].messageId,'pdf');assert.equal(ranked[1].messageId,'older');assert.equal(ranked.length,2);});
 test('two chat registries do not share historical references',()=>{const a=buildContentRegistry(history,make('a','user','translate story'),'story');const b=buildContentRegistry([make('b-old','assistant','Mouse ready')],make('b','user','move mouse'),'move mouse');assert.equal(scopedRegistry(b,'recent').offered.some(e=>e.text===story),false);assert.equal(scopedRegistry(a,'standalone').offered.length,1);});
 test('working window bounded without modifying original',()=>{const h=workingHistory(history,'recent');assert.ok(h.length<=4);assert.equal(h.at(-1).id,'answer');assert.ok(h.reduce((n,m)=>n+m.content.length,0)<4500);assert.equal(history[5].content,story);});
-test('prefer capable installed model; explicit local choice wins; cloud rejected',()=>{assert.deepEqual(plannerCandidates(['qwen3:1.7b','qwen3:8b'],'automatic','qwen3:1.7b'),['qwen3:8b','qwen3:1.7b']);assert.equal(plannerCandidates(['qwen3:1.7b','qwen3:8b'],'qwen3:1.7b','qwen3:8b')[0],'qwen3:1.7b');assert.deepEqual(plannerCandidates(['x:cloud'],'x:cloud','x:cloud'),[]);});
+test('prefer selected installed model; explicit local choice wins; cloud rejected',()=>{assert.deepEqual(plannerCandidates(['qwen3:1.7b','qwen3:8b'],'automatic','qwen3:1.7b'),['qwen3:1.7b','qwen3:8b']);assert.equal(plannerCandidates(['qwen3:1.7b','qwen3:8b'],'qwen3:1.7b','qwen3:8b')[0],'qwen3:1.7b');assert.deepEqual(plannerCandidates(['x:cloud'],'x:cloud','x:cloud'),[]);});
 test('malformed generated loop or hidden think tags rejected, not silently displayed',()=>{assert.throws(()=>checkTranslationOutput('This is a repeated phrase. '.repeat(10),'source'),/Repeated/);assert.throws(()=>checkTranslationOutput('<think>secret</think> hello','source'),/reasoning/);assert.equal(checkTranslationOutput('中文 /no_think','source'),'中文');});
 test('translation recovers structurally corrupt block before streaming',async()=>{let calls=0;const chunks=[];const r=await translateTextChunked({model:'mock',text:'hello',targetLanguage:'Chinese',chat:async()=>++calls===1?'<think>bad</think>':'你好',onChunk:a=>chunks.push(a)});assert.equal(r.translation,'你好');assert.deepEqual(chunks,['你好']);assert.equal(calls,2);});
 test('registry rejects records from a different chat even when supplied accidentally',()=>{const a={...make('old-a','assistant','Private A'),chatId:'A'};const b={...make('old-b','assistant','Private B'),chatId:'B'};const now={...make('new-b','user','Continue'),chatId:'B'};const r=buildContentRegistry([a,b],now,'Continue');assert.equal(r.entries.some(e=>e.text==='Private A'),false);assert.equal(r.entries.some(e=>e.text==='Private B'),true);});
+
+test('a single constrained reference list drives mode and preserves first-stage intent', async () => {
+  const {p,n} = await mockPlan('Translate the story', [
+    intent('translate','recent'),
+    r => ({kind:'translate', effort:'normal', intent:'question', continuation:false,
+      language:'Chinese', sourceRefs:[alias(r,'story'),alias(r,'story')]}),
+  ], (req, index) => {
+    if (index !== 1) return;
+    assert.equal(req.format.properties.sourceMode, undefined);
+    assert.ok(req.format.required.includes('sourceRefs'));
+    assert.ok(!req.format.properties.sourceRefs.items.enum.includes('entire-conversation'));
+  });
+  assert.equal(n, 2);
+  assert.equal(p.intent, 'action');
+  assert.equal(p.sourceMode, 'single');
+  assert.equal(p.sourceRefs.length, 1);
+});
+
+test('missing references repair only the selection step with the same scoped candidates', async () => {
+  const details = {kind:'translate',effort:'normal',language:'Chinese',continuation:false};
+  let catalog;
+  const {p,n} = await mockPlan('Translate the story', [
+    intent('translate','recent'), {...details,sourceMode:'single'},
+    r => ({...details,sourceRefs:[alias(r,'story')]}),
+  ], (req,index) => {
+    const input = JSON.parse(req.messages[1].content);
+    if (index === 1) catalog = input.availableContent;
+    if (index === 2) {
+      assert.deepEqual(input.availableContent, catalog);
+      assert.match(input.feedback,/sourceRefs/);
+    }
+  });
+  assert.equal(n, 3);
+  assert.equal(p.sourceMode, 'single');
+});
+
+test('unresolved references stop after one repair without switching models or redoing intent', async () => {
+  const tags = [];
+  const empty = {kind:'translate',effort:'normal',continuation:false,sourceRefs:[],language:'Chinese'};
+  await assert.rejects(planWithRecovery(['local','larger'], async tag => {
+    tags.push(tag);
+    return (await mockPlan('Translate this',[intent('translate','recent'),empty,empty])).p;
+  }, signal, () => {}), /specify the content/);
+  assert.deepEqual(tags, ['local']);
+});
+
+test('deriving multiple mode still requires a current-request scope quote', async () => {
+  await assert.rejects(mockPlan('Translate that', [intent('translate','recent'),
+    r => ({kind:'translate',effort:'normal',sourceRefs:[alias(r,'answer'),alias(r,'story')],
+      language:'Chinese',continuation:false})]), /scope quote/);
+});
+
+test('entire archive alias requires both prior authorization and evidence', async () => {
+  const details = {kind:'translate',effort:'normal',language:'Chinese',continuation:false,
+    sourceRefs:['entire-conversation'],scopeEvidence:'entire conversation'};
+  const request = 'Translate the entire conversation';
+  await assert.rejects(mockPlan(request,[intent('translate','recent'),details]),/not requested/);
+  await assert.rejects(mockPlan(request,[intent('translate','all'),{...details,scopeEvidence:'other'}]),/scope quote/);
+  const {p,r} = await mockPlan(request,[intent('translate','all'),details]);
+  assert.equal(p.sourceMode,'all');
+  assert.deepEqual(p.sourceRefs,history.map(row=>alias(r,row.id)));
+});
+
+test('parameter generation cannot add an unauthorized native action', async () => {
+  await assert.rejects(mockPlan('What was that?', [intent('chat','recent','question'),
+    {kind:'chat',effort:'normal',continuation:false,sourceRefs:[],nativeAction:{name:'computer_open',target:'https://example.org'}}]),
+    /Unexpected native action/);
+});
+
+test('inline Portuguese article preserves all text and target without a parameter retry',async()=>{
+ const article='📍 🇺🇸 Local: Estrada em uma região rural da Pensilvânia, Estados Unidos\n'+
+   'Em 1979, um menino de apenas 9 anos teria vivido uma experiência extraordinária.\n'.repeat(40)+
+   'O relato termina em 1979.';
+ const query='translate the following to chinese: '+article;
+ const {p,r,n}=await mockPlan(query,[intent('translate','standalone')]);
+ assert.equal(n,1);
+ assert.equal(p.language,'Chinese');
+ assert.deepEqual(p.sourceRefs,['current-message']);
+ assert.equal(selectedText(resolveExecutionSources(p,r),p.instruction),article);
+});
+
+test('spoken Traditional Chinese target survives an omitted language without escalation',async()=>{
+ const query='那不能把我說的這句話 歡迎成英文';
+ const {p,n}=await mockPlan(query,[intent('translate','recent'),r=>({
+  kind:'translate',effort:'normal',sourceRefs:[alias(r,'last')],continuation:false,
+ })],(req,index)=>{if(index===1)assert.ok(req.format.required.includes('language'));});
+ assert.equal(n,2);
+ assert.equal(p.language,'English');
+});
+
+test('missing destination asks for clarification without starting another model',async()=>{
+ const attempts=[];
+ await assert.rejects(planWithRecovery(['qwen3:8b','qwen3:14b'],async tag=>{
+  attempts.push(tag);
+  return (await mockPlan('Translate this passage',[intent('translate','recent'),{
+   kind:'translate',effort:'normal',sourceRefs:[],language:'',continuation:false,
+  }])).p;
+ },signal,()=>{}),/Which language/);
+ assert.deepEqual(attempts,['qwen3:8b']);
+});
+
+test('single explicitly targeted recent translation binds full original with one planner proposal',async()=>{
+  const rows=[make('u','user','Tell me a story'),make('story','assistant',story)];
+  const {p,r,n}=await mockPlan('Translate your last answer into Chinese',[r=>({...intent('translate','recent'),recentTextRef:alias(r,'story')})],req=>{
+    const input=JSON.parse(req.messages[1].content);
+    assert.equal(input.recentText.length,2);
+    assert.ok(input.recentText.every(e=>e.type==='text'&&!e.current));
+    assert.ok(req.messages[1].content.length<5000);
+  },undefined,rows);
+  assert.equal(n,1);assert.equal(p.language,'Chinese');
+  assert.equal(selectedText(resolveExecutionSources(p,r)),story);
+});
+test('unoffered recent translation reference cannot bind archived content',async()=>{
+  const rows=[make('old','assistant','secret old text'),make('a','user','a'),make('b','assistant','b'),make('c','user','c'),make('d','assistant','d')];
+  const {p,r,n}=await mockPlan('Translate your last answer into Chinese',[
+    r=>({...intent('translate','recent'),recentTextRef:alias(r,'old')}),
+    r=>({kind:'translate',effort:'normal',sourceRefs:[alias(r,'d')],continuation:false,language:'Chinese'})],undefined,undefined,rows);
+  assert.equal(n,2);assert.equal(selectedText(resolveExecutionSources(p,r)),'d');
+});

@@ -1,5 +1,5 @@
-appId: com.openbuddy.desktop
-productName: OpenBuddy
+appId: com.zen.desktop
+productName: ZEN
 copyright: Copyright (c) 2026
 directories:
   output: dist-packaged
@@ -40,10 +40,20 @@ asarUnpack:
   - '**/zlibjs/**'
 files:
   - dist/**/*
+  - scripts/select-resource-volume.ps1
   - package.json
 extraResources:
+  - from: src/main/vendor/deepseek/LICENSE
+    to: licenses/deepseek/LICENSE
+  - from: src/main/vendor/openclaw/LICENSE
+    to: licenses/openclaw/LICENSE
+  - from: THIRD_PARTY_NOTICES.md
+    to: licenses/THIRD_PARTY_NOTICES.md
+  - from: LICENSE
+    to: licenses/LICENSE
   - from: python
     to: python
+    filter: ["**/*", "!**/__pycache__/**", "!**/*.pyc"]
   # Tray icon (v0.2.28): the built-in robot avatar, reused so the tray
   # shows the same picture as the sidebar. The main process reads it
   # from process.resourcesPath (tray-icon.png), dev fallback is the
@@ -68,15 +78,15 @@ win:
   # this repo or in the app. See BUILD_STATUS.md v0.2.24.
   # Primary deliverable: a single EXE installer (NSIS). Double-click to install.
   # The unpacked "dir" target is only for local testing; use dist:win:dir for it.
-  # The bundled Ollama installer (~2 GB, fetched by `npm run fetch:ollama`
-  # into build-resources/) ships inside the Windows package so the app can
-  # install/update Ollama silently without a download. Linux builds skip it.
+  # A verified offline installer is optional. Ordinary preview packages use
+  # the digest-checked setup download to stay below the NSIS size limit.
   extraResources:
-    - from: build-resources/OllamaSetup.exe
-      to: OllamaSetup.exe
+    - from: build-resources
+      to: .
+      filter: ["OllamaSetup.exe"]
   target:
     - nsis
-  artifactName: ${productName}-${version}-setup.${ext}
+  artifactName: ${productName}-Setup-v${version}.${ext}
 nsis:
   oneClick: false
   perMachine: false
@@ -84,7 +94,7 @@ nsis:
   allowElevation: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: OpenBuddy
+  shortcutName: ZEN
   runAfterFinish: true
   deleteAppDataOnUninstall: false
   # NOTE: building the NSIS installer requires Windows (or Wine on Linux).
@@ -95,10 +105,11 @@ linux:
     - dir
   category: Utility
 mac:
+  artifactName: ${productName}-v${version}-${arch}.${ext}
   target:
     - dmg
   category: public.app-category.productivity
   hardenedRuntime: true
   extendInfo:
-    NSAppleEventsUsageDescription: OpenBuddy uses Apple Events to control apps when you ask it to.
-    NSMicrophoneUsageDescription: OpenBuddy uses the microphone for your voice requests.
+    NSAppleEventsUsageDescription: ZEN uses Apple Events to control apps when you ask it to.
+    NSMicrophoneUsageDescription: ZEN uses the microphone for your voice requests.

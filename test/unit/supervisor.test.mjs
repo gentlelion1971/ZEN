@@ -336,7 +336,7 @@ test('supervisor rule 5: superviseTurn flags the raw error and cleans it (v0.2.3
 
 // ---- v0.2.41 rule 6 (Scope C): never use an invented file path ----
 // The 2026-12-01 MATHCOUNTS follow-up quoted the hallucinated
-// 'D:\OpenBuddy\path\to\the\math\question\image.png' instead of
+// 'D:\ZEN\path\to\the\math\question\image.png' instead of
 // answering from the previous vision text. Scope D folds this rule
 // into the Layer 1 rule pack — see the rule 6 block in superviseTurn
 // (src/main/supervisor.ts) and the Repair 4 block in main.ts.
@@ -344,12 +344,12 @@ test('supervisor rule 5: superviseTurn flags the raw error and cleans it (v0.2.3
 test('supervisor rule 6: hasHallucinatedPath detects the invented MATHCOUNTS path', () => {
   assert.equal(
     hasHallucinatedPath(
-      'I read the image at D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png and the answer is 5x.',
+      'I read the image at D:\\ZEN\\path\\to\\the\\math\\question\\image.png and the answer is 5x.',
     ),
     true,
   );
   assert.equal(hasHallucinatedPath('I saved it to /path/to/answer.docx.'), true);
-  assert.equal(hasHallucinatedPath('The photo is saved at D:\\OpenBuddy Files\\photo.jpg.'), false);
+  assert.equal(hasHallucinatedPath('The photo is saved at D:\\ZEN Files\\photo.jpg.'), false);
   assert.equal(hasHallucinatedPath('The remainder is 5x.'), false);
 });
 
@@ -358,7 +358,7 @@ test('supervisor rule 6: superviseTurn flags the invented path and asks for a me
     base({
       requestText: 'solve the math question on the paper',
       answerText:
-        'I read the image at D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png. The remainder is 5x.',
+        'I read the image at D:\\ZEN\\path\\to\\the\\math\\question\\image.png. The remainder is 5x.',
       photoReference: true,
       photoReadText: 'Find the remainder when x^81 + x^49 + x^25 + x^9 + x is divided by x^3 − x.',
     }),
@@ -379,7 +379,7 @@ test('supervisor rule 6: superviseTurn flags the invented path and asks for a me
 test('supervisor rule 6: stripHallucinatedPathSentences keeps the good sentences', () => {
   assert.equal(
     stripHallucinatedPathSentences(
-      'The remainder is 5x. I read the image at D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png to check it.',
+      'The remainder is 5x. I read the image at D:\\ZEN\\path\\to\\the\\math\\question\\image.png to check it.',
     ),
     'The remainder is 5x.',
   );
@@ -393,7 +393,7 @@ test('supervisor rule 6: stripHallucinatedPathSentences keeps the good sentences
 test('supervisor rule 6: cleanAnswerText strips the invented-path sentence too', () => {
   assert.equal(
     cleanAnswerText(
-      'The remainder is 5x. The image is at D:\\OpenBuddy\\path\\to\\the\\math\\question\\image.png.',
+      'The remainder is 5x. The image is at D:\\ZEN\\path\\to\\the\\math\\question\\image.png.',
     ),
     'The remainder is 5x.',
   );

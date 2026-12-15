@@ -1,4 +1,4 @@
-/* OpenBuddy — desktop UI styles. English UI only.
+/* ZEN — desktop UI styles. English UI only.
  *
  * Two themes, dark (default) and light, driven by data-theme on <html>.
  * Every color in the app goes through the variables below so a theme flip
@@ -277,7 +277,7 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 .file-card .file-body { display: flex; flex-direction: column; min-width: 0; }
 .file-card .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-card .file-meta { color: var(--text-muted); font-size: 12px; }
-/* A file OpenBuddy created (v0.2.23): not a single click target — it has
+/* A file ZEN created (v0.2.23): not a single click target — it has
  * Open and Open-folder buttons, and shows the real absolute path. */
 .created-file-card { cursor: default; max-width: 560px; }
 .created-file-card .file-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

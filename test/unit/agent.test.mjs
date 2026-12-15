@@ -77,23 +77,23 @@ test('buildSystemPrompt: charts — data first, worked NVDA example, never echo 
 });
 
 test('buildSystemPrompt: created files — real folder, never claim without a tool path (v0.2.23)', () => {
-  const prompt = buildSystemPrompt([], null, ACCOUNTS, MAIN_PERMS, 'qwen3:14b (local Ollama model)', 'D:\\OpenBuddy Files');
-  assert.match(prompt, /"OpenBuddy Files" folder: D:\\OpenBuddy Files/);
+  const prompt = buildSystemPrompt([], null, ACCOUNTS, MAIN_PERMS, 'qwen3:14b (local Ollama model)', 'D:\\ZEN Files');
+  assert.match(prompt, /"ZEN Files" folder: D:\\ZEN Files/);
   assert.match(prompt, /never invent a path like \/path\/to\/answer\.docx/);
   assert.match(prompt, /NEVER claim a file was created unless a file tool returned \{"created": true, "path": "\.\.\."\}/);
   assert.match(prompt, /quote that exact path/);
   assert.match(prompt, /warn the user in plain language before saving/);
   // Without a folder the rule is omitted, not half-written.
   const noFolder = buildSystemPrompt([], null, ACCOUNTS, MAIN_PERMS);
-  assert.doesNotMatch(noFolder, /OpenBuddy Files/);
+  assert.doesNotMatch(noFolder, /ZEN Files/);
 });
 
-test('buildSystemPrompt: app self-knowledge — OpenBuddy has an avatar and avatar_set (v0.2.24)', () => {
+test('buildSystemPrompt: app self-knowledge — ZEN has an avatar and avatar_set (v0.2.24)', () => {
   // The model answered "I don't have an avatar" because nothing told it
-  // what OpenBuddy is. The prompt must now name the app, the avatar, the
+  // what ZEN is. The prompt must now name the app, the avatar, the
   // tool, and the Settings path — and the image-generation limit.
   const prompt = buildSystemPrompt([], null, ACCOUNTS, MAIN_PERMS);
-  assert.match(prompt, /You are OpenBuddy — the assistant in this desktop app/);
+  assert.match(prompt, /You are ZEN — the assistant in this desktop app/);
   assert.match(prompt, /Never say you do not have an avatar/);
   assert.match(prompt, /avatar_set tool/);
   assert.match(prompt, /Settings → Assistant avatar/);

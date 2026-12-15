@@ -1,0 +1,92 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {ActionEvidence} from '../../dist/main/action-evidence.js';
+import {importProfile,previousProfiles} from '../../dist/main/profile-migration.js';
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-migration-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  const current = path.join(root,'ZEN');
+  const source = path.join(root,'previous data');
+  const legacy = path.join(root,'local-agent-app');
+  for (const dir of [current,source,legacy]) fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(legacy,'data-location.json'),JSON.stringify({dataDir:source}));
+  const db = new DatabaseSync(path.join(source,'local-agent.db'));
+  db.exec("CREATE TABLE settings (key TEXT,value TEXT); INSERT INTO settings VALUES ('personal-skills','synthetic')");
+  db.close();
+  return {root,source,current};
+}
+test('copy a relocated profile, retain original and refuse overwrite',async t=>{
+  const {root,source,current}=fixture(t);
+  assert.deepEqual(previousProfiles(root,current),[fs.realpathSync(source)]);
+  const original = fs.readFileSync(path.join(source,'local-agent.db'));
+  await importProfile(source,current,file=>{
+    const db = new DatabaseSync(file);
+    assert.equal(db.prepare('SELECT value FROM settings').get().value,'synthetic');
+    db.close();
+  });
+  const {dataDir}=JSON.parse(fs.readFileSync(path.join(current,'data-location.json')));
+  assert.deepEqual(fs.readFileSync(path.join(dataDir,'local-agent.db')),original);
+  assert.deepEqual(fs.readFileSync(path.join(source,'local-agent.db')),original);
+  assert.deepEqual(previousProfiles(root,current),[]);
+  await assert.rejects(importProfile(source,current,()=>{}),/already/);
+});
+test('failed verification removes staging without publishing a pointer',async t=>{
+  const {source,current}=fixture(t);
+  await assert.rejects(importProfile(source,current,()=>{throw Error('bad database')}),/bad database/);
+  assert.deepEqual(fs.readdirSync(current),[]);
+  assert.ok(fs.existsSync(path.join(source,'local-agent.db')));
+});
+test('unverified input, failed steps and no tools cannot establish completion',()=>{
+  const evidence = new ActionEvidence();
+  assert.match(evidence.issue(false), /No tool/);
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  assert.equal(evidence.issue(false),undefined);
+  evidence.fail();
+  assert.match(evidence.issue(false),/1 failed/);
+  evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
+  assert.match(evidence.issue(false),/text entry/);
+});
+
+import {runtimeAsset,verifyRuntime} from '../../dist/main/ollama-runtime.js';
+test('setup selects the pinned binary for each supported platform',()=>{
+  assert.equal(runtimeAsset('win32','x64').name,'OllamaSetup.exe');
+  assert.equal(runtimeAsset('linux','arm64').name,'ollama-linux-arm64.tar.zst');
+  assert.equal(runtimeAsset('linux','x64').name,'ollama-linux-amd64.tar.zst');
+  assert.equal(runtimeAsset('darwin','arm64').name,'ollama-darwin.tgz');
+  assert.throws(()=>runtimeAsset('linux','ia32'),/Unsupported/);
+});
+test('setup rejects truncated or corrupted runtime archives before executing',async t=>{
+  const {root}=fixture(t);
+  const file=path.join(root,'archive');
+  const expected={size:3,sha256:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'};
+  fs.writeFileSync(file,'ab');
+  await assert.rejects(verifyRuntime(file,expected),/Incomplete/);
+  fs.writeFileSync(file,'abd');
+  await assert.rejects(verifyRuntime(file,expected),/checksum/);
+  fs.writeFileSync(file,'abc');
+  await verifyRuntime(file,expected);
+});
+
+test('inspection cannot satisfy typing and one movement cannot satisfy two',()=>{
+  const evidence = new ActionEvidence(['move','type','move']);
+  evidence.record('computer_desktop_windows',{ok:true,data:[]});
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  const partial=evidence.issue(false);
+  assert.match(partial,/Verified: cursor position/);
+  assert.match(partial,/No successful call for: text entry, cursor position/);
+  evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
+  evidence.record('computer_keyboard_text',{ok:true,data:{outcomeVerified:false}});
+  assert.match(evidence.issue(false),/unverified: text entry/);
+  assert.doesNotMatch(evidence.issue(false),/No successful call/);
+});
+
+test('launching a browser does not establish requested navigation',()=>{
+  const evidence = new ActionEvidence(['navigate']);
+  evidence.record('computer_launch_app',{ok:true,data:{application:'Edge'}});
+  assert.match(evidence.issue(false),/No successful call for: page load/);
+});

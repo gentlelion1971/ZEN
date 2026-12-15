@@ -51,7 +51,7 @@ export function createAvatarTools(onAvatarChanged: (url: string | null) => void)
     {
       name: 'avatar_set',
       description:
-        'Set the assistant avatar — the picture shown in the sidebar next to "OpenBuddy" — from a picture the user sent in this chat. Call it when the user sends a picture and asks you to use it as your avatar. Takes the absolute path of the picture; the path is given to you in the turn when a picture is attached. Only pictures the user sent in chat can be used, never a path you guessed.',
+        'Set the assistant avatar — the picture shown in the sidebar next to "ZEN" — from a picture the user sent in this chat. Call it when the user sends a picture and asks you to use it as your avatar. Takes the absolute path of the picture; the path is given to you in the turn when a picture is attached. Only pictures the user sent in chat can be used, never a path you guessed.',
       parameters: {
         type: 'object',
         properties: {

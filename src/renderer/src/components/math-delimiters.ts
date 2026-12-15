@@ -158,7 +158,15 @@ export function normalizeMathDelimiters(content: string, inferBare = true): stri
   return segments
     .map((seg) => {
       if (seg.fenced) return seg.text;
-      let converted = seg.text.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => {
+      // Older JSON answers decoded single-backslash LaTeX as control
+      // characters. Repair recognizable commands without changing code.
+      const restored=seg.text.split(/(`[^`\n]*`)/g).map((part,i)=>i%2?part:part
+        .replace(/\frac(?=\{)/g,'\\frac')
+        .replace(/\text(?=\{)/g,'\\text')
+        .replace(/\\text\{sqrt\}\((\d+)\)/g,'\\sqrt{$1}')
+        .replace(/\\frac\{(\\sqrt\{\d+\})\}(?=\})/g,'$1')
+      ).join('');
+      let converted = restored.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => {
         const oneLine = inner.replace(/\s*\n\s*/g, ' ').trim();
         return `$$${oneLine}$$`;
       });

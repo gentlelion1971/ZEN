@@ -2,14 +2,15 @@
 // Launches the unpacked app under Xvfb with a throwaway user-data dir and
 // checks three things:
 //   1. The process stays alive.
-//   2. The phone-access API answers on port 47831 (main process fully up).
+//   2. Phone access is off until enabled.
 //   3. The renderer actually mounts: via Chrome DevTools Protocol the page
 //      body must contain visible text (a blank window means the preload or
 //      the React app failed — this caught the ESM-preload bug on 2026-11-22).
 // Needs xvfb-run and a display-less Linux environment. Exits non-zero on
 // any failure. The app is killed at the end either way.
 // All code, comments, log messages and docs in this project are English only.
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const appPath = path.join(root, 'dist-packaged', 'linux-unpacked', 'local-agent-app');
+const appPath = path.join(root, 'dist-packaged', 'linux-unpacked', 'zen-desktop');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-smoke-'));
 const profile = path.join(tmp, 'profile');
 const logFile = path.join(tmp, 'app.log');
@@ -31,8 +32,8 @@ function check(name, ok, detail = '') {
 
 const child = spawn(
   'xvfb-run',
-  ['-a', appPath, '--no-sandbox', '--remote-debugging-port=9222', `--user-data-dir=${profile}`],
-  { stdio: ['ignore', logFd, logFd] },
+  ['-a', appPath, '--no-sandbox', '--remote-debugging-port=19371', `--user-data-dir=${profile}`],
+  { detached: true, stdio: ['ignore', logFd, logFd] },
 );
 child.on('error', (e) => {
   console.error('Could not start the app:', e.message);
@@ -44,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function getPageTarget() {
   for (let i = 0; i < 30; i++) {
     try {
-      const res = await fetch('http://127.0.0.1:9222/json');
+      const res = await fetch('http://127.0.0.1:19371/json');
       const targets = await res.json();
       const page = targets.find((t) => t.type === 'page');
       if (page) return page;
@@ -74,6 +75,9 @@ async function pageText(page) {
 }
 
 try {
+  for (const license of ['LICENSE', 'openclaw/LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+    check('packaged ' + license, fs.existsSync(path.join(path.dirname(appPath), 'resources', 'licenses', license)));
+  }
   // Packaging check: the voice sidecar must ship OUTSIDE app.asar, at
   // resources/python/sidecar/voice.py (electron-builder extraResources).
   // A previous release looked for it inside app.asar, so voice could never
@@ -144,7 +148,7 @@ try {
   check('OCR worker script loads from the unpacked location (no missing module)', ocrWorkerResult.ok, ocrWorkerResult.detail);
 
   await sleep(12000);
-  check('app process still running', child.exitCode === null);
+  check('app process still running', child.exitCode === null && child.signalCode === null);
 
   let statusOk = false;
   try {
@@ -152,7 +156,7 @@ try {
     const body = await res.json();
     statusOk = res.ok && body.ok === true;
   } catch { /* not up */ }
-  check('phone-access API answers (main process up)', statusOk);
+  check('phone access is off on a fresh profile', !statusOk);
 
   const page = await getPageTarget();
   check('renderer page target exists (window opened)', !!page);
@@ -172,26 +176,30 @@ try {
   check('SQLite database created in user-data folder', dbExists);
   // v0.2.19: message attachments live in the messages table (old rows
   // have no attachments and render as before). Read-only check via the
-  // sqlite3 CLI, before the finally block deletes the tmp dir.
+  // built-in Node SQLite reader, before cleanup.
   if (dbExists) {
     try {
-      const cols = execFileSync(
-        'sqlite3',
-        [path.join(profile, 'local-agent.db'), 'PRAGMA table_info(messages);'],
-        { encoding: 'utf8' },
-      );
-      check('messages table has an attachments column', /\battachments\b/.test(cols), cols.trim());
+      const db = new DatabaseSync(path.join(profile, 'local-agent.db'), {readOnly: true});
+      const cols = db.prepare('PRAGMA table_info(messages)').all();
+      db.close();
+      check('messages table has an attachments column', cols.some(col => col.name === 'attachments'));
     } catch (e) {
       check('messages table has an attachments column', false, String(e));
     }
   }
 } finally {
-  child.kill('SIGTERM');
+  // A signal exit leaves exitCode null. Descendants can still own the group.
+  function stopGroup(signal) {
+    if (!child.pid) return;
+    try { process.kill(-child.pid, signal); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+  }
+  stopGroup('SIGTERM');
   await sleep(2000);
-  if (child.exitCode === null) child.kill('SIGKILL');
+  stopGroup('SIGKILL');
   fs.closeSync(logFd);
   const log = fs.readFileSync(logFile, 'utf8');
-  if (/__dirname is not defined|Cannot use import statement outside a module|UnhandledPromiseRejection/.test(log)) {
+  if (/__dirname is not defined|Cannot use import statement outside a module|UnhandledPromiseRejection|unhandled rejection|ERR_DLOPEN_FAILED/.test(log)) {
     check('no fatal errors in app log', false, 'see ' + logFile);
   } else {
     check('no fatal errors in app log', true);

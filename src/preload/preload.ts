@@ -1,3 +1,4 @@
+type BrowserState={id:string;mode:'running'|'paused'|'manual'|'idle'}|null;
 export interface PersonalSkill { id:string; name:string; description:string; steps:string[]; version:number; }
 // Preload bridge: exposes a safe, typed API to the renderer as window.agent.
 // The renderer never touches Node or Electron directly.
@@ -42,8 +43,8 @@ export interface MessageAttachment {
   /** Path of the derived thumbnail (images only). The bubble shows this;
    *  clicking opens the original. */
   thumbnailPath?: string;
-  /** A file OpenBuddy itself created this turn (v0.2.23): `storedPath`
-   *  is then the ABSOLUTE path in the "OpenBuddy Files" folder, and the
+  /** A file ZEN itself created this turn (v0.2.23): `storedPath`
+   *  is then the ABSOLUTE path in the "ZEN Files" folder, and the
    *  card opens it through `agent.outputFiles` (which checks the output
    *  folder), never through the chat-attachments path confinement. */
   createdFile?: boolean;
@@ -54,7 +55,7 @@ export interface MessageAttachment {
   thumbnailDataUrl?: string;
 }
 
-/** Activity trace (v0.2.24): per-turn record of how OpenBuddy solved a
+/** Activity trace (v0.2.24): per-turn record of how ZEN solved a
  *  problem — plan, thinking, tools, downloads, created files, outcome.
  *  Mirror of the canonical types in src/main/chat-trace.ts. The preload
  *  cannot import from src/main (its tsconfig rootDir is src/preload),
@@ -287,7 +288,13 @@ export interface WeChatStatusResponse {
   senders: WeChatSender[];
 }
 
+type LocalMcpStatus={state:'off'|'connecting'|'ready'|'closing'|'failed';projectId:string|null;tools:string[]};
 const api = {
+  mcp:{
+    status:():Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:status'),
+    enable:(projectId:string|null):Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:enable',projectId),
+    revoke:():Promise<LocalMcpStatus>=>ipcRenderer.invoke('mcp:revoke'),
+  },
   app: {
     version: (): Promise<string> => ipcRenderer.invoke('app:version'),
     openDataFolder: (): Promise<void> => ipcRenderer.invoke('app:open-data-folder'),
@@ -298,13 +305,16 @@ const api = {
     getTray: (): Promise<boolean> => ipcRenderer.invoke('app:get-tray'),
     setTray: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('app:set-tray', enabled),
   },
-  /** Data folder (v0.2.31 Part C): where OpenBuddy keeps its data,
+  /** Data folder (v0.2.31 Part C): where ZEN keeps its data,
    *  and moving it to another disk. The move restarts the app. */
   data: {
     info: (): Promise<{ path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null }> =>
       ipcRenderer.invoke('data:info'),
     suggest: (): Promise<string> => ipcRenderer.invoke('data:suggest'),
     pickFolder: (): Promise<string | null> => ipcRenderer.invoke('data:pick-folder'),
+    chooseResourceDrive: (): Promise<void> => ipcRenderer.invoke('data:choose-resource-drive'),
+    separateModels: (): Promise<number> => ipcRenderer.invoke('data:separate-models'),
+    openOutput: (): Promise<string> => ipcRenderer.invoke('data:open-output'),
     move: (target: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('data:move', target),
     onMoveProgress: (cb: (p: { copiedBytes: number; totalBytes: number; currentFile: string }) => void): (() => void) => {
       const handler = (_e: unknown, p: { copiedBytes: number; totalBytes: number; currentFile: string }) => cb(p);
@@ -354,8 +364,24 @@ const api = {
     send: (
       chatId: string,
       text: string,
-      attachments?: { filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
-    ): Promise<void> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? []),
+      attachments?: { draftId?: string; filename: string; mimeType: string; base64: string; thumbnailBase64?: string }[],
+      captureId?:string,
+      submissionId?:string,
+    ): Promise<string|null> => ipcRenderer.invoke('chat:send', chatId, text, attachments ?? [],captureId,submissionId),
+    pauseQueued:(chat:string,id:string,paused:boolean):Promise<boolean>=>ipcRenderer.invoke('chat:pauseQueued',chat,id,paused),
+    position:(chat:string):Promise<{position:number|null;id?:string}>=>ipcRenderer.invoke('chat:position',chat),
+    onPosition:(cb:(chat:string,position:number|null,id?:string)=>void)=>{
+      const listener=(_e:unknown,chat:string,position:number|null,id?:string)=>cb(chat,position,id);
+      ipcRenderer.on('chat:position',listener);
+      return ()=>{ipcRenderer.removeListener('chat:position',listener);};
+    },
+    browserState:(chat:string):Promise<BrowserState>=>ipcRenderer.invoke('browser:state',chat),
+    browserControl:(chat:string,id:string,command:string):Promise<void>=>ipcRenderer.invoke('browser:control',chat,id,command),
+    onBrowserState:(cb:(chat:string,state:BrowserState)=>void)=>{
+      const listener=(_e:unknown,chat:string,state:BrowserState)=>cb(chat,state);
+      ipcRenderer.on('browser:state',listener);
+      return ()=>{ipcRenderer.removeListener('browser:state',listener);};
+    },
     stop: (chatId: string): Promise<void> => ipcRenderer.invoke('chat:stop', chatId),
     /** A chat was created or updated outside the UI (v0.2.38: an
      *  inbound WeChat message) — the sidebar reloads its list. */
@@ -386,6 +412,11 @@ const api = {
       ipcRenderer.on('agent:confirm', handler as never);
       return () => ipcRenderer.removeListener('agent:confirm', handler as never);
     },
+    onConfirmClosed: (cb:(id:string)=>void) => {
+      const handler=(_event:unknown,id:string)=>cb(id);
+      ipcRenderer.on('agent:confirm-closed',handler);
+      return ()=>{ipcRenderer.removeListener('agent:confirm-closed',handler);};
+    },
     confirm: (id: string, approved: boolean): Promise<void> => ipcRenderer.invoke('agent:confirm', id, approved),
     onNotify: (cb: (title: string, body: string) => void): (() => void) => {
       const handler = (_e: unknown, title: string, body: string) => cb(title, body);
@@ -398,7 +429,7 @@ const api = {
       return () => ipcRenderer.removeListener('agent:thinking', handler as never);
     },
   },
-  /** Activity traces (v0.2.24): per-turn record of how OpenBuddy solved
+  /** Activity traces (v0.2.24): per-turn record of how ZEN solved
    *  a problem — plan, thinking, tools, downloads, created files,
    *  outcome. Persisted per chat, so past turns survive a restart. */
   trace: {
@@ -547,7 +578,7 @@ const api = {
     /** Open the original file with the system's default application. */
     open: (storedPath: string): Promise<void> => ipcRenderer.invoke('attachments:open', storedPath),
   },
-  /** Files OpenBuddy created in the "OpenBuddy Files" folder (v0.2.23):
+  /** Files ZEN created in the "ZEN Files" folder (v0.2.23):
    *  open one with the system's default application, or reveal it in
    *  the file manager. The main process only accepts paths inside the
    *  dedicated output folder. */
@@ -599,6 +630,7 @@ const api = {
       ocrText: string;
       model: string;
       photoPath: string;
+      captureId:string;
       /** True when the vision model refused the photo on both attempts —
        *  the chat model must answer from the OCR text only. */
       visionRefused: boolean;

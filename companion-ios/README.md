@@ -1,6 +1,6 @@
-# OpenBuddy Companion (iOS)
+# ZEN Companion (iOS)
 
-The iPhone remote for the OpenBuddy desktop app (Windows 11). The phone
+The iPhone remote for the ZEN desktop app (Windows 11). The phone
 shows the same chats and history as the computer, can send text and voice
 instructions to the agent, and gets a notification when a task finishes.
 Data and the model stay on the home PC; the phone is a remote control and
@@ -49,7 +49,7 @@ used anywhere in this app.
 ## API contract (desktop side)
 
 Base URL: `http://<pc-lan-ip-or-tailscale-ip>:47831`. The QR payload is
-`{"v":1,"app":"openbuddy","host":<lan-ip>,"tailscale":<tailscale-ip>,"port":47831,"code":<pairing-code>}`.
+`{"v":1,"app":"zen","host":<lan-ip>,"tailscale":<tailscale-ip>,"port":47831,"code":<pairing-code>}`.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |

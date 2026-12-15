@@ -1,6 +1,6 @@
-> Historical OpenBuddy documentation. Not the ZEN installation guide.
+> Historical ZEN documentation. Not the ZEN installation guide.
 
-# OpenBuddy
+# ZEN
 
 A local-first personal agent for Windows 11. A real desktop app — installed
 from a single EXE installer (or run from a portable folder), opened as a
@@ -9,7 +9,7 @@ Qwen3) running on your own machine.
 
 No cloud LLM calls by default. No telemetry. Your data stays on your computer.
 
-Source: https://github.com/gentlelion1971/openbuddy
+Source: https://github.com/gentlelion1971/zen
 
 ## What it does
 
@@ -66,12 +66,12 @@ Requirements: Windows 11, NVIDIA GPU with 12 GB VRAM recommended
 Two ways to get the app — both ship from the same source:
 
 1. **Portable download (for everyone):** download
-   `OpenBuddy-0.2.0-win-portable.zip`, unzip it, and run `OpenBuddy.exe`
+   `ZEN-0.2.0-win-portable.zip`, unzip it, and run `ZEN.exe`
    inside the `win-unpacked` folder. No install step. (A one-click NSIS
-   installer, `OpenBuddy-0.2.0-setup.exe`, is built on Windows with
+   installer, `ZEN-0.2.0-setup.exe`, is built on Windows with
    `npm run dist:win:installer` — see "Build from source" below.)
 2. **Build from source (for technical users):** clone
-   https://github.com/gentlelion1971/openbuddy and follow "Build from
+   https://github.com/gentlelion1971/zen and follow "Build from
    source" below. You can read all the code first — that is the point.
 
 Either way, the first-run setup wizard opens:
@@ -88,7 +88,7 @@ Either way, the first-run setup wizard opens:
   reading text in image attachments (English, about 5 MB, downloaded once,
   then works offline). You can also install it later in Settings →
   Email attachments.
-- **Step 5 — Done.** Click **Start using OpenBuddy**.
+- **Step 5 — Done.** Click **Start using ZEN**.
 
 Connect email in **Settings → Email** (or ask the agent in chat).
 For Gmail, use an app password. Passwords are stored encrypted.
@@ -156,7 +156,7 @@ endpoint except pairing.
 
 **For the companion-app developer (API):** base URL is
 `http://<pc-lan-ip-or-tailscale-ip>:47831`. The QR code contains a JSON
-payload: `{"v":1,"app":"openbuddy","host":<lan-ip>,"tailscale":<tailscale-ip>,"port":47831,"code":<pairing-code>}`.
+payload: `{"v":1,"app":"zen","host":<lan-ip>,"tailscale":<tailscale-ip>,"port":47831,"code":<pairing-code>}`.
 
 | Method | Path | Auth | Description |
 | ------ | ---- | ---- | ----------- |
@@ -241,7 +241,7 @@ anywhere.)
 ## Project layout
 
 ```
-openbuddy/
+zen/
   package.json, tsconfig.*.json, vite.config.ts, electron-builder.yml
   LICENSE                  Apache License 2.0
   src/main/            Electron main process (window, IPC, agent loop, scheduler)
@@ -279,8 +279,8 @@ Prerequisites (Windows 11):
   the build, and the installer do not need Python.
 
 ```powershell
-git clone https://github.com/gentlelion1971/openbuddy.git
-cd openbuddy
+git clone https://github.com/gentlelion1971/zen.git
+cd zen
 npm install
 npm run build          # typecheck + build main + build renderer
 npm start              # launch the app
@@ -305,7 +305,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-sidecar-exe.ps1
   pulls the default model `qwen3:8b-q8_0` (~8 GB), optionally installs the
   voice engine, and optionally downloads the OCR language data (~5 MB,
   English, one-time) so image attachments can be read offline.
-- After that, `OpenBuddy.exe` (or the installed app) just runs — no
+- After that, `ZEN.exe` (or the installed app) just runs — no
   command line, no Python, no manual setup.
 
 See `BUILD_STATUS.md` for what is tested, what was verified on Linux,
@@ -338,6 +338,6 @@ and what still needs testing on a real Windows machine.
 
 ## License
 
-OpenBuddy is licensed under the Apache License, Version 2.0 — see `LICENSE`
+ZEN is licensed under the Apache License, Version 2.0 — see `LICENSE`
 for the full terms. You may use, modify, and distribute it freely, including
 for commercial purposes.

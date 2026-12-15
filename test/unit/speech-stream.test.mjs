@@ -39,17 +39,17 @@ test('detectSpeechLanguage: Chinese, English, mixed majority, and neither', () =
 });
 
 test('detectSpeechLanguage: CJK punctuation counts, and a brand name does not flip a Chinese sentence', () => {
-  // The harness caught this one: "我是 OpenBuddy，很高兴见到你。" has
+  // The harness caught this one: "我是 ZEN，很高兴见到你。" has
   // only 8 Han characters against 9 Latin letters — without the
   // full-width punctuation it was detected as English and read aloud
   // with the English voice.
-  assert.equal(detectSpeechLanguage('我是 OpenBuddy，很高兴见到你。'), 'zh');
+  assert.equal(detectSpeechLanguage('我是 ZEN，很高兴见到你。'), 'zh');
   assert.equal(detectSpeechLanguage('你好！'), 'zh');
   assert.equal(detectSpeechLanguage('有什么我可以帮你的吗？'), 'zh');
   // The reverse: an English sentence that merely quotes a Chinese word
   // stays English.
   assert.equal(detectSpeechLanguage('The word 你好 means hello.'), 'en');
-  assert.equal(detectSpeechLanguage('Use OpenBuddy to write an email.'), 'en');
+  assert.equal(detectSpeechLanguage('Use ZEN to write an email.'), 'en');
 });
 
 test('resolveSpeechVoice: the voice follows the reply language', () => {
@@ -139,20 +139,20 @@ test('LiveDictation: interim words replace each other, final replaces interim', 
   assert.equal(d.text, '');
   assert.equal(d.applyInterim('Hello', 1), true);
   assert.equal(d.text, 'Hello');
-  assert.equal(d.applyInterim('Hello OpenBuddy', 2), true);
-  assert.equal(d.text, 'Hello OpenBuddy');
-  d.applyFinal('Hello OpenBuddy, this is a voice test');
-  assert.equal(d.text, 'Hello OpenBuddy, this is a voice test');
+  assert.equal(d.applyInterim('Hello ZEN', 2), true);
+  assert.equal(d.text, 'Hello ZEN');
+  d.applyFinal('Hello ZEN, this is a voice test');
+  assert.equal(d.text, 'Hello ZEN, this is a voice test');
   assert.equal(d.finished, true);
 });
 
 test('LiveDictation: a stale interim round never jumps the text backwards', () => {
   const d = new LiveDictation('');
-  assert.equal(d.applyInterim('Hello OpenBuddy', 2), true);
+  assert.equal(d.applyInterim('Hello ZEN', 2), true);
   assert.equal(d.applyInterim('Hello', 1), false);
-  assert.equal(d.text, 'Hello OpenBuddy');
-  assert.equal(d.applyInterim('Hello OpenBuddy', 2), false);
-  assert.equal(d.text, 'Hello OpenBuddy');
+  assert.equal(d.text, 'Hello ZEN');
+  assert.equal(d.applyInterim('Hello ZEN', 2), false);
+  assert.equal(d.text, 'Hello ZEN');
 });
 
 test('LiveDictation: base text is kept, empty rounds change nothing', () => {

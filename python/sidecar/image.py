@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Image sidecar for the OpenBuddy desktop app (v0.2.26).
+"""Image sidecar for the ZEN desktop app (v0.2.26).
 
 A stdio JSON-lines process launched by the Electron app as a child
 process, mirroring the voice sidecar (python/sidecar/voice.py). It
@@ -33,7 +33,7 @@ on stdout; all logs go to stderr, never stdout):
 
 The model files live under IMAGE_DATA_DIR/models/sd-1.5 (environment
 variable, set by the Electron app). When IMAGE_DATA_DIR is not set,
-the default is %LOCALAPPDATA%/OpenBuddy/image/models on Windows, or a
+the default is %LOCALAPPDATA%/ZEN/image/models on Windows, or a
 "models" folder next to this script. The Electron app downloads the
 model files itself (with progress + retry); this sidecar only LOADS
 them from the local folder, never downloads anything.
@@ -107,7 +107,7 @@ def models_dir():
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            return os.path.join(local_app_data, "OpenBuddy", "image", "models")
+            return os.path.join(local_app_data, "ZEN", "image", "models")
     return os.path.join(_app_dir(), "models")
 
 

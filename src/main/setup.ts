@@ -1,3 +1,4 @@
+import {defaultWindowsProvider,inspectOllamaStorage} from './ollama-storage.js';
 // First-run setup wizard backend.
 // Checks for Ollama, installs it from the bundled installer when missing
 // (or downloads it when the package was built without one), pulls the
@@ -8,6 +9,7 @@
 // All code, comments, log messages and docs in this project are English only.
 
 import { app } from 'electron';
+import { installedRuntime, runtimeAsset, startRuntime, unpackRuntime, verifyRuntime } from './ollama-runtime.js';
 import { spawn } from './background-process.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +18,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { createWriteStream } from 'node:fs';
 import { ollamaBaseUrl } from './ollama.js';
+import {resourceDir,checkResourceSpace,resourceInfo,configureFreshOllama} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
 import { describeDownloadError } from './download-errors.js';
 import {
@@ -26,7 +29,7 @@ import {
   shouldTryAlternateRegistry,
 } from './ollama-registry.js';
 
-export const OLLAMA_INSTALLER_URL = 'https://ollama.com/download/OllamaSetup.exe';
+export const OLLAMA_INSTALLER_URL = runtimeAsset('win32', 'x64').url;
 /** Inno Setup silent-install flags for OllamaSetup.exe (no GUI, no restart
  *  prompt). The official install.ps1 uses the same switches. */
 export const OLLAMA_SILENT_ARGS = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'];
@@ -205,31 +208,51 @@ export function bundledOllamaInstallerPath(): string | null {
   }
 }
 
-/** Run an Ollama installer silently (no GUI, no restart prompt) and return
- *  its path. The caller polls waitForOllama() until Ollama answers. */
-function runOllamaInstallerSilently(installerPath: string): string {
-  const child = spawn(installerPath, OLLAMA_SILENT_ARGS, { detached: true, stdio: 'ignore' });
-  child.unref();
-  return installerPath;
+let installing: Promise<string> | undefined;
+export function installOllama(onProgress: (p: SetupProgress) => void): Promise<string> {
+  installing ??= installLocalRuntime(onProgress).finally(() => { installing = undefined; });
+  return installing;
 }
 
-/** Install or update Ollama with one click. Prefers the installer bundled
- *  inside the app package (no download, works offline); falls back to
- *  downloading the latest installer when the package has none bundled.
- *  Either way the installer runs silently — the user never sees the Ollama
- *  installer window and never touches a command line. Afterwards the wizard
- *  polls until Ollama answers. */
-export async function installOllama(onProgress: (p: SetupProgress) => void): Promise<string> {
-  const bundled = bundledOllamaInstallerPath();
-  if (bundled) {
-    onProgress({ stage: 'ollama', detail: 'Installing Ollama (included with OpenBuddy — no download needed)…', progress: null });
-    return runOllamaInstallerSilently(bundled);
+async function installLocalRuntime(onProgress: (p: SetupProgress) => void): Promise<string> {
+  if (!['http://localhost:11434','http://127.0.0.1:11434'].includes(ollamaBaseUrl()))
+    throw Error('The configured Ollama server is managed separately. Its settings were preserved.');
+  const root = app.getPath('userData');
+  const asset = runtimeAsset();
+  const existing = installedRuntime(root);
+  if (existing) {
+    await startRuntime(existing);
+    return existing;
   }
-  const dest = path.join(os.tmpdir(), 'OllamaSetup.exe');
-  onProgress({ stage: 'ollama', detail: 'Downloading Ollama installer…', progress: null });
-  await downloadFile(OLLAMA_INSTALLER_URL, dest, onProgress, 'ollama');
-  onProgress({ stage: 'ollama', detail: 'Installing Ollama…', progress: 1 });
-  return runOllamaInstallerSilently(dest);
+  const bundled = process.platform === 'win32' ? bundledOllamaInstallerPath() : null;
+  const stagingRoot=resourceInfo().root??root;
+  if(!bundled)await checkResourceSpace(stagingRoot,asset.size*3);
+  const stage = await fs.promises.mkdtemp(path.join(stagingRoot, 'runtime-download-'));
+  const cleanup = () => fs.promises.rm(stage, {recursive:true,force:true}).catch(() => {});
+  try {
+    const archive = bundled ?? path.join(stage, asset.name);
+    if (!bundled) {
+      const space = await fs.promises.statfs(stagingRoot);
+      if (space.bavail * space.bsize < asset.size * 3)
+        throw Error('Free up space for the Ollama download and extraction, then try again.');
+      onProgress({stage:'ollama',detail:'Downloading the local Ollama runtime…',progress:null});
+      await downloadFile(asset.url, archive, onProgress, 'ollama');
+    }
+    onProgress({stage:'ollama',detail:'Verifying and installing Ollama…',progress:null});
+    if (process.platform === 'win32') {
+      await verifyRuntime(archive, asset);
+      await configureFreshOllama();
+      await new Promise<void>((resolve,reject) => {
+        const child = spawn(archive, OLLAMA_SILENT_ARGS, {stdio:'ignore', windowsHide:true});
+        child.once('error',reject);
+        child.once('exit',code => code === 0 ? resolve() : reject(Error('Ollama setup exited with code ' + code)));
+      });
+      return archive;
+    }
+    const exe = await unpackRuntime(root, archive);
+    await startRuntime(exe);
+    return exe;
+  } finally { await cleanup(); }
 }
 
 /** Poll until Ollama answers or the timeout expires. The default allows
@@ -267,6 +290,12 @@ export async function pullModel(model: string, onProgress: (p: SetupProgress) =>
   // import models.ts, which imports DEFAULT_MODEL from here).
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(clean)) {
     throw new Error(`"${clean}" is not a valid Ollama model tag.`);
+  }
+  if(process.platform==='win32' && defaultWindowsProvider(ollamaBaseUrl())){
+    const {folder}=await inspectOllamaStorage(ollamaBaseUrl());
+    if(!folder)throw Error('Cannot verify the Ollama model drive. Check the running service and OLLAMA_MODELS before downloading.');
+    const sizes:Record<string,number>={'qwen3:1.7b':3,'qwen3:4b':5,'qwen3:8b':8,'qwen3:14b':13,'qwen2.5:7b':8};
+    await checkResourceSpace(folder,(sizes[clean]??9)*1024**3);
   }
   try {
     await pullModelOnce(clean, onProgress);
@@ -368,10 +397,12 @@ async function pullModelOnce(model: string, onProgress: (p: SetupProgress) => vo
 // ---- Voice sidecar ----
 
 export function voiceDataDir(): string {
-  return path.join(resolveDataDir(), 'voice');
+  return resourceDir(resolveDataDir(), 'voice');
 }
 
 export function voicePythonDir(): string {
+  const existing=path.join(resolveDataDir(),'voice','python');
+  if(process.platform==='win32' && fs.existsSync(path.join(existing,'python.exe')))return existing;
   return path.join(voiceDataDir(), 'python');
 }
 
@@ -497,10 +528,11 @@ export function parseVoiceCheckOutput(stdout: string, exitCode: number | null, s
       message?: string;
       error?: string;
       av_version?: string;
+      decoder_verified?: boolean;
     };
     const avVersion = typeof parsed.av_version === 'string' ? parsed.av_version : undefined;
     if (parsed.ok) {
-      if (!isCompatibleAvVersion(avVersion)) {
+      if (parsed.decoder_verified !== true && !isCompatibleAvVersion(avVersion)) {
         const detail = `PyAV ${avVersion} is too new for faster-whisper 1.2.1 (voice input needs PyAV below 19 — run Install again to downgrade it)`;
         return { ok: false, missing: [detail], detail, avVersion };
       }
@@ -524,9 +556,9 @@ export function parseVoiceCheckOutput(stdout: string, exitCode: number | null, s
  *  {"ok": true} or a JSON error). This is the only honest check: file
  *  existence alone cannot tell a broken native dependency from a working
  *  one. Times out after 120 s (a first import can be slow on a cold disk). */
-export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePackageCheck> {
+export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|'provision'): Promise<VoicePackageCheck> {
   const entry = sidecarEntryPoint();
-  if (!entry || entry.kind !== 'python') {
+  if (!entry) {
     return { ok: false, missing: ['voice sidecar (python.exe / voice.py)'], detail: 'Voice sidecar is not installed yet.' };
   }
   const pythonExe = path.join(voicePythonDir(), 'python.exe');
@@ -542,8 +574,13 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
     };
     let child;
     try {
-      child = spawn(pythonExe, [entry.path, '--check'], {
-        cwd: voicePythonDir(),
+      const script=findSidecarScript(process.resourcesPath,app.getAppPath());
+      if(speech&&!script)throw Error('The voice verification sample is unavailable.');
+      const args=speech?['--check-speech',path.join(path.dirname(script!),'voice-check.webm'),
+        ...(speech==='provision'?['--provision']:[])]:['--check'];
+      child = spawn(entry.kind==='python'?pythonExe:entry.path, entry.kind==='python'?[entry.path,...args]:args, {
+        env:{...process.env,VOICE_DATA_DIR:voiceDataDir()},
+        cwd: entry.kind==='python'?voicePythonDir():path.dirname(entry.path),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -559,7 +596,7 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
       }
       finish({
         ok: false,
-        missing: ['voice package check timed out after 120 s (packages may still be installing — check setup-log.txt)'],
+        missing: [`voice check timed out after ${timeoutMs/1000} s (check setup-log.txt)`],
         detail: 'Voice package check timed out.',
       });
     }, timeoutMs);
@@ -577,6 +614,12 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
       clearTimeout(timer);
       const result = parseVoiceCheckOutput(stdout, code, stderr);
       if (result.avVersion) logSetup(`Voice package check: PyAV ${result.avVersion} installed.`);
+      if(speech&&result.ok){
+        if(code!==0||JSON.parse(stdout).speech_verified!==true){
+          const detail='The installed voice engine did not verify speech. Repair Voice in Settings.';
+          return finish({ok:false,missing:[detail],detail});
+        }
+      }
       finish(result);
     });
   });
@@ -588,7 +631,26 @@ export async function checkVoicePackages(timeoutMs = 120_000): Promise<VoicePack
  *  the package check runs the sidecar's --check mode; fast file checks run
  *  first so the common "packages missing" case answers immediately without
  *  spawning Python. */
-export async function checkVoice(): Promise<VoiceStatus> {
+let verifiedVoice:{key:string;until:number;status:VoiceStatus}|undefined;
+let voiceProbe:Promise<VoiceStatus>|undefined;
+export async function checkVoice(provision=false):Promise<VoiceStatus>{
+  const key=JSON.stringify([voiceDataDir(),sidecarEntryPoint()]);
+  if(!provision&&verifiedVoice?.key===key&&verifiedVoice.until>Date.now())return verifiedVoice.status;
+  if(voiceProbe){
+    const pending=await voiceProbe;
+    if(!provision&&key===JSON.stringify([voiceDataDir(),sidecarEntryPoint()]))return pending;
+    return checkVoice(provision);
+  }
+  verifiedVoice=undefined;
+  voiceProbe=verifyVoice(provision);
+  try{
+    const status=await voiceProbe;
+    if(status.ready)verifiedVoice={key,status,until:Date.now()+60_000};
+    return status;
+  }finally{voiceProbe=undefined;}
+}
+
+async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   const entry = sidecarEntryPoint();
   if (!entry) {
     // Name exactly what is missing, including the paths that were checked
@@ -609,21 +671,21 @@ export async function checkVoice(): Promise<VoiceStatus> {
       detail: formatMissingVoice(missing.length > 0 ? missing : ['voice sidecar (python.exe / voice.py)']),
     };
   }
-  if (entry.kind === 'exe') return { ready: true, mode: 'bundled-exe', detail: 'Bundled voice engine is ready.' };
+
   const missing: string[] = [];
   const pythonExe = path.join(voicePythonDir(), 'python.exe');
-  if (!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
+  if (entry.kind==='python'&&!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
   if (!fs.existsSync(entry.path)) missing.push('voice sidecar script (voice.py)');
   const modelsDir = path.join(voiceDataDir(), 'models');
   missing.push(...missingPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f}`));
   if (missing.length > 0) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(missing) };
   }
-  const packages = await checkVoicePackages();
+  const packages = await checkVoicePackages(provision?300_000:120_000,provision?'provision':'offline');
   if (!packages.ok) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(packages.missing) };
   }
-  return { ready: true, mode: 'embeddable-python', detail: 'Voice engine is installed.' };
+  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition verified with a local sample.' };
 }
 
 /** Run a command with its output captured (never stdio:'ignore'): stdout and
@@ -727,44 +789,32 @@ export function runCommand(
   });
 }
 
-/** Voice packages installed by the one-click setup, with version pins.
- *  faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore") but
- *  PyAV 19 removed that keyword argument, so av 19 breaks every
- *  transcription ("open() got an unexpected keyword argument
- *  'metadata_errors'"). The upstream fix is merged but not on PyPI yet
- *  (faster-whisper issue #1589), so pin av<19 (installs 18.1.0). pip
- *  honours the pin on a re-run too: an already-installed av 19 is
- *  DOWNGRADED to satisfy it, not left as "already satisfied" — that is
- *  what repairs a machine that already has the broken pair. Exported for
- *  unit tests. */
+/** Keep new installations compatible with older faster-whisper file decoders.
+ * Existing PyAV 19 environments can use the verified PCM path in voice.py. */
 export const VOICE_PIP_PACKAGES = ['faster-whisper', 'piper-tts', 'av<19'] as const;
 
-/** One-click voice install: embeddable Python + pip + faster-whisper + Piper,
- *  plus the two Piper voice models. Runs entirely in the app data folder.
- *  Resumable/idempotent: every step is skipped explicitly when its output
- *  already exists (a re-run after a killed or partial install picks up
- *  where it left off), the pip install always re-runs (pip itself skips
- *  satisfied packages), and the install is only reported as done after a
- *  final verification — a failed step throws with the exact error and the
- *  log path, never a silent "success". Every step is logged to setup-log.txt
- *  with its number (1/4 .. 4/4) so the UI can show real progress. */
-export async function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
-  const step = (n: number, detail: string, progress: number | null = null) =>
-    onProgress({ stage: 'voice', detail: `Step ${n}/${VOICE_INSTALL_TOTAL_STEPS} — ${VOICE_INSTALL_STEPS[n - 1]}: ${detail}`, progress, step: n, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
-  const dataDir = voiceDataDir();
-  const pyDir = voicePythonDir();
-  const modelsDir = path.join(dataDir, 'models');
-  fs.mkdirSync(modelsDir, { recursive: true });
-  logSetup('=== Voice install started ===');
+// Picture generation and speech share the interpreter, not their model assets.
+let pythonInstall:Promise<void>|undefined;
+export function ensurePortablePython(onProgress:(p:SetupProgress)=>void):Promise<void>{
+  return pythonInstall ??= preparePython(onProgress).finally(()=>{pythonInstall=undefined;});
+}
+async function preparePython(onProgress:(p:SetupProgress)=>void){
+  const step = (n:number,detail:string,progress:number|null=null) =>
+    onProgress({stage:'voice',detail,progress,step:n,totalSteps:VOICE_INSTALL_TOTAL_STEPS});
+  const pyDir=voicePythonDir();
+  const dataDir=path.dirname(pyDir);
+  fs.mkdirSync(dataDir,{recursive:true});
+  await checkResourceSpace(dataDir,2*1024**3);
+  const stage=await fs.promises.mkdtemp(path.join(dataDir,'zen-python-'));
   try {
     // 1. Embeddable Python.
-    const zipPath = path.join(os.tmpdir(), 'python-embed.zip');
+    const zipPath = path.join(stage, 'python-embed.zip');
     if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
       step(1, 'Downloading portable Python…');
       await downloadFile(PYTHON_EMBED_URL, zipPath, onProgress, 'voice', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'portable Python (python-3.12.10-embed-amd64.zip)' });
       step(1, 'Extracting portable Python…');
       fs.mkdirSync(pyDir, { recursive: true });
-      await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -Path '${zipPath}' -DestinationPath '${pyDir}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+      await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g,"''")}' -DestinationPath '${pyDir.replace(/'/g,"''")}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
       logSetup('Step 1/4 done: portable Python downloaded and extracted.');
     } else {
       step(1, 'Portable Python already downloaded — skipping.', 1);
@@ -795,14 +845,44 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
       step(2, 'pip already installed — skipping.', 1);
       logSetup('Step 2/4 skipped: pip already installed.');
     }
+  } finally {
+    await fs.promises.rm(stage,{recursive:true,force:true}).catch(()=>undefined);
+  }
+}
+
+/** One-click voice install: embeddable Python + pip + faster-whisper + Piper,
+ *  plus the two Piper voice models. Runs entirely in the app data folder.
+ *  Resumable/idempotent: every step is skipped explicitly when its output
+ *  already exists (a re-run after a killed or partial install picks up
+ *  where it left off), the pip install always re-runs (pip itself skips
+ *  satisfied packages), and the install is only reported as done after a
+ *  final verification — a failed step throws with the exact error and the
+ *  log path, never a silent "success". Every step is logged to setup-log.txt
+ *  with its number (1/4 .. 4/4) so the UI can show real progress. */
+export async function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
+  const step = (n: number, detail: string, progress: number | null = null) =>
+    onProgress({ stage: 'voice', detail: `Step ${n}/${VOICE_INSTALL_TOTAL_STEPS} — ${VOICE_INSTALL_STEPS[n - 1]}: ${detail}`, progress, step: n, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+  const dataDir = voiceDataDir();
+  const pyDir = voicePythonDir();
+  const modelsDir = path.join(dataDir, 'models');
+  await checkResourceSpace(pyDir,3*1024**3);
+  if(path.dirname(pyDir)!==dataDir)await checkResourceSpace(dataDir,256*1024**2);
+  fs.mkdirSync(modelsDir, { recursive: true });
+  logSetup('=== Voice install started ===');
+  try {
+    await ensurePortablePython(onProgress);
+    const pythonExe = path.join(pyDir, 'python.exe');
     // 3. Voice packages. Always re-run: pip skips already-satisfied
     // packages quickly, and a partial first run is repaired this way.
     // The av<19 pin matters on re-runs too: pip downgrades an
     // already-installed av 19 to 18.1.0 instead of leaving it broken.
+    const script=findSidecarScript(process.resourcesPath,app.getAppPath());
+    if(!script)throw Error('Voice installation manifest is unavailable.');
+    const pins=path.join(path.dirname(script),'requirements.txt');
     step(3, 'Installing voice packages (faster-whisper, Piper)… This takes several minutes — the install is still working while no new lines appear.');
     await runCommand(
       pythonExe,
-      ['-m', 'pip', 'install', '--no-warn-script-location', '--disable-pip-version-check', ...VOICE_PIP_PACKAGES],
+      ['-m', 'pip', 'install', '--no-warn-script-location', '--disable-pip-version-check','--only-binary=:all:','-c',pins, ...VOICE_PIP_PACKAGES],
       pyDir, onProgress, 'voice', 'Installing voice packages (faster-whisper, Piper)…', { step: 3, totalSteps: VOICE_INSTALL_TOTAL_STEPS },
     );
     logSetup('Step 3/4 done: voice packages installed (faster-whisper, piper-tts, av<19).');
@@ -824,7 +904,8 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     logSetup(`Step 4/4 done: Piper voice models (${downloadedModels} downloaded, ${skippedModels} already present — skipped).`);
     // Final verification: never report success when a step actually failed.
     // A missing package or model file throws with exactly what is missing.
-    const status = await checkVoice();
+    step(4,'Verifying local speech recognition. Missing Whisper weights may download.');
+    const status = await checkVoice(true);
     if (!status.ready) {
       throw new Error(`Voice install finished but verification failed: ${status.detail} See setup-log.txt in the app data folder.`);
     }
@@ -851,7 +932,7 @@ export interface OcrStatus {
 
 /** Folder holding the OCR language data (eng/chi_sim/chi_tra.traineddata). */
 export function ocrDataDir(): string {
-  return path.join(resolveDataDir(), 'ocr');
+  return resourceDir(resolveDataDir(), 'ocr');
 }
 
 /** Whether all OCR language data files are present on disk (English +

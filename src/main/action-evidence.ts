@@ -1,0 +1,77 @@
+// These are effects from a structured plan, never keywords matched against user text.
+export const effects = ['launch','open','navigate','move','type','key','focus','click','window','submit'] as const;
+export type ActionEffect = typeof effects[number];
+
+export function requestedEffects(input: unknown): ActionEffect[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 32 || input.some(e => !effects.includes(e)))
+    throw Error('Invalid requested effects');
+  return input;
+}
+
+const toolEffects: Record<string, ActionEffect> = {
+  computer_launch_app:'launch', computer_open:'open', computer_mouse_move:'move',
+  computer_keyboard_text:'type', computer_keyboard_key:'key', computer_focus_app:'focus',
+  computer_desktop_focus:'focus', computer_gui_click:'click', computer_ui_invoke:'click',
+  computer_accessibility_invoke:'click', computer_desktop_control:'window',
+  computer_window_control:'window', web_submit_form:'submit',
+};
+
+export function toolEffect(name:string):ActionEffect|undefined {
+  return Object.hasOwn(toolEffects,name)?toolEffects[name]:undefined;
+}
+
+const labels: Record<ActionEffect, [string,string]> = {
+  launch:['app launch','启动应用'], open:['opening the item','打开项目'], navigate:['page load','加载网页'],
+  move:['cursor position','鼠标位置'], type:['text entry','输入文字'], key:['keystroke','按键'],
+  focus:['window focus','窗口焦点'], click:['control activation','激活控件'], window:['window change','窗口更改'],
+  submit:['form submission','提交表单'],
+};
+
+// Do not persist tool arguments, typed text or destinations. Match repeated effects
+// separately so one successful call cannot satisfy multiple requested operations.
+export class ActionEvidence {
+  private calls = 0;
+  private failures = 0;
+  private remaining: ActionEffect[];
+  private unverified: string[] = [];
+  private verified: ActionEffect[] = [];
+
+  constructor(required: ActionEffect[] = []) { this.remaining = [...required]; }
+
+  snapshot(){
+    return {verified:this.verified.slice(-32),pending:this.remaining.slice(),unverified:this.unverified.slice(-32),failures:this.failures};
+  }
+
+  record(name: string, result: unknown) {
+    const r = result as {ok?: boolean; data?: {navigationVerified?: boolean; outcomeVerified?: boolean; verified?: boolean}};
+    if (!r?.ok) return; // Denied and failed calls are counted by the trace callback.
+    this.calls++;
+    const data = r.data;
+    const navigation=name==='computer_open'||name==='web_lookup'||name==='web_current_page';
+    const effect = navigation && typeof data?.navigationVerified === 'boolean'
+      ? 'navigate' : toolEffect(name);
+    const denied = data?.navigationVerified === false || data?.outcomeVerified === false || data?.verified === false;
+    if (!effect) {
+      if (denied) this.unverified.push(name);
+      return;
+    }
+    const index = this.remaining.indexOf(effect);
+    if (index >= 0) this.remaining.splice(index, 1);
+    if (!denied && (data?.verified===true || data?.outcomeVerified===true || data?.navigationVerified===true)) this.verified.push(effect);
+    else this.unverified.push(effect);
+  }
+  fail() { this.failures++; }
+  issue(chinese: boolean): string | undefined {
+    if (!this.calls) return chinese ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.';
+    if (!this.failures && !this.unverified.length && !this.remaining.length) return;
+    const list = (items: string[]) => items.map(item => Object.hasOwn(labels,item)
+      ? labels[item as ActionEffect][chinese ? 1 : 0] : item).join(chinese ? '、' : ', ');
+    const parts = [chinese ? '无法确认整个任务已完成。' : 'I could not verify the whole task.'];
+    if (this.verified.length) parts.push((chinese ? '已验证：' : 'Verified: ') + list(this.verified));
+    if (this.unverified.length) parts.push((chinese ? '已请求但未验证：' : 'Requested but unverified: ') + list(this.unverified));
+    if (this.remaining.length) parts.push((chinese ? '缺少执行证据：' : 'No successful call for: ') + list(this.remaining));
+    if (this.failures) parts.push(chinese ? `失败 ${this.failures} 次。` : `${this.failures} failed tool call(s).`);
+    return parts.join('\n');
+  }
+}

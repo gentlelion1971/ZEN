@@ -28,3 +28,41 @@ export async function residentRequest(base: string, model: string, messages: {ro
   if (result.error) throw new Error(result.error);
   return result.message?.content?.trim() ?? '';
 }
+
+// Startup is opportunistic. Provisioning belongs to setup, never to this probe.
+// Preserve another application's existing working set, even on a large GPU.
+export async function prepareResident(
+  base: string, freeBytes: number, signal: AbortSignal, fetcher: typeof fetch = fetch, probeOnly = false, requested = RESIDENT_MODEL,
+): Promise<string | undefined> {
+  if(!requested||/cloud/i.test(requested))return;
+  const endpoint = new URL(base);
+  if (!['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname) ||
+      !['http:','https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+      endpoint.search || endpoint.hash || signal.aborted) return;
+  const local = endpoint.href.replace(/\/$/, '');
+  const probe = async (route: string) => {
+    const response = await fetcher(local + route, {redirect:'error', signal});
+    if (!response.ok) return;
+    const body = await response.json() as {models?: {name: string; size?: number; remote_host?: string; remote_model?: string}[]};
+    return Array.isArray(body.models) ? body.models : undefined;
+  };
+  const running = await probe('/api/ps');
+  if (!running || signal.aborted) return;
+  if (running.some(m => m.name === requested && !m.remote_host && !m.remote_model)) return requested;
+  // A cold load can start GPU discovery and runner processes outside ZEN.
+  if (probeOnly || running.length) return;
+  const installed = await probe('/api/tags');
+  const size = installed?.find(m => m.name === requested && !m.remote_host && !m.remote_model)?.size;
+  // Retain at least 2 GiB for the host and budget twice the download size for inference.
+  if (!size || size <= 0 || !Number.isSafeInteger(size) || !Number.isFinite(freeBytes) ||
+      freeBytes < 2 * size + 2 * 1024 ** 3 || signal.aborted) return;
+  const loaded = await fetcher(local + '/api/chat', {
+    method: 'POST', redirect:'error', headers:{'Content-Type':'application/json'}, signal,
+    body: JSON.stringify({model: requested, messages: [], stream: false, keep_alive: '5m', options: {num_ctx: 2048}}),
+  });
+  if (!loaded.ok || signal.aborted) return;
+  const result = await loaded.json() as {done?: boolean; error?: string};
+  if (!result.done || result.error || signal.aborted) return;
+  const confirmed = await probe('/api/ps');
+  if (!signal.aborted && confirmed?.some(m => m.name === requested && !m.remote_host && !m.remote_model)) return requested;
+}

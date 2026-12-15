@@ -319,7 +319,7 @@ export function isRepeatImageRequest(text: string): boolean {
   return false;
 }
 
-/** A picture-generation request: the user wants OpenBuddy to DRAW
+/** A picture-generation request: the user wants ZEN to DRAW
  *  something, not describe it. Checked AFTER charts (a "line chart"
  *  must never become an image request) and after vision/file turns. */
 export function isImageRequest(text: string, lastImagePrompt?: string | null): boolean {
@@ -475,7 +475,7 @@ export function routeChatTurn(input: {
       steps: [
         'the app draws the picture with the local image model first (image_generate, deterministic — never depends on the chat model calling the tool)',
         'the chat model may also call image_generate — a second call in the same turn returns the picture already drawn, never draws twice',
-        'show the generated picture in the chat and save it to OpenBuddy Files',
+        'show the generated picture in the chat and save it to ZEN Files',
         'chat model writes a one-line caption',
       ],
       reason: repeatImagePrompt

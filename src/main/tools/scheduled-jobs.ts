@@ -126,7 +126,7 @@ export const scheduledJobTools: ToolDefinition[] = [
           name: job.name,
           schedule: describeSchedule(schedule),
           nextRun: next.toISOString(),
-          note: 'The job runs while OpenBuddy is open. Background running (tray) is turned on so it also runs while the window is closed — turn on "Start with Windows" in Settings so the morning scan happens after a restart.',
+          note: 'The job runs while ZEN is open. Background running (tray) is turned on so it also runs while the window is closed — turn on "Start with Windows" in Settings so the morning scan happens after a restart.',
         },
       };
     },

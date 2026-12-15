@@ -58,6 +58,11 @@ export interface CreatedFile {
 }
 
 export interface ToolContext {
+  /** Host-owned durable submission id; never supplied by tool arguments. */
+  requestId?:string;
+  /** Host-supplied text for a local, explicitly scoped browser lookup. */
+  browserRequest?:string;
+  browserChat?:string;
   /** Active project id, or null for the main chat. */
   projectId: string | null;
   /** Permissions resolved for the active project (or main chat). */

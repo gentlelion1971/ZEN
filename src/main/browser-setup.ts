@@ -1,4 +1,4 @@
-// Browser setup: how OpenBuddy gets a browser to drive, and how it
+// Browser setup: how ZEN gets a browser to drive, and how it
 // installs one itself when the machine has none.
 //
 // Background (user-reported, v0.2.21): asking for live data (e.g. the
@@ -15,13 +15,13 @@
 //      (preinstalled on Windows 11), Chrome, Brave, Opera, Firefox —
 //      via Playwright's channel launch where supported (Edge, Chrome)
 //      and via the default install location otherwise (Brave, Opera,
-//      Firefox). OpenBuddy must NOT assume Edge: every installed browser
+//      Firefox). ZEN must NOT assume Edge: every installed browser
 //      is tried before the error below. The user explicitly allows
-//      OpenBuddy to take control of his browser, so no download is needed
+//      ZEN to take control of his browser, so no download is needed
 //      at all in the common case. (A channel launch opens its own
 //      automation window and profile, so sites where he is logged in ask
 //      to log in again there — his open tabs are never taken over.)
-//   3. only when no browser is found at all, OpenBuddy downloads
+//   3. only when no browser is found at all, ZEN downloads
 //      Playwright's Chromium itself, in the background, with progress,
 //      retry with backoff and resume after restart — never a command
 //      line, never a raw error in the chat.
@@ -43,7 +43,7 @@ import { retryDelayMs } from './background-downloads.js';
 import { resolveDataDir } from './data-dir.js';
 import { logSetup } from './setup.js';
 
-/** Where OpenBuddy found a usable browser. */
+/** Where ZEN found a usable browser. */
 export type BrowserSource = 'managed' | 'msedge' | 'chrome' | 'brave' | 'opera' | 'firefox';
 
 /** States of the background browser download (mirrors the vision-model
@@ -112,7 +112,7 @@ export function describeBrowserError(error: unknown): { message: string } {
   if (isBrowserMissingError(error)) {
     return {
       message:
-        "The web browser isn't ready yet — OpenBuddy is downloading it in the background. Try again in a minute.",
+        "The web browser isn't ready yet — ZEN is downloading it in the background. Try again in a minute.",
     };
   }
   if (/browserType\.launch|failed to launch/i.test(raw)) {
@@ -128,7 +128,7 @@ export function describeBrowserError(error: unknown): { message: string } {
  *  ready yet, from the background download status. Pure function,
  *  unit-tested. Never contains a raw error, URL or IP. `tried` names
  *  the system browsers that were checked (v0.2.23) so the user can see
- *  OpenBuddy really looked everywhere before asking to wait. */
+ *  ZEN really looked everywhere before asking to wait. */
 export function browserNotReadyMessage(status: BrowserDownloadStatus | null, tried: string[] = []): string {
   const checked =
     tried.length > 0
@@ -143,7 +143,7 @@ export function browserNotReadyMessage(status: BrowserDownloadStatus | null, tri
   if (status?.state === 'failed') {
     return "I couldn't download the web browser — please check your internet connection. I'll keep trying in the background, and I'll let you know when it's ready.";
   }
-  return `${checked}The web browser isn't ready yet — OpenBuddy is downloading it in the background. Try again in a minute.`;
+  return `${checked}The web browser isn't ready yet — ZEN is downloading it in the background. Try again in a minute.`;
 }
 
 /** "Edge, Chrome, Brave, Opera and Firefox" — Oxford-comma-free list

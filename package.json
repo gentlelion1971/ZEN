@@ -1,5 +1,7 @@
 {
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@napi-rs/canvas": "0.1.80",
     "better-sqlite3": "^12.4.1",
     "chart.js": "4.6.2",
     "docx": "^9.5.1",
@@ -8,6 +10,7 @@
     "mammoth": "^1.10.0",
     "node-cron": "^4.2.1",
     "nodemailer": "^6.10.1",
+    "p-limit": "3.1.0",
     "pdf-parse": "^2.4.5",
     "playwright": "^1.55.0",
     "qrcode": "^1.5.4",
@@ -22,6 +25,7 @@
   },
   "description": "Local-first personal agent for Windows, Linux and macOS. Electron desktop app with an offline Ollama LLM (Qwen3), voice, email, calendar, browser automation, projects and long-term memory.",
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^24.19.2",
     "@types/nodemailer": "^6.4.24",
@@ -36,7 +40,8 @@
   },
   "license": "Apache-2.0",
   "main": "dist/main/main.js",
-  "name": "local-agent-app",
+  "name": "zen-desktop",
+  "productName": "ZEN",
   "optionalDependencies": {
     "@napi-rs/canvas-win32-x64-msvc": "^0.1.80"
   },
@@ -44,19 +49,21 @@
   "scripts": {
     "build": "npm run typecheck && npm run build:main && vite build",
     "build:main": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && node scripts/rename-preload.cjs",
-    "dist:linux": "electron-builder --linux",
-    "dist:win": "electron-builder --win portable",
-    "dist:win:installer": "electron-builder --win nsis",
+    "dist:linux": "node scripts/prepare-package.mjs && electron-builder --publish never --linux",
+    "fetch:ollama": "node scripts/fetch-ollama-installer.mjs",
+    "dist:win": "node scripts/prepare-package.mjs && electron-builder --publish never --win portable",
+    "dist:win:installer": "node scripts/prepare-package.mjs && electron-builder --publish never --win nsis",
     "start": "electron .",
     "test:smoke": "node scripts/smoke-test.mjs",
-    "test:unit": "node --test --experimental-loader ./test/unit/loader.mjs test/unit/*.test.mjs",
+    "test:unit": "node --experimental-strip-types --test --import=./test/unit/register.mjs test/unit/*.test.mjs",
     "typecheck": "tsc -p tsconfig.main.json && tsc -p tsconfig.preload.json && tsc -p tsconfig.renderer.json",
     "maintenance:plan": "node scripts/install-manager.mjs --plan",
     "test:maintenance": "node --test test/maintenance/*.test.mjs",
-    "dist:mac": "electron-builder --mac"
+    "dist:mac": "node scripts/prepare-package.mjs && electron-builder --publish never --mac",
+    "test:mcp": "node --experimental-strip-types --test --import=./test/unit/register.mjs test/unit/mcp-approved.test.mjs test/unit/mcp-session.test.mjs test/unit/mcp-runtime.test.mjs test/unit/mcp-production.test.mjs"
   },
   "type": "module",
-  "version": "0.2.57",
+  "version": "0.3.0-preview.1",
   "allowScripts": {
     "better-sqlite3@12.11.1": true,
     "electron@37.10.3": true,

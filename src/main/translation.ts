@@ -68,8 +68,8 @@ export interface TextChunk {
 
 /** Target languages the detector names (English + Chinese names). */
 const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
-  { label: 'Chinese', pattern: /chinese|mandarin|中文|汉语|简体中文|繁体中文/i },
-  { label: 'English', pattern: /english|英文|英语/i },
+  { label: 'Chinese', pattern: /chinese|mandarin|中文|汉语|漢語|简体中文|繁体中文|繁體中文|簡體中文/i },
+  { label: 'English', pattern: /english|英文|英语|英語/i },
   { label: 'French', pattern: /french|法语/i },
   { label: 'German', pattern: /german|德语/i },
   { label: 'Japanese', pattern: /japanese|日语|日文/i },
@@ -81,6 +81,24 @@ const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
   { label: 'Dutch', pattern: /dutch|荷兰语/i },
   { label: 'Arabic', pattern: /arabic|阿拉伯语/i },
 ];
+
+// A reply to an outstanding language question must contain only the value.
+export function targetLanguageValue(value:string):string|undefined{
+  return TARGET_LANGUAGES.find(({pattern})=>new RegExp('^(?:'+pattern.source+')$','iu').test(value.trim()))?.label;
+}
+
+// Parameter extraction only after the model selects translation. Never
+// scan the article or chat history for language names.
+export function translationArguments(request:string):{language?:string;instruction?:string}{
+  const text=request.trim();
+  const header=/^[^:：\n]{1,160}[:：]/u.exec(text)?.[0];
+  const edge=(header?header.slice(0,-1):text.slice(-160)).trim();
+  const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！]*$/iu.exec(edge)?.[1];
+  if(!target)return {};
+  const language=targetLanguageValue(target);
+  if(!language)return {};
+  return {language,instruction:header && text.slice(header.length).trim()?header:undefined};
+}
 
 /** The instruction part of a translate request, in English or
  *  Chinese. Matches the instruction wherever it sits — first line
@@ -253,6 +271,7 @@ export interface TranslateChunkedOptions {
   text: string;
   targetLanguage: string;
   maxChunkTokens?: number;
+  preserveLines?:boolean;
   /** Progress after each finished chunk (done, total). */
   onProgress?: (done: number, total: number) => void;
   /** One translated chunk, in order, as soon as it is ready —
@@ -281,7 +300,10 @@ export function checkTranslationOutput(output:string,source:string):string {
  return clean;
 }
 export async function translateTextChunked(opts: TranslateChunkedOptions): Promise<{ translation: string; chunks: number }> {
-  const chunks = splitTextIntoChunks(opts.text, opts.maxChunkTokens ?? MAX_TRANSLATION_CHUNK_TOKENS);
+  const budget=opts.maxChunkTokens??MAX_TRANSLATION_CHUNK_TOKENS;
+  const chunks:TextChunk[]=opts.preserveLines&&estimateTokens(opts.text)<=budget
+    ? [{text:opts.text,breakAfter:'paragraph'}]
+    : splitTextIntoChunks(opts.preserveLines?opts.text.replace(/\n/g,'\n\n'):opts.text,budget);
   const chat =
     opts.chat ??
     (async (messages: OllamaMessage[], signal?: AbortSignal): Promise<string> => {
@@ -297,15 +319,19 @@ export async function translateTextChunked(opts: TranslateChunkedOptions): Promi
       ],
       opts.signal,
     );
-    let content = '';
-    for (let attempt=0; attempt<2; attempt++) {
+    let cleaned: string;
+    for (let attempt = 0; ; attempt++) {
       opts.signal?.throwIfAborted();
-      try { content=checkTranslationOutput(await run(),chunks[i].text); break; }
-      catch(e) { if(attempt===1 || opts.signal?.aborted) throw e; }
-    }
-    const cleaned = String(content ?? '').trim();
-    if (!cleaned) {
-      throw new Error(`Translation of part ${i + 1} of ${chunks.length} came back empty.`);
+      try {
+        cleaned = checkTranslationOutput(await run(), chunks[i].text);
+        opts.signal?.throwIfAborted();
+        break;
+      } catch (cause) {
+        opts.signal?.throwIfAborted();
+        if (attempt === 0) continue;
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`Translation of part ${i + 1} of ${chunks.length} failed: ${detail}`, { cause });
+      }
     }
     translated.push({ text: cleaned, breakAfter: chunks[i].breakAfter });
     const separatorBefore = i === 0 ? '' : chunks[i - 1].breakAfter === 'paragraph' ? '\n\n' : ' ';

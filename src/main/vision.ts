@@ -66,9 +66,11 @@ export function savePhoto(base64: string, filename: string): string {
  *  vision-dead, and /api/show reports capabilities ['completion'] only.
  *  A vision-dead model no longer counts as "installed", so the
  *  background download of qwen2.5vl:3b starts for it instead. */
-export async function getInstalledVisionModel(): Promise<string | null> {
+export async function getInstalledVisionModel(preferred?:string): Promise<string | null> {
   try {
     const tags = await listOllamaModels();
+    if(preferred&&tags.includes(preferred)&&!/cloud/i.test(preferred)&&
+       (await ollamaShowCapabilities(preferred))?.includes('vision'))return preferred;
     // Only probe tags that match a vision preference — the rest can
     // never be picked anyway.
     const candidates = tags.filter((tag) => {
@@ -177,7 +179,7 @@ export function describeVisionError(error: unknown, status?: number): string {
     return 'Looking at the photo took too long — the camera model may still be loading. Try taking the photo again.';
   }
   if (status === 404 || /model .* not found|not found/.test(text)) {
-    return "The camera model couldn't be loaded right now. Try taking the photo again — if it keeps failing, restart OpenBuddy.";
+    return "The camera model couldn't be loaded right now. Try taking the photo again — if it keeps failing, restart ZEN.";
   }
   if (/econnrefused|connection refused/.test(text)) {
     return "Ollama isn't running, so the camera can't look at the photo. Start Ollama and try again.";
@@ -247,7 +249,7 @@ export interface VisionResult {
  *  no vision capability, and the model answers as though nothing was
  *  attached. That is caught by the capability check in
  *  getInstalledVisionModel and by the refusal retry below.) */
-async function callVisionOnce(model: string, base64: string, prompt: string): Promise<string> {
+async function callVisionOnce(model: string, base64: string, prompt: string, signal?:AbortSignal,transcription=false): Promise<string> {
   let res: Response;
   try {
     res = await fetch(`${ollamaBaseUrl()}/api/chat`, {
@@ -255,6 +257,7 @@ async function callVisionOnce(model: string, base64: string, prompt: string): Pr
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
+        ...(transcription?{format:{type:'object',required:['lines'],additionalProperties:false,properties:{lines:{type:'array',items:{type:'string'}}}},options:{temperature:0}}:{}),
         messages: [
           {
             role: 'user',
@@ -265,7 +268,8 @@ async function callVisionOnce(model: string, base64: string, prompt: string): Pr
         stream: false,
         think: false,
       }),
-      signal: AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS),
+      redirect:'error',
+      signal: signal?AbortSignal.any([signal,AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS)]):AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS),
     });
   } catch (e) {
     // Fetch aborted by the timeout, or the connection dropped: plain
@@ -285,25 +289,35 @@ async function callVisionOnce(model: string, base64: string, prompt: string): Pr
     }
     throw new Error(describeVisionError(new Error(detail || `Vision model failed (${res.status})`), res.status));
   }
-  const data = (await res.json()) as { message?: { content?: string }; error?: string };
+  const data = (await res.json()) as { message?: { content?: string }; error?: string; done?:boolean; done_reason?:string };
+  signal?.throwIfAborted();
   if (data.error) throw new Error(describeVisionError(new Error(data.error)));
-  return (data.message?.content ?? '').trim();
+  if(data.done===false||data.done_reason==='length')return '';
+  const content=(data.message?.content??'').trim();
+  if(!transcription)return content;
+  let lines:unknown;
+  try{lines=JSON.parse(content)?.lines;}catch{return '';}
+  if(!Array.isArray(lines)||!lines.every(line=>typeof line==='string'))return '';
+  const text=lines.join('\n').trim();
+  if(/^(?:there (?:is|are) |i (?:see|can see) )?no (?:visible |readable |legible )?text\b|^(?:没有|沒有)(?:可见|可見|清晰|可读|可讀)?(?:文字|文本)/iu.test(text))return '';
+  return text;
 }
 
-export async function describePhoto(photoPath: string, prompt: string): Promise<VisionResult> {
-  const model = await getInstalledVisionModel();
+export async function describePhoto(photoPath: string, prompt: string, input?:{bytes:Buffer;signal?:AbortSignal;transcription?:boolean;verifiedModel?:string}): Promise<VisionResult> {
+  const model = input?.verifiedModel??await getInstalledVisionModel();
   if (!model) throw new VisionNotReadyError();
-  const base64 = fs.readFileSync(photoPath).toString('base64');
+  input?.signal?.throwIfAborted();
+  const base64 = (input?.bytes??fs.readFileSync(photoPath)).toString('base64');
   // A vision-dead model answers "you have not provided a photo" even
   // though the image was attached — retry once with the image
   // re-attached (a transient drop), then fall back to OCR text only
   // and NEVER pass the refusal through as the answer.
-  let description = await callVisionOnce(model, base64, prompt);
+  let description = await callVisionOnce(model, base64, prompt,input?.signal,input?.transcription);
   let visionRefused = false;
-  if (isVisionRefusal(description)) {
-    logSetup(`Vision model ${model} refused the photo ("${description.slice(0, 80)}") — retrying once with the image re-attached.`);
+  if (!input?.transcription && isVisionRefusal(description)) {
+    logSetup(`Vision model ${model} refused the photo — retrying once with the image re-attached.`);
     try {
-      description = await callVisionOnce(model, base64, prompt);
+      description = await callVisionOnce(model, base64, prompt,input?.signal,input?.transcription);
     } catch (e) {
       // The retry itself failed: treat it as a refusal, not a crash —
       // the OCR fallback below still answers from the photo's text.
@@ -311,7 +325,10 @@ export async function describePhoto(photoPath: string, prompt: string): Promise<
       description = '';
     }
   }
-  if (isVisionRefusal(description)) {
+  // Structured transcription can legitimately be a single digit, word,
+  // or a literal printed refusal phrase. Do not classify its source text
+  // using the free-form image-description heuristic.
+  if (input?.transcription ? !description.trim() : isVisionRefusal(description)) {
     logSetup(`Vision model ${model} could not read the photo on either attempt — answering from OCR text only.`);
     description = '';
     visionRefused = true;
@@ -327,7 +344,8 @@ export async function describePhoto(photoPath: string, prompt: string): Promise<
   // data, a broken OCR worker, or a slow worker still returns the
   // vision description, with empty OCR text.
   let ocrText = '';
-  if (visionRefused) {
+  input?.signal?.throwIfAborted();
+  if (visionRefused && !input) {
     try {
       ocrText = (await withTimeout(recognizeImage(photoPath), VISION_OCR_TIMEOUT_MS)).text;
     } catch {

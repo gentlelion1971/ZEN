@@ -178,7 +178,7 @@ export async function generatePairing(port: number): Promise<PairingInfo> {
   const lanIp = getLanIp();
   const payload = JSON.stringify({
     v: 1,
-    app: 'openbuddy',
+    app: 'zen',
     host: lanIp,
     tailscale: tailscale.ip ?? '',
     port,
@@ -252,7 +252,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const path = url.pathname;
 
   if (req.method === 'GET' && path === '/api/status') {
-    sendJson(res, 200, { ok: true, app: 'openbuddy', version: electronApp.getVersion() });
+    sendJson(res, 200, { ok: true, app: 'zen', version: electronApp.getVersion() });
     return;
   }
 

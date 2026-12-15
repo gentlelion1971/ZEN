@@ -11,7 +11,7 @@
 // picture already drawn instead of drawing twice; if it does not, the
 // main process draws anyway.
 //
-// Standing ethic (user, 2026-11-29 14:48): OpenBuddy tries its best to
+// Standing ethic (user, 2026-11-29 14:48): ZEN tries its best to
 // complete the request — simply saying "I cannot do it" / "I cannot
 // find it" is not encouraged. When something fails, try alternatives,
 // explain what was tried, and say what happens next; never give up
@@ -410,4 +410,21 @@ export function resolveImageTurn(outcome: ImageGenerationOutcome): ImageTurnDeci
 export function appendCreatedFile(files: CreatedFile[], file: CreatedFile): CreatedFile[] {
   if (files.some((f) => f.path === file.path)) return files;
   return [...files, file];
+}
+
+// Keep the approved prompt alive while a first-time setup finishes. Stop
+// releases the chat turn immediately, without queuing a later draw.
+export async function waitForPictureSetup(setup:Promise<void>,signal:AbortSignal,limitMs=30*60_000) {
+  if(signal.aborted)return 'stopped';
+  return new Promise<'ready'|'failed'|'timeout'|'stopped'>(resolve=>{
+    const stop=()=>finish('stopped');
+    const timer=setTimeout(()=>finish('timeout'),limitMs);
+    function finish(state:'ready'|'failed'|'timeout'|'stopped'){
+      clearTimeout(timer);
+      signal.removeEventListener('abort',stop);
+      resolve(state);
+    }
+    signal.addEventListener('abort',stop,{once:true});
+    setup.then(()=>finish('ready'),()=>finish('failed'));
+  });
 }

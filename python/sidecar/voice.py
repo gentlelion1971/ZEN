@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Voice sidecar for the OpenBuddy desktop app.
+"""Voice sidecar for the ZEN desktop app.
 
 A stdio JSON-lines process launched by the Electron app as a child process.
 It provides offline speech-to-text (faster-whisper) and text-to-speech
@@ -27,7 +27,7 @@ stdout; all logs go to stderr, never stdout):
 Voice model files live under VOICE_DATA_DIR/models/ (environment variable).
 When VOICE_DATA_DIR is not set, the default is a "models" folder next to
 this script (next to the frozen exe when built with PyInstaller), or
-%LOCALAPPDATA%/OpenBuddy/voice/models on Windows. The Electron app should
+%LOCALAPPDATA%/ZEN/voice/models on Windows. The Electron app should
 set VOICE_DATA_DIR to its voice data directory (the folder its first-run
 wizard downloads the Piper models into) so the sidecar finds them.
 
@@ -105,7 +105,7 @@ def models_dir():
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            return os.path.join(local_app_data, "OpenBuddy", "voice", "models")
+            return os.path.join(local_app_data, "ZEN", "voice", "models")
     return os.path.join(_app_dir(), "models")
 
 
@@ -147,7 +147,7 @@ def _download_file(url, dest_path):
     """Download a URL to dest_path (via a temp file, then renamed)."""
     tmp_path = dest_path + ".tmp"
     log("Downloading %s ..." % url)
-    request = urllib.request.Request(url, headers={"User-Agent": "OpenBuddyVoice/1.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "ZENVoice/1.0"})
     with urllib.request.urlopen(request, timeout=120) as response:
         if response.status != 200:
             raise RuntimeError("Download failed (HTTP %s): %s" % (response.status, url))
@@ -199,9 +199,39 @@ def _get_stt_model(model_size):
     from faster_whisper import WhisperModel
 
     log("Loading faster-whisper model: %s (cpu, int8)" % model_size)
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    # Reuse a complete existing local snapshot before fetching anything.
+    # New weights belong on the selected resource volume, not the system drive.
+    from faster_whisper.utils import download_model
+    managed = os.path.join(models_dir(), "whisper-cache")
+    for cache in (managed, None):
+        try:
+            snapshot = download_model(model_size, cache_dir=cache, local_files_only=True)
+            if all(os.path.isfile(os.path.join(snapshot, name))
+                   for name in ("config.json", "model.bin", "tokenizer.json")):
+                break
+        except (OSError, ValueError):
+            continue
+    else:
+        snapshot = download_model(model_size, cache_dir=managed)
+    model = WhisperModel(snapshot, device="cpu", compute_type="int8", local_files_only=True)
     _stt_models[model_size] = model
     return model
+
+
+def _decode_recording(path):
+    """Supply Whisper with mono 16 kHz float samples without legacy av.open arguments."""
+    import av
+    import numpy as np
+
+    converter = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+    chunks = []
+    with av.open(path, mode="r") as recording:
+        for frame in recording.decode(audio=0):
+            chunks.extend(out.to_ndarray().reshape(-1) for out in converter.resample(frame))
+        chunks.extend(out.to_ndarray().reshape(-1) for out in converter.resample(None))
+    if not chunks:
+        raise ValueError("Recording contains no audio samples.")
+    return np.concatenate(chunks)
 
 
 def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
@@ -214,19 +244,28 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
     if not audio_path:
         raise ValueError("transcribe: 'audioPath' is required")
     if not os.path.isfile(audio_path):
-        raise FileNotFoundError("Audio file not found: %s" % audio_path)
+        raise FileNotFoundError("The microphone recording is no longer available.")
 
-    model = _get_stt_model(model_size or DEFAULT_STT_MODEL)
+    # Check the capture before loading weights or attempting a model download.
+    # Keep recording paths and raw native exceptions out of the UI protocol.
     try:
-        # Language is auto-detected; do not force it, so English and
-        # Chinese recordings both work.
-        segments, info = model.transcribe(audio_path)
+        samples = _decode_recording(audio_path)
+    except Exception as exc:
+        raise RuntimeError("The audio recording could not be decoded. Check the recording format and voice installation.") from exc
+    if not samples.size or not samples.any():
+        raise RuntimeError("The recording was silent. Check the selected microphone and its input level.")
+    try:
+        model = _get_stt_model(model_size or DEFAULT_STT_MODEL)
+    except Exception as exc:
+        raise RuntimeError("The speech model could not be loaded. Check the voice model installation in Settings.") from exc
+    try:
+        # Let Whisper detect the spoken language for each recording.
+        segments, info = model.transcribe(samples)
         text = "".join(segment.text for segment in segments).strip()
-    except Exception as exc:  # e.g. av decoding failure on a bad format
-        raise RuntimeError(
-            "Could not transcribe %s (is it a wav/webm/mp3 file?): %s"
-            % (audio_path, exc)
-        ) from exc
+    except Exception as exc:
+        raise RuntimeError("Speech recognition failed after the recording was decoded.") from exc
+    if not text:
+        raise RuntimeError("No speech was recognized in the recording.")
     language = getattr(info, "language", None) or "unknown"
     return text, language
 
@@ -319,15 +358,7 @@ def speak(text, voice_id, out_path):
 # --check mode: verify the ML packages import, without loading any model.
 # ---------------------------------------------------------------------------
 
-# PyAV compatibility: faster-whisper 1.2.1 calls av.open(...,
-# metadata_errors="ignore"), but PyAV 19 removed that keyword argument, so
-# av 19 breaks every transcription ("open() got an unexpected keyword
-# argument 'metadata_errors'"). The upstream fix is merged but not on PyPI
-# yet — the install pins av<19 (18.1.0). --check must flag an
-# already-installed av 19 by name instead of reporting "importable".
-AV_MAX_MAJOR = 19  # av >= 19 is incompatible with faster-whisper 1.2.1
-
-
+# Verify the decoder used by the microphone independently of speech weights.
 def _av_version():
     """Installed PyAV version string, or None when PyAV is not installed."""
     try:
@@ -350,17 +381,12 @@ def check():
         except Exception as exc:  # ImportError or a broken native dependency
             missing.append("%s: %s" % (what, exc))
     av_version = _av_version()
-    if av_version is not None and av_version != "unknown":
-        try:
-            major = int(av_version.split(".")[0])
-        except (ValueError, IndexError):
-            major = None
-        if major is not None and major >= AV_MAX_MAJOR:
-            missing.append(
-                "PyAV %s is too new for faster-whisper 1.2.1 "
-                "(voice input needs PyAV below 19 — run Install again to downgrade it)"
-                % av_version
-            )
+    try:
+        sample = _decode_recording(os.path.join(os.path.dirname(__file__), "voice-check.webm"))
+        if len(sample) < 16000 or not sample.any():
+            raise ValueError("Speech sample is silent or incomplete")
+    except Exception as exc:
+        missing.append("PyAV %s audio decode failed: %s" % (av_version, exc))
     if missing:
         detail = "Missing or broken packages: " + "; ".join(missing)
         return False, missing, detail, av_version
@@ -454,10 +480,32 @@ def main(argv=None):
         except Exception:
             pass
 
+    if "--check-speech" in argv:
+        # Never open the microphone. Only the explicit installation path may
+        # fetch missing weights. Routine status checks stay offline.
+        if "--provision" not in argv:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+        ok, _, detail, av_version = check()
+        if ok:
+            stage = "speech model"
+            try:
+                _get_stt_model(DEFAULT_STT_MODEL)
+                stage = "speech decoding and recognition"
+                text, _ = transcribe(argv[argv.index("--check-speech") + 1])
+                words = set(text.lower().replace(".", "").split())
+                ok = len(words.intersection({"quick", "brown", "fox", "lazy", "dog"})) >= 3
+                detail = "Speech sample recognized." if ok else "Speech sample did not match."
+            except Exception as exc:
+                ok = False
+                cause = exc.__cause__ or exc
+                detail = "Could not verify %s (%s). Use Voice setup to repair." % (stage, type(cause).__name__)
+        print(json.dumps({"ok": ok, "speech_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
+        return 0 if ok else 1
+
     if "--check" in argv:
         ok, _missing, detail, av_version = check()
         if ok:
-            print(json.dumps({"ok": True, "av_version": av_version}))
+            print(json.dumps({"ok": True, "decoder_verified": True, "av_version": av_version}))
             return 0
         print(json.dumps({"ok": False, "error": detail, "av_version": av_version}))
         return 1

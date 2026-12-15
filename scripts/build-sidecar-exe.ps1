@@ -17,19 +17,23 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
 
 python -m venv .build-venv
 .\.build-venv\Scripts\Activate.ps1
-pip install --disable-pip-version-check --quiet pyinstaller faster-whisper piper-tts
+python -m pip install --disable-pip-version-check --only-binary=:all: --quiet pyinstaller -r python/sidecar/requirements.txt
+if ($LASTEXITCODE -ne 0) { throw "Voice dependency resolution failed" }
+python -m pip check
+if ($LASTEXITCODE -ne 0) { throw "Voice dependency verification failed" }
 
 # Pre-download the Piper voice models so they are bundled too (optional but
 # avoids a first-run download).
 python -c "import piper; print(piper.__file__)" | Out-Null
 
 pyinstaller --onefile --name voice-sidecar --noconfirm `
+    --collect-all faster_whisper --collect-all piper --collect-all ctranslate2 `
     --distpath python `
     --workpath .build-pyinstaller `
     --specpath .build-pyinstaller `
     python/sidecar/voice.py
 
-if (-not (Test-Path python/voice-sidecar.exe)) {
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path python/voice-sidecar.exe)) {
     Write-Error "PyInstaller did not produce python/voice-sidecar.exe"
     exit 1
 }

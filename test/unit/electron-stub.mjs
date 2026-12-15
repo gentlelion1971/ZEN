@@ -17,7 +17,7 @@ export const safeStorage = {
 };
 
 export const app = {
-  getPath: (name) => (name === 'userData' ? '/tmp/openbuddy-test-user-data' : '/tmp/openbuddy-test'),
-  getAppPath: () => '/tmp/openbuddy-test-app',
+  getPath: (name) => (name === 'userData' ? '/tmp/zen-test-user-data' : '/tmp/zen-test'),
+  getAppPath: () => '/tmp/zen-test-app',
   getVersion: () => '0.2.0',
 };

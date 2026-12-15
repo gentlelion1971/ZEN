@@ -1,6 +1,6 @@
 // Background model downloads with automatic retry.
 //
-// Product principle: OpenBuddy is the agent that takes care of downloads
+// Product principle: ZEN is the agent that takes care of downloads
 // in the background. An ordinary user must never need a command line and
 // must never see a raw technical error. So a model that is not installed
 // yet (the camera's vision model is the first one) is downloaded
@@ -150,6 +150,21 @@ export class BackgroundDownloadManager {
     void this.run().finally(() => {
       this.running = false;
     });
+  }
+
+  /** Wait only for a capability already requested by the user. Concurrent
+   * callers share the pull. A timeout leaves background recovery intact. */
+  async readyOnDemand(timeoutMs:number):Promise<boolean>{
+    if(this.stopped)return false;
+    if(await this.recheck())return true;
+    this.ensureStarted();
+    const deadline=Date.now()+timeoutMs;
+    while(!this.stopped && this.running && Date.now()<deadline){
+      if(this._status.state==='ready')return true;
+      if(this._status.state==='failed'||this._status.state==='waiting-retry')break;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(500,deadline-Date.now())));
+    }
+    return !this.stopped && this._status.state==='ready';
   }
 
   /** Best-effort stop (app quit). A later start resumes from disk. */

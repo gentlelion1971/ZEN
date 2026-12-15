@@ -139,11 +139,11 @@ function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function initDb(dataDir: string): Database.Database {
+export function initDb(dataDir: string, requireExisting=false): Database.Database {
   dataDirPath = dataDir;
-  fs.mkdirSync(dataDir, { recursive: true });
+  if(!requireExisting)fs.mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'local-agent.db');
-  db = new Database(file);
+  db = new Database(file,{fileMustExist:requireExisting});
   db.pragma('journal_mode = WAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -156,6 +156,9 @@ export function initDb(dataDir: string): Database.Database {
       id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL,
       content TEXT NOT NULL, created_at TEXT NOT NULL,
       attachments TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE IF NOT EXISTS pending_submissions (
+      chat_id TEXT PRIMARY KEY, message_id TEXT UNIQUE NOT NULL, phase TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages (chat_id, created_at);
     CREATE TABLE IF NOT EXISTS projects (
@@ -270,7 +273,41 @@ export function getSetting(key: string, fallback = ''): string {
   return row ? row.value : fallback;
 }
 
+// Restore receipts only. A crash may occur after an external effect but
+// before its receipt, so recovery must never enqueue or replay an action.
+export function recoverInterruptedTurns():number{
+  const d=getDb();
+  return d.transaction(()=>{
+    const rows=d.prepare("SELECT key,value FROM settings WHERE key GLOB 'active-task:*'").all() as {key:string;value:string}[];
+    const update=d.prepare('UPDATE settings SET value=? WHERE key=?');
+    let recovered=0;
+    const pending=d.prepare('SELECT chat_id,message_id,phase FROM pending_submissions').all() as {chat_id:string;message_id:string;phase:string}[];
+    for(const item of pending){
+      const last=listMessages(item.chat_id,1)[0];
+      if(last?.id===item.message_id){
+        addMessage(item.chat_id,'assistant',item.phase==='queued'
+          ? 'ZEN restarted before execution. Your message was saved. No action was started.'
+          : 'ZEN restarted during execution. Check any prior effects before retrying. Nothing was replayed.');
+      }
+      finishSubmission(item.message_id);
+    }
+    for(const row of rows){
+      let task;
+      try{task=JSON.parse(row.value);}catch{continue;}
+      if(task?.status!=='running'||!Array.isArray(task.requestIds)||typeof task.goal!=='string')continue;
+      task.status='stopped';
+      task.failure='ZEN restarted during this task. Verify prior effects before continuing. No actions were replayed.';
+      update.run(JSON.stringify(task),row.key);
+      recovered++;
+    }
+    return recovered;
+  })();
+}
+
 export function setSetting(key: string, value: string): void {
+  // Late tool completions cannot restore a deleted chat's task memory.
+  const scoped=/^(?:image-task-v1|active-task|result-validation):(.+)$/.exec(key);
+  if(scoped&&!getDb().prepare('SELECT 1 FROM chats WHERE id=?').get(scoped[1]))return;
   getDb()
     .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(key, value);
@@ -383,9 +420,13 @@ export function archiveChat(id: string, archived: boolean): void {
 
 export function deleteChat(id: string): void {
   const d = getDb();
-  d.prepare('DELETE FROM settings WHERE key = ?').run(`image-task-v1:${id}`);
-  d.prepare('DELETE FROM messages WHERE chat_id = ?').run(id);
-  d.prepare('DELETE FROM chats WHERE id = ?').run(id);
+  d.transaction(()=>{
+    d.prepare('DELETE FROM settings WHERE key IN (?,?,?)').run(
+      'image-task-v1:'+id,'active-task:'+id,'result-validation:'+id);
+    d.prepare('DELETE FROM pending_submissions WHERE chat_id=?').run(id);
+    d.prepare('DELETE FROM messages WHERE chat_id = ?').run(id);
+    d.prepare('DELETE FROM chats WHERE id = ?').run(id);
+  })();
 }
 
 export function touchChat(id: string): void {
@@ -431,14 +472,119 @@ export function listMessages(chatId: string, limit = 200): MessageRow[] {
   const rows = getDb()
     .prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
     .all(chatId, limit) as Record<string, unknown>[];
-  return rows.reverse().map((r) => ({
+  return rows.reverse().map(toMessageRow);
+}
+
+// Resolve only explicit task references, always within the owning chat.
+export function linkedMessages(chatId:string,ids:string[]):MessageRow[]{
+  const keys=[...new Set(ids)].slice(0,14);
+  if(!keys.length)return [];
+  const rows=getDb().prepare(`SELECT * FROM messages WHERE chat_id=? AND id IN (${keys.map(()=>'?').join(',')}) ORDER BY created_at,rowid`)
+    .all(chatId,...keys) as Record<string,unknown>[];
+  return rows.map(toMessageRow);
+}
+
+function toMessageRow(r:Record<string,unknown>):MessageRow {
+  return {
     id: r.id as string,
     chatId: r.chat_id as string,
     role: r.role as 'user' | 'assistant' | 'system' | 'tool',
     content: r.content as string,
     createdAt: r.created_at as string,
     attachments: parseMessageAttachments(r.attachments),
-  }));
+  };
+}
+
+// Never resurrect task state after a chat was deleted or a request settled.
+export function setRunningTurnSetting(chatId:string,requestId:string,key:string,value:string){
+  const db=getDb();
+  if(!['active-task:','conversation-language:','result-validation:'].some(prefix=>key===prefix+chatId))
+    throw Error('Invalid turn setting scope.');
+  db.transaction(()=>{
+    if(!db.prepare("SELECT 1 FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'").get(chatId,requestId))
+      throw Error('This request is no longer active.');
+    setSetting(key,value);
+  })();
+}
+export function updateRunningTask(chatId:string,requestId:string,task:import('./content-registry.js').ActiveTask){
+  if(task.requestIds.at(-1)!==requestId||task.status!=='running')throw Error('Invalid running task owner.');
+  setRunningTurnSetting(chatId,requestId,'active-task:'+chatId,JSON.stringify(task));
+}
+
+// Publish a direct answer, its context links and the submission receipt
+// together. A stale callback cannot attach output to a newer request.
+export function completeDirectTurn(chatId:string,requestId:string,content:string,task:import('./content-registry.js').ActiveTask){
+  return settleTurn(chatId,requestId,task,'done',undefined,content);
+}
+
+// Commit exactly the reply belonging to this submission, even if another
+// message was appended to the conversation while the model was working.
+export function settleTurn(chatId:string,requestId:string,task:import('./content-registry.js').ActiveTask,
+  status:'done'|'error'|'stopped',failure?:string,content?:string,attach?:(id:string)=>void){
+  const db=getDb();
+  return db.transaction(()=>{
+    if(task.requestIds.at(-1)!==requestId || !db.prepare(
+      "DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'"
+    ).run(chatId,requestId).changes)throw Error('This request is no longer active.');
+    const saved=content===undefined?undefined:addMessage(chatId,'assistant',content);
+    const state={...task,status,failure,lastResultId:saved?.id};
+    setSetting('active-task:'+chatId,JSON.stringify(state));
+    if(saved)attach?.(saved.id);
+    return state;
+  })();
+}
+
+// Prepare the whole attachment set before publishing a visible user turn.
+export function commitSubmission(chatId:string,content:string,prepare:(id:string)=>MessageAttachment[],id=newId()):MessageRow {
+  const attachments=prepare(id);
+  const createdAt=nowIso();
+  const db=getDb();
+  db.transaction(()=>{
+    const row=db.prepare("INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, 'user', ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)")
+      .run(id,chatId,content,createdAt,JSON.stringify(attachments),chatId);
+    if(row.changes!==1)throw Error('Chat is no longer available.');
+    db.prepare("INSERT INTO pending_submissions(chat_id,message_id,phase) VALUES (?,?,'queued')").run(chatId,id);
+    touchChat(chatId);
+  })();
+  return {id,chatId,role:'user',content,createdAt,attachments};
+}
+
+export function stopQueuedSubmission(chatId:string,id:string){
+  const db=getDb();
+  return db.transaction(()=>{
+    const removed=db.prepare("DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='queued'").run(chatId,id);
+    if(!removed.changes)return false;
+    addMessage(chatId,'assistant','Stopped before execution. Your message was saved.');
+    return true;
+  })();
+}
+export function startSubmission(id:string){
+  return getDb().prepare("UPDATE pending_submissions SET phase='running' WHERE message_id=? AND phase='queued'").run(id).changes===1;
+}
+// Early exits have no new plan in many cases. Never replace an unrelated
+// task or bind it to an arbitrary last message. Successful settlement is a no-op here.
+export function closeUnsettledTurn(chatId:string,id:string,reply?:string,stopped=false){
+  const db=getDb();
+  return db.transaction(()=>{
+    if(!db.prepare("DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'").run(chatId,id).changes)return false;
+    const saved=reply?addMessage(chatId,'assistant',reply):undefined;
+    const key='active-task:'+chatId;
+    let task;
+    try{task=JSON.parse(getSetting(key,''));}catch{return true;}
+    if(task?.status==='running'&&Array.isArray(task.requestIds)&&task.requestIds.at(-1)===id){
+      task.status=stopped?'stopped':'error';
+      task.failure=reply??(stopped?'Stopped before completion.':'Execution ended without a confirmed result.');
+      task.lastResultId=saved?.id;
+      setSetting(key,JSON.stringify(task));
+    }
+    return true;
+  })();
+}
+export function finishSubmission(id:string){
+  return getDb().prepare('DELETE FROM pending_submissions WHERE message_id=?').run(id).changes===1;
+}
+export function hasSubmission(chatId:string,id:string){
+  return !!getDb().prepare("SELECT 1 FROM messages WHERE chat_id=? AND id=? AND role='user'").get(chatId,id);
 }
 
 export function addMessage(
@@ -450,8 +596,8 @@ export function addMessage(
   const id = newId();
   const now = nowIso();
   getDb()
-    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(id, chatId, role, content, now, JSON.stringify(attachments));
+    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)')
+    .run(id, chatId, role, content, now, JSON.stringify(attachments),chatId);
   touchChat(chatId);
   return { id, chatId, role, content, createdAt: now, attachments };
 }
@@ -647,6 +793,22 @@ export function deleteScheduledJob(id: string): void {
 
 export function setScheduledJobActive(id: string, active: boolean): void {
   getDb().prepare('UPDATE scheduled_jobs SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+}
+
+// undefined keeps a manual run independent from the next scheduled run.
+// null completes a one-off job. A failed write rolls back the whole result.
+export function publishScheduledResult(jobId:string,resolveChat:()=>{id:string},title:string,
+  body:string,summary:string,next:string|null|undefined){
+  return getDb().transaction(()=>{
+    const chat=resolveChat();
+    addMessage(chat.id,'assistant',body);
+    addNotification('scheduled-job',title,summary,chat.id);
+    if(next!==undefined){
+      markScheduledJobRun(jobId,next,summary);
+      if(next===null)setScheduledJobActive(jobId,false);
+    }
+    return chat;
+  })();
 }
 
 export function markScheduledJobRun(id: string, nextRunAt: string | null, lastResult: string | null): void {

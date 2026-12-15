@@ -6,8 +6,8 @@
 // attachments:get; an optimistic message carries data URLs directly so
 // the thumbnail shows before the message list reloads.
 //
-// A file OpenBuddy itself created (v0.2.23, createdFile) renders as a
-// different card: it shows the REAL absolute path in the "OpenBuddy
+// A file ZEN itself created (v0.2.23, createdFile) renders as a
+// different card: it shows the REAL absolute path in the "ZEN
 // Files" folder plus Open and Open-folder buttons, so the user can get
 // to the file instead of trusting a claimed path.
 // All code, comments, log messages and docs in this project are English only.
@@ -146,7 +146,7 @@ function FileCard({
   );
 }
 
-/** A file OpenBuddy itself created (v0.2.23): shows the REAL absolute
+/** A file ZEN itself created (v0.2.23): shows the REAL absolute
  *  path plus Open and Open-folder buttons. Not a single click target —
  *  the two buttons are the way to the file. */
 function CreatedFileCard({ attachment }: { attachment: MessageAttachment }) {

@@ -169,7 +169,7 @@ struct PairingView: View {
     private func handleScannedCode(_ string: String) {
         guard !didHandleCode, !isPairing else { return }
         guard let payload = parseQRCode(string) else {
-            errorMessage = "That QR code is not an OpenBuddy pairing code. Check the QR code on your computer and try again."
+            errorMessage = "That QR code is not an ZEN pairing code. Check the QR code on your computer and try again."
             return
         }
         didHandleCode = true
@@ -179,7 +179,7 @@ struct PairingView: View {
     private func pairManually() {
         let payload = PairingPayload(
             v: 1,
-            app: "openbuddy",
+            app: "zen",
             host: manualHost.trimmingCharacters(in: .whitespacesAndNewlines),
             tailscale: "",
             port: 47831,

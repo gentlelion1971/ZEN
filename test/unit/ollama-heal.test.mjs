@@ -184,7 +184,7 @@ test('heal: findOllamaBinary finds nothing on a PATH without ollama', () => {
   const prevPath = process.env.PATH;
   const prevLocal = process.env.LOCALAPPDATA;
   const prevProg = process.env.PROGRAMFILES;
-  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-no-ollama-'));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-no-ollama-'));
   try {
     process.env.PATH = emptyDir;
     delete process.env.LOCALAPPDATA;
@@ -200,7 +200,7 @@ test('heal: findOllamaBinary finds nothing on a PATH without ollama', () => {
 
 test('heal: findOllamaBinary finds a fake ollama on PATH', () => {
   const prevPath = process.env.PATH;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-fake-ollama-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-fake-ollama-'));
   const exe = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
   const candidate = path.join(dir, exe);
   fs.writeFileSync(candidate, '#!/bin/sh\nexit 0\n');
@@ -315,4 +315,31 @@ test('heal: a load that fails twice with a 404 throws the plain not-loaded messa
       return true;
     },
   );
+});
+
+test('residency and empty load use the same configured server as chat', async () => {
+  const {realHealDeps} = await import('../../dist/main/ollama-heal.js');
+  const original = globalThis.fetch;
+  const host = process.env.OLLAMA_HOST;
+  const calls = [];
+  try {
+    process.env.OLLAMA_HOST='127.0.0.1:12092';
+    globalThis.fetch=async(url,opts)=>{
+      calls.push(url);
+      assert.equal(opts.redirect,'error');
+      if (url.endsWith('/ps')) return Response.json({models:[{name:'fixture'}]});
+      const body=JSON.parse(opts.body);
+      assert.equal(body.model,'fixture');
+      assert.deepEqual(body.messages,[]);
+      assert.equal(body.stream,false);
+      return Response.json({done:true});
+    };
+    assert.deepEqual(await realHealDeps.listLoaded(),['fixture']);
+    await realHealDeps.loadModel('fixture');
+    assert.deepEqual(calls,['http://127.0.0.1:12092/api/ps','http://127.0.0.1:12092/api/chat']);
+  } finally {
+    globalThis.fetch=original;
+    if(host === undefined) delete process.env.OLLAMA_HOST;
+    else process.env.OLLAMA_HOST=host;
+  }
 });

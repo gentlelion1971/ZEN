@@ -1,0 +1,92 @@
+import {productObservations} from './product-observations.js';
+// Microsoft Playwright's local MCP server ships in the pinned playwright-core.
+// Keep the transport private. Only navigation is exposed here, never arbitrary
+// MCP requests, script evaluation, file operations or a debugging port.
+import {createRequire} from 'node:module';
+import type {BrowserSession} from './browser-session.js';
+import type {BrowserContext} from 'playwright';
+
+type Packet={id?:number;result?:{isError?:boolean};error?:unknown};
+interface Server{
+  connect(transport:object):Promise<void>;
+  close():Promise<void>;
+}
+
+export async function navigateVisible(context:BrowserContext,url:string,signal?:AbortSignal,session?:BrowserSession,expectedRevision?:number,expectedFrom?:string){
+  const {tools}=createRequire(import.meta.url)('playwright-core/lib/coreBundle');
+  const server:Server=await tools.createConnection({
+    ignoreRoots:true,saveSession:false,snapshot:{mode:'none'},webMcp:false,
+    timeouts:{navigation:20000,action:5000},
+  },async()=>context);
+  let loaded='';
+  const record=(response:import('playwright').Response)=>{
+    const request=response.request();
+    if(request.isNavigationRequest()&&!request.frame().parentFrame()){
+      loaded=response.ok()?response.url():'';
+    }
+  };
+  context.on('response',record);
+  let next=0;
+  const pending=new Map<number,(packet:Packet)=>void>();
+  const transport={
+    onmessage:undefined as undefined|((packet:object)=>void),
+    async start(){},
+    async send(packet:Packet){if(packet.id)pending.get(packet.id)?.(packet);},
+    async close(){for(const finish of pending.values())finish({error:true});pending.clear();}
+  };
+
+  const stop=()=>{void context.close().catch(()=>{});void transport.close();};
+  async function request(method:string,params:object){
+    const deadline=AbortSignal.any([AbortSignal.timeout(25000),...(signal?[signal]:[])]);
+    deadline.throwIfAborted();
+    const id=++next;
+    deadline.addEventListener('abort',stop,{once:true});
+    try{
+      const packet=await new Promise<Packet>(resolve=>{
+        pending.set(id,resolve);
+        transport.onmessage!({jsonrpc:'2.0',method,params,id});
+      });
+      deadline.throwIfAborted();
+      if(packet.error||!packet.result||packet.result.isError)throw Error('The browser could not verify navigation.');
+    }finally{
+      pending.delete(id);
+      deadline.removeEventListener('abort',stop);
+    }
+  }
+  try{
+    await server.connect(transport);
+    await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ZEN',version:'0.3.0'}});
+    transport.onmessage!({jsonrpc:'2.0',method:'notifications/initialized'});
+    const revision=await session?.checkpoint();
+    if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error('Browser control changed before navigation.');
+    if(expectedFrom!==undefined&&(context.pages().length!==1||context.pages()[0]?.url()!==expectedFrom))
+      throw Error('The active page changed before navigation.');
+    const navigate=()=>request('tools/call',{name:'browser_navigate',arguments:{url}});
+    if(session)await session.perform(revision!,navigate);else await navigate();
+    const initial=context.pages()[0]?.url();
+    const read=async()=>{
+      if(context.pages()[0]?.url()!==initial)throw Error('The active page changed during takeover.');
+      const pages=context.pages();
+      if(pages.length!==1)throw Error('The browser did not reach a single page.');
+      const page=pages[0];
+      const observed=page.url();
+      if(observed!==new URL(url).href)throw Error('Navigation did not reach the exact requested address.');
+      if(!loaded||observed.split('#')[0]!==loaded.split('#')[0])
+        throw Error('The requested page did not return a successful response.');
+      const title=await page.title();
+      const text=await page.locator('body').innerText({timeout:4000});
+      const listedOffers=await productObservations(page);
+      signal?.throwIfAborted();
+      if(page.url()!==observed)throw Error('The page changed while it was being read.');
+      const reported=new URL(observed);
+      reported.search='';reported.hash='';
+      return {navigationVerified:true,url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
+    };
+    const observation=await (session?session.observe(read):read());
+    if(session&&initial)session.remember(initial);
+    return {...observation,coverage:session?.coverage()};
+  }finally{
+    context.off('response',record);
+    await server.close().catch(()=>{});
+  }
+}

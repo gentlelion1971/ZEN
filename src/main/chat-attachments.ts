@@ -30,14 +30,15 @@ export interface MessageAttachment {
   size: number;
   sha256?: string;
   attachmentId?: string;
+  draftId?: string;
   /** Path of the ORIGINAL file, relative to the app data dir,
    *  e.g. chat-attachments/<messageId>/photo.jpg. */
   storedPath: string;
   /** Path of the derived thumbnail (images only), relative to the app
    *  data dir. The bubble shows this; clicking opens the original. */
   thumbnailPath?: string;
-  /** A file OpenBuddy itself created this turn (v0.2.23): `storedPath`
-   *  is then the ABSOLUTE path in the "OpenBuddy Files" folder, not a
+  /** A file ZEN itself created this turn (v0.2.23): `storedPath`
+   *  is then the ABSOLUTE path in the "ZEN Files" folder, not a
    *  path relative to the app data dir, and the chat opens it through
    *  the output-file IPC (which checks the output folder), never
    *  through the chat-attachments path confinement. */
@@ -46,6 +47,7 @@ export interface MessageAttachment {
 
 /** A file the renderer is sending with a message (base64, not yet stored). */
 export interface NewAttachmentInput {
+  draftId?: string;
   filename: string;
   mimeType: string;
   /** The ORIGINAL file bytes (never downscaled). */
@@ -119,6 +121,8 @@ export function saveChatAttachment(
     sha256: createHash('sha256').update(buffer).digest('hex'),
     storedPath: path.relative(dataDir, stored).split(path.sep).join('/'),
   };
+  // Correlation only. Storage and selection always use the main process ID.
+  if(typeof input.draftId==="string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.draftId))record.draftId=input.draftId;
   record.attachmentId = attachmentId(record);
   // The thumbnail is a second, smaller file next to the original. The
   // bubble shows it; the original is what opens on click.
@@ -135,13 +139,13 @@ export function saveChatAttachment(
   return record;
 }
 
-/** Copy a file OpenBuddy itself created (e.g. a generated picture saved
- *  in OpenBuddy Files) into one message's attachments folder, so the
- *  chat can show it inline (the file card with the real OpenBuddy Files
+/** Copy a file ZEN itself created (e.g. a generated picture saved
+ *  in ZEN Files) into one message's attachments folder, so the
+ *  chat can show it inline (the file card with the real ZEN Files
  *  path is attached separately). Returns the persisted record
  *  (data-dir-relative paths), or null when the source is not an image
  *  file that exists. The copy is what the lightbox opens; the original
- *  in OpenBuddy Files stays the deliverable. */
+ *  in ZEN Files stays the deliverable. */
 export function copyFileToChatAttachments(
   dataDir: string,
   messageId: string,

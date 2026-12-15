@@ -1,3 +1,4 @@
+import {boundSearch,publicSearchTarget,searchSite} from '../browser-search.js';
 // Browser tools: web lookup, web search, form filling/submission, price comparison.
 // Uses Playwright Chromium for page loads and form automation, and the
 // DuckDuckGo Lite page (no API key) for web search.
@@ -5,6 +6,11 @@
 
 import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
+import {BrowserSession,createScopedBrowserSession} from '../browser-session.js';
+import {navigateVisible} from '../browser-mcp.js';
+import {boundHomepage,validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
+import {systemBrowserSpecs} from '../browser-setup.js';
+import fs from 'node:fs';
 
 // Playwright is a CommonJS module that re-exports through
 // `module.exports = require('playwright-core')`, so Node's ESM loader
@@ -444,6 +450,104 @@ export const browserService = {
   },
 };
 
+// Only a user-supplied target or a host-bound public search in local main chat may start a visible session.
+// No personal profile, remote debugging port or model-supplied commands.
+async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string,publicSearch?:string){
+  if(!ctx.permissions.canRunBrowser||!ctx.permissions.canBrowseWeb||ctx.projectId!==null)throw Error('Browser automation is disabled for this chat.');
+  const target=new URL(url);
+  if(target.username||target.password)throw Error('Credentials in URLs are not allowed.');
+  if(publicSearch!==undefined && (query!==undefined || publicSearchTarget(publicSearch,request)!==url))
+    throw Error('The public search destination could not be bound.');
+  const specs=systemBrowserSpecs().filter(spec=>spec.channel);
+  const eligible=(label?:string)=>{
+    try{
+      if(publicSearch!==undefined)validateBrowserChoice(request,label);
+      else validateBrowserArguments(request,label,url);
+      return true;
+    }catch{return false;}
+  };
+  const automatic=eligible();
+  const spec=specs.find(s=>(automatic||eligible(s.label))&&s.paths.some(file=>fs.existsSync(file)));
+  if(!spec?.channel)throw Error('No matching installed Edge or Chrome browser was found.');
+  ctx.signal?.throwIfAborted();
+  ctx.onProgress?.('Opening '+spec.label+' in an isolated window to read the requested page.');
+  if(!ctx.browserChat)throw Error('A local chat is required.');
+  let session=BrowserSession.reuse(ctx.browserChat,target.origin,spec.channel);
+  if(!session){
+    const browser=await chromium.launch({channel:spec.channel,headless:false,chromiumSandbox:true,timeout:15000});
+    try{
+      ctx.signal?.throwIfAborted();
+      session=await createScopedBrowserSession(ctx.browserChat,target.origin,spec.channel,browser);
+    }catch(error){await browser.close().catch(()=>{});throw error;}
+  }
+  const close=()=>session.close();
+  ctx.signal?.addEventListener('abort',close,{once:true});
+  try{
+    ctx.signal?.throwIfAborted();
+    ctx.onProgress?.('Checking the page address, title and visible text.');
+    await session.checkpoint();
+    const landing=await navigateVisible(session.context,url,session.signal,session);
+    if(publicSearch!==undefined){
+      const active=session;
+      const results=await active.observe(async()=>{
+        const pages=active.context.pages();
+        const page=pages[0];
+        if(pages.length!==1||!page||page.url()!==url)throw Error('The search destination changed.');
+        const html=await page.content();
+        active.signal.throwIfAborted();
+        if(page.url()!==url||active.context.pages().length!==1)throw Error('The search page changed.');
+        return parseDuckDuckGoLite(html);
+      });
+      if(!results.length)throw Error('No search results were verified. The provider may be blocking automation.');
+      active.finish();
+      return results;
+    }
+    const data=query?await searchSite(session,query,ctx.onProgress):landing;
+    session.finish();
+    return {...data,browser:spec.label};
+  }catch(error){session.close();throw error;}
+  finally{ctx.signal?.removeEventListener('abort',close);}
+}
+
+// The native computer_open adapter uses the same verified browser path as
+// research. The host must pass the original request, not a model-written URL.
+export async function openVerifiedBrowserDestination(ctx:ToolContext,url:string,application:string):Promise<ToolResult>{
+  const request=ctx.browserRequest;
+  if(!request||!ctx.browserChat||ctx.projectId!==null||!ctx.permissions.canBrowseWeb||!ctx.permissions.canRunBrowser)
+    return {ok:false,error:'A local, authorized browser request is required.'};
+  try{
+    validateBrowserArguments(request,application,url);
+    const observed=await visibleLookup(ctx,url,request);
+    if(Array.isArray(observed)||observed.navigationVerified!==true||!observed.browser)
+      return {ok:false,error:'The exact requested page could not be verified.'};
+    return {ok:true,data:{navigationVerified:true,application:observed.browser,origin:new URL(url).origin}};
+  }catch(error){return fail(error);}
+}
+
+// A turn-scoped capability. The model receives no session or chat identifier.
+export function currentPageTool(chat:string,id:string):ToolDefinition{
+  return {
+    name:'web_current_page',
+    description:'Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
+    requiresConfirmation:false,
+    handler:async(args,ctx)=>{
+      const action=args.action??'read';
+      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action)||
+         (['inspect','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
+         (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:args.query!==undefined)||
+         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query'].includes(k)))
+        return {ok:false,error:'This turn cannot access the requested browser action.'};
+      try{
+        if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
+        const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,''):undefined;
+        ctx.onProgress?.(action==='compare'?'Comparing the observed product metadata.':action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};
+      }catch{return {ok:false,error:'The page, reference or requested action could not be verified.'};}
+    }
+  };
+}
+
 export const browserTools: ToolDefinition[] = [
   {
     name: 'web_lookup',
@@ -460,11 +564,20 @@ export const browserTools: ToolDefinition[] = [
     handler: async (args, ctx) => {
       const denied = gateBrowse(ctx);
       if (denied) return { ok: false, error: denied };
-      const url = toStringArg(args.url);
+      const literals=ctx.browserRequest?.match(/https?:\/\/[^\s<>"'，。]+/gi);
+      const homepage=ctx.browserRequest?boundHomepage(ctx.browserRequest):undefined;
+      const bound=literals?.length===1?literals[0]:homepage;
+      const url = toStringArg(args.url)||bound||'';
       const urlError = requireHttpUrl(url);
       if (urlError) return { ok: false, error: urlError };
       try {
-        const data = await browserService.fetchPageText(url);
+        const request=ctx.browserRequest;
+        if(args.siteQuery!==undefined&&(!request||!bound||url!==bound))
+          return {ok:false,error:'Site search needs one bound address.'};
+        const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url);
+        const data=request && (literals?.length||homepage)
+          ? await visibleLookup(ctx,url,request,query)
+          : await browserService.fetchPageText(url);
         return { ok: true, data };
       } catch (error) {
         return fail(error);
@@ -473,7 +586,7 @@ export const browserTools: ToolDefinition[] = [
   },
   {
     name: 'web_search',
-    description: 'Search the web and return up to 8 results with title, URL and snippet.',
+    description: 'Search the web and return up to 8 results with title, URL and snippet. For a visible local search use a short public search phrase quoted exactly from the current user request; never include private data.',
     parameters: {
       type: 'object',
       properties: {
@@ -488,7 +601,11 @@ export const browserTools: ToolDefinition[] = [
       const query = toStringArg(args.query);
       if (!query.trim()) return { ok: false, error: 'Search query must not be empty.' };
       try {
-        const data = await browserService.searchWeb(query);
+        const request=ctx.browserRequest;
+        const visible=ctx.projectId===null&&!!ctx.browserChat&&!!request&&ctx.permissions.canRunBrowser&&!/https?:\/\//i.test(request);
+        const data=visible
+          ? await visibleLookup(ctx,publicSearchTarget(query,request),request,undefined,query)
+          : await browserService.searchWeb(query);
         return { ok: true, data };
       } catch (error) {
         return fail(error);

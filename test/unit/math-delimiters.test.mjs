@@ -214,3 +214,9 @@ test('buildPhotoContext: vision refusal carries the OCR text as the fallback', (
   assert.ok(context.includes('could not read this photo'), context);
   assert.ok(context.includes('游泳训练 星期一 6:00'), context);
 });
+
+test('recover JSON-damaged LaTeX from saved cube root answers outside code',()=>{
+  const damaged='$-\frac{1}{2}+i\frac{\frac{\text{sqrt}(3)}}{2}$';
+  assert.equal(normalizeMathDelimiters(damaged,false),String.raw`$-\frac{1}{2}+i\frac{\sqrt{3}}{2}$`);
+  assert.equal(normalizeMathDelimiters('`'+damaged+'`',false),'`'+damaged+'`');
+});

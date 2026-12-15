@@ -19,6 +19,7 @@ import type { Worker } from 'tesseract.js';
 // returns the full exports object regardless of static analysability.
 const require = createRequire(import.meta.url);
 const { createWorker } = require('tesseract.js') as typeof import('tesseract.js');
+import {resourceDir} from '../resource-storage.js';
 import * as store from '../store.js';
 
 // OCR languages: English + Simplified and Traditional Chinese.
@@ -38,7 +39,7 @@ const OCR_TIMEOUT_MS = 120_000;
 
 /** Folder holding the OCR language data (eng/chi_sim/chi_tra.traineddata). */
 export function ocrDataDir(): string {
-  return path.join(store.getDataDir(), 'ocr');
+  return resourceDir(store.getDataDir(), 'ocr');
 }
 
 /** True when all OCR language data files are present on disk. The
@@ -111,19 +112,24 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 let cachedWorker: Worker | null = null;
+let prepareData:(()=>Promise<boolean>)|undefined;
+export function setOcrDataProvider(provider:()=>Promise<boolean>){prepareData=provider;}
 
 /** Lazily create (and reuse) one OCR worker. The worker loads the WASM
  *  core and the language data (English + Chinese) once, then stays warm
  *  for later images in the same session. */
 async function getWorker(): Promise<Worker> {
   if (cachedWorker) return cachedWorker;
+  if (!ocrDataReady() && prepareData)await prepareData();
   if (!ocrDataReady()) {
     throw new Error(
       'OCR language data is not downloaded yet. Download it in Settings (Email attachments) ' +
         'or run the first-run setup again — it needs internet once, then works offline.',
     );
   }
-  const options: { langPath: string; gzip: boolean; workerPath?: string } = {
+  const options: Parameters<typeof createWorker>[2] = {
+    // Setup already stores the data locally. Never load or write a second copy in the working directory.
+    cacheMethod: 'none',
     langPath: ocrDataDir(),
     gzip: false,
   };
@@ -139,7 +145,7 @@ async function getWorker(): Promise<Worker> {
     throw new Error(
       'OCR worker files are missing from this install (the app folder was ' +
         'probably extracted incompletely). Delete the app folder, extract ' +
-        'the downloaded ZIP again, and relaunch OpenBuddy.',
+        'the downloaded ZIP again, and relaunch ZEN.',
     );
   }
   options.workerPath = workerPath;
@@ -149,14 +155,14 @@ async function getWorker(): Promise<Worker> {
 
 /** Extract the printed text of an image file, plus tesseract's confidence
  *  (0-100). Returns full text with original extracted whitespace. */
-export async function recognizeImage(imagePath: string): Promise<{ text: string; confidence: number }> {
+export async function recognizeImage(imagePath: string | Buffer): Promise<{ text: string; confidence: number }> {
   const worker = await getWorker().catch((error: unknown) => {
     cachedWorker = null;
     throw error;
   });
   try {
     const result = await withTimeout(
-      worker.recognize(imagePath),
+      worker.recognize(imagePath,Buffer.isBuffer(imagePath)?{rotateAuto:true}:{}),
       OCR_TIMEOUT_MS,
       'OCR timed out after 120 seconds.',
     );

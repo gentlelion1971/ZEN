@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fastResponse,warmFastModel} from '../../src/main/fast-response.ts';
+import { registerHooks } from 'node:module';
+// Runtime checks run directly against TypeScript under Node 22 without a build.
+// Resolve missing relative .js imports to .ts only within the app source tree.
+const sourceRoot = new URL('../../src/main/', import.meta.url).href;
+const hooks = registerHooks({resolve(specifier, context, nextResolve) {
+  try { return nextResolve(specifier, context); }
+  catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !context.parentURL?.startsWith(sourceRoot) ||
+        !/^\.\.?\//.test(specifier) || !specifier.endsWith('.js')) throw error;
+    const target = new URL(specifier.slice(0,-3) + '.ts', context.parentURL);
+    if (!target.href.startsWith(sourceRoot)) throw error;
+    return nextResolve(target.href, context);
+  }
+}});
+const {fastResponse,warmFastModel,tryWarmResponse} = await import('../../src/main/fast-response.ts').finally(() => hooks.deregister());
 const signal=()=>new AbortController().signal;
 const reply=(decision,extra={})=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(decision)},...extra}));
 test('simple semantic reply uses one compact local model request and no tools',async()=>{
@@ -41,4 +55,55 @@ test('identity is built from runtime metadata, never an invented model response'
 });
 test('identity without verified metadata delegates',async()=>{
   assert.equal(await fastResponse('http://localhost','mock','What version?','',signal(),async()=>reply({mode:'identity'})),null);
+});
+
+const identity = {appVersion: 'test', selectedModel: 'selected'};
+test('ineligible turns skip the residency probe entirely', async () => {
+  let calls = 0;
+  for (const request of [' ', 'x'.repeat(1201)]) {
+    assert.equal(await tryWarmResponse('http://localhost', undefined, identity, request, '', signal(), async () => {
+      calls++;
+    }), null);
+  }
+  assert.equal(calls, 0);
+});
+
+test('unknown resident context falls through to a verified warm model', async () => {
+  const calls = [];
+  const answer = await tryWarmResponse('http://localhost', 'resident', identity, 'Hello', '', signal(), async (url, opts) => {
+    calls.push(url);
+    if (url.endsWith('/ps')) return Response.json({models: [
+      {name: 'resident'}, {name: 'selected', context_length: 4096},
+    ]});
+    const body = JSON.parse(opts.body);
+    assert.equal(body.model, 'selected');
+    assert.equal(body.options.num_ctx, 4096);
+    return reply({mode: 'respond', answer: 'Hi'});
+  });
+  assert.equal(answer?.answer, 'Hi');
+  assert.deepEqual(calls, ['http://localhost/api/ps', 'http://localhost/api/chat']);
+});
+
+test('never starts a chat with an unverified context length', async () => {
+  for (const context_length of [undefined, 0, -1, 2048.5, '4096', 999999]) {
+    let calls = 0;
+    const result = await tryWarmResponse('http://localhost', undefined, identity, 'Hi', '', signal(), async () => {
+      calls++;
+      return Response.json({models: [{name: 'selected', context_length}]});
+    });
+    assert.equal(result, null);
+    assert.equal(calls, 1);
+  }
+});
+
+test('cancellation while decoding a response suppresses even an identity reply', async () => {
+  const controller = new AbortController();
+  const result = await fastResponse('http://localhost', 'selected', 'Version?', '', controller.signal, async () => ({
+    ok: true,
+    async json() {
+      controller.abort();
+      return {done: true, message: {content: '{"mode":"identity"}'}};
+    },
+  }), identity);
+  assert.equal(result, null);
 });

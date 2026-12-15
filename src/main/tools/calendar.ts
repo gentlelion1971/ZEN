@@ -182,14 +182,14 @@ export const calendarService = {
     const lines: string[] = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
-      'PRODID:-//OpenBuddy//Calendar//EN',
+      'PRODID:-//ZEN//Calendar//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
     ];
     for (const event of events) {
       lines.push(
         'BEGIN:VEVENT',
-        `UID:${event.id}@openbuddy`,
+        `UID:${event.id}@zen`,
         `DTSTAMP:${formatIcsDate(new Date(event.createdAt))}`,
         `DTSTART:${formatIcsDate(new Date(event.startAt))}`,
         `DTEND:${formatIcsDate(new Date(event.endAt))}`,

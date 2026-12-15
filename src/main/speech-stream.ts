@@ -21,7 +21,7 @@ export type SpeechLanguage = 'zh' | 'en' | 'unknown';
  *  (Chinese) vs Latin letters (English). Mixed text goes to the majority;
  *  text with neither (numbers, punctuation, emoji) is 'unknown'. CJK
  *  punctuation and full-width forms (，。！？：；、) count as Chinese too
- *  — without them "我是 OpenBuddy，很高兴见到你。" counts only 8 Han
+ *  — without them "我是 ZEN，很高兴见到你。" counts only 8 Han
  *  characters against 9 Latin letters and flips to English. A Han
  *  character also counts double: one character carries about a word of
  *  meaning, while a Latin letter is a fraction of one, so an English

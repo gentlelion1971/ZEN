@@ -97,7 +97,7 @@ export function checkPathAccess(
   }
   const resolved = path.resolve(targetPath);
   // The dedicated output folder is app-owned: a project may read and
-  // write files OpenBuddy itself created there, even when it is not in
+  // write files ZEN itself created there, even when it is not in
   // the project's allowed folders (v0.2.23).
   if (isInsideOutputFolder(resolved)) return null;
   const allowed = ctx.permissions.allowedFolders.some((folder) => {
@@ -115,7 +115,7 @@ function fail(error: unknown): ToolResult {
 }
 
 // ---- Invented / placeholder paths (v0.2.41) ---------------------------
-// The model invents a path when it guesses one ("D:\OpenBuddy\path\to\
+// The model invents a path when it guesses one ("D:\ZEN\path\to\
 // the\math\question\image.png" for a photo it already read) — such a
 // path was never saved or created by the app. A read of it must fail
 // in plain language, never with the OS ENOENT dump, and a placeholder
@@ -192,14 +192,14 @@ async function ensureParentDir(filePath: string): Promise<void> {
 // file_create_docx / file_create_xlsx used to require an absolute path
 // the model had to invent, so it invented /path/to/answer.docx and
 // claimed success. Now the path is optional: with no path the file goes
-// in the dedicated "OpenBuddy Files" folder (on the disk with the most
+// in the dedicated "ZEN Files" folder (on the disk with the most
 // free space), with a dated default name, uniquified when taken. The
 // disk is checked before writing: below 1 GB free the save is refused
 // in plain language, below 5 GB the result carries a warning.
 
 function defaultCreateFilename(kind: 'docx' | 'xlsx'): string {
   const date = new Date().toISOString().slice(0, 10);
-  return kind === 'docx' ? `OpenBuddy document ${date}` : `OpenBuddy spreadsheet ${date}`;
+  return kind === 'docx' ? `ZEN document ${date}` : `ZEN spreadsheet ${date}`;
 }
 
 /** "D:" on Windows ("D:\\" root), "/" elsewhere — for plain-language disk warnings. */
@@ -518,7 +518,7 @@ export const filesTools: ToolDefinition[] = [
       // Invented paths are refused in plain language BEFORE the
       // permission check and the OCR call (v0.2.41): the 2026-12-01
       // MATHCOUNTS follow-up called this tool with the hallucinated
-      // 'D:\OpenBuddy\path\to\the\math\question\image.png' and got a
+      // 'D:\ZEN\path\to\the\math\question\image.png' and got a
       // raw OS ENOENT back.
       const bad = rejectBadReadPath(p);
       if (bad) return bad;
@@ -535,11 +535,11 @@ export const filesTools: ToolDefinition[] = [
   {
     name: 'file_create_docx',
     description:
-      'Create a DOCX (Word) file with one paragraph per given string. With no path, the file goes in the "OpenBuddy Files" folder with a dated name — never invent a path.',
+      'Create a DOCX (Word) file with one paragraph per given string. With no path, the file goes in the "ZEN Files" folder with a dated name — never invent a path.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Absolute path of the DOCX file to create. Optional: when omitted, the file goes in the "OpenBuddy Files" folder.' },
+        path: { type: 'string', description: 'Absolute path of the DOCX file to create. Optional: when omitted, the file goes in the "ZEN Files" folder.' },
         filename: { type: 'string', description: 'File name to use when no path is given, e.g. "USAMO solution.docx". Optional.' },
         paragraphs: {
           type: 'array',
@@ -568,11 +568,11 @@ export const filesTools: ToolDefinition[] = [
   {
     name: 'file_create_xlsx',
     description:
-      'Create an XLSX (Excel) file with the given sheets, each a list of row arrays. With no path, the file goes in the "OpenBuddy Files" folder with a dated name — never invent a path.',
+      'Create an XLSX (Excel) file with the given sheets, each a list of row arrays. With no path, the file goes in the "ZEN Files" folder with a dated name — never invent a path.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Absolute path of the XLSX file to create. Optional: when omitted, the file goes in the "OpenBuddy Files" folder.' },
+        path: { type: 'string', description: 'Absolute path of the XLSX file to create. Optional: when omitted, the file goes in the "ZEN Files" folder.' },
         filename: { type: 'string', description: 'File name to use when no path is given, e.g. "Budget 2026.xlsx". Optional.' },
         sheets: {
           type: 'array',

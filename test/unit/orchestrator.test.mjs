@@ -164,7 +164,7 @@ test('orchestrator: a stock chart still fetches the price history and never matc
 
 // ---- v0.2.41: photo references resolve to the RECENT attachment (Scope C)
 // The 2026-12-01 follow-up "solve the math question on the paper" called
-// file_read_image with the hallucinated 'D:\OpenBuddy\path\to\the\math\
+// file_read_image with the hallucinated 'D:\ZEN\path\to\the\math\
 // question\image.png' instead of answering from the previous vision text.
 
 const MATHCOUNTS_PHOTO_MESSAGE = {

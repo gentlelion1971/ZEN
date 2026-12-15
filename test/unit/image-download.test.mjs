@@ -21,7 +21,7 @@ import {
   recordExpectedSize,
 } from '../../dist/main/image-model.js';
 
-function makeTempDir(prefix = 'openbuddy-image-dl-test-') {
+function makeTempDir(prefix = 'zen-image-dl-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

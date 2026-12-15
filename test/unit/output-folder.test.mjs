@@ -72,7 +72,7 @@ test('safeOutputFilename: strips separators and illegal characters, keeps the ex
   assert.equal(safeOutputFilename('USAMO solution.docx', '.docx'), 'USAMO solution.docx');
   assert.equal(safeOutputFilename('USAMO solution', '.docx'), 'USAMO solution.docx');
   assert.equal(safeOutputFilename('../evil\\path?.docx', '.docx'), 'evilpath.docx');
-  assert.equal(safeOutputFilename('', '.docx'), 'OpenBuddy document.docx');
+  assert.equal(safeOutputFilename('', '.docx'), 'ZEN document.docx');
   assert.equal(safeOutputFilename('Budget 2026.XLSX', '.xlsx'), 'Budget 2026.XLSX');
 });
 
@@ -88,12 +88,12 @@ function fakeDeps(overrides = {}) {
   const written = [];
   const deps = {
     platform: 'win32',
-    userData: 'C:\\Users\\test\\AppData\\Roaming\\local-agent-app',
+    userData: 'C:\\Users\\test\\AppData\\Roaming\\zen-desktop',
     documents: 'C:\\Users\\test\\Documents',
     statfs: (p) => {
       if (p === 'C:\\') return { bavail: 2, bsize: GB };
       if (p === 'D:\\') return { bavail: 100, bsize: GB };
-      if (p.startsWith('D:\\OpenBuddy Files')) return { bavail: 100, bsize: GB };
+      if (p.startsWith('D:\\ZEN Files')) return { bavail: 100, bsize: GB };
       if (p.startsWith('C:\\Users\\test\\Documents')) return { bavail: 2, bsize: GB };
       throw new Error(`no such drive: ${p}`);
     },
@@ -114,24 +114,24 @@ function fakeDeps(overrides = {}) {
 test('resolveOutputFolder: the disk with the most free space wins', () => {
   const { deps, created, written } = fakeDeps();
   const info = resolveOutputFolder(deps);
-  assert.equal(info.folder, 'D:\\OpenBuddy Files');
+  assert.equal(info.folder, 'D:\\ZEN Files');
   assert.equal(info.drive, 'D:');
   assert.equal(info.freeBytes, 100 * GB);
-  assert.ok(created.includes('D:\\OpenBuddy Files'));
-  assert.deepEqual(written, [{ folder: 'D:\\OpenBuddy Files', drive: 'D:' }]);
+  assert.ok(created.includes('D:\\ZEN Files'));
+  assert.deepEqual(written, [{ folder: 'D:\\ZEN Files', drive: 'D:' }]);
 });
 
 test('resolveOutputFolder: a remembered folder that still exists is reused', () => {
   const { deps, created } = fakeDeps({
-    readState: () => ({ folder: 'E:\\OpenBuddy Files', drive: 'E:' }),
-    isDirectory: (p) => p === 'E:\\OpenBuddy Files',
+    readState: () => ({ folder: 'E:\\ZEN Files', drive: 'E:' }),
+    isDirectory: (p) => p === 'E:\\ZEN Files',
     statfs: (p) => {
-      if (p === 'E:\\OpenBuddy Files') return { bavail: 7, bsize: GB };
+      if (p === 'E:\\ZEN Files') return { bavail: 7, bsize: GB };
       throw new Error('no such drive');
     },
   });
   const info = resolveOutputFolder(deps);
-  assert.equal(info.folder, 'E:\\OpenBuddy Files');
+  assert.equal(info.folder, 'E:\\ZEN Files');
   assert.equal(info.drive, 'E:');
   assert.equal(info.freeBytes, 7 * GB);
   assert.deepEqual(created, []);
@@ -148,19 +148,19 @@ test('resolveOutputFolder: no Windows drive answers, Documents is the fallback',
   // path.join on the Linux test machine puts a / after the Windows-style
   // Documents path; the production code only joins real platform paths
   // here, so compute the expectation the same way.
-  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'OpenBuddy Files'));
+  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'ZEN Files'));
   assert.equal(info.drive, null);
 });
 
 test('resolveOutputFolder: mkdir failing on the best disk falls back to Documents', () => {
   const { deps } = fakeDeps({
     mkdir: (p) => {
-      if (p === 'D:\\OpenBuddy Files') throw new Error('access denied');
+      if (p === 'D:\\ZEN Files') throw new Error('access denied');
     },
-    isDirectory: (p) => p !== 'D:\\OpenBuddy Files',
+    isDirectory: (p) => p !== 'D:\\ZEN Files',
   });
   const info = resolveOutputFolder(deps);
-  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'OpenBuddy Files'));
+  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'ZEN Files'));
 });
 
 test('resolveOutputFolder: non-Windows goes straight to Documents', () => {
@@ -172,5 +172,5 @@ test('resolveOutputFolder: non-Windows goes straight to Documents', () => {
     },
   });
   const info = resolveOutputFolder(deps);
-  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'OpenBuddy Files'));
+  assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'ZEN Files'));
 });

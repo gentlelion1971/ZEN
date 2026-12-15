@@ -81,10 +81,10 @@ test('browserNotReadyMessage: per-state plain language, never a raw error', () =
 });
 
 test('resolvePlaywrightCliPath: bundled CLI under the app path', () => {
-  // The electron stub maps getAppPath() to /tmp/openbuddy-test-app.
+  // The electron stub maps getAppPath() to /tmp/zen-test-app.
   assert.equal(
     resolvePlaywrightCliPath(),
-    path.join('/tmp/openbuddy-test-app', 'node_modules', 'playwright', 'cli.js'),
+    path.join('/tmp/zen-test-app', 'node_modules', 'playwright', 'cli.js'),
   );
 });
 
@@ -352,7 +352,7 @@ function fakeSpawn() {
 }
 
 function existingCliPath() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-browser-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-browser-test-'));
   const cli = path.join(dir, 'cli.js');
   fs.writeFileSync(cli, '// fake playwright cli\n');
   return cli;
@@ -408,7 +408,7 @@ test('runPlaywrightBrowserInstall: spawn error throws', async () => {
 test('runPlaywrightBrowserInstall: missing CLI file throws before spawning', async () => {
   await assert.rejects(
     runPlaywrightBrowserInstall({
-      cliPath: path.join(os.tmpdir(), 'openbuddy-no-such-cli.js'),
+      cliPath: path.join(os.tmpdir(), 'zen-no-such-cli.js'),
       log: () => undefined,
     }),
     /Playwright CLI not found/,

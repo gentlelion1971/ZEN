@@ -11,36 +11,86 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Owner-requested Windows-first preview. Keep all release/develop checks.
+        os: ${{ fromJSON(((github.head_ref || github.ref_name) == 'feature/zen-integrated-preview' || (github.head_ref || github.ref_name) == 'feature/parallel-integration-candidate' || (github.head_ref || github.ref_name) == 'feature/stage2-integration-candidate') && '["windows-latest"]' || '["windows-latest","ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check baseline availability
-        id: baseline
-        shell: bash
-        run: |
-          if test -f package.json && test -f src/main/main.ts; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Application source migration pending; runtime tests are separate."
-          fi
       - uses: actions/setup-node@v4
-        if: steps.baseline.outputs.ready == 'true'
         with:
           node-version: '22.16.0'
           cache: npm
       - uses: actions/setup-python@v5
-        if: steps.baseline.outputs.ready == 'true'
         with:
           python-version: '3.12'
       - run: npm ci
-        if: steps.baseline.outputs.ready == 'true'
       - run: npm run build
-        if: steps.baseline.outputs.ready == 'true'
       - run: node scripts/acceptance-tests.mjs
-        if: steps.baseline.outputs.ready == 'true'
       - run: python -m compileall -q python
-        if: steps.baseline.outputs.ready == 'true'
+      - name: Check migration and action evidence
+        run: node --test test/unit/preview.test.mjs
+      - name: Exercise Windows local turns and startup policy
+        if: runner.os == 'Windows'
+        run: node --test --import=./test/unit/register.mjs test/unit/local-turn.test.mjs test/unit/camera-turn.test.mjs test/unit/resident-orchestrator.test.mjs test/unit/conversation-context.test.mjs test/unit/resource-admission.test.mjs test/unit/vision.test.mjs
+      - name: Stage 2 focused Windows production integration
+        if: runner.os == 'Windows'
+        run: |
+          npm run test:mcp
+          node --test --import=./test/unit/register.mjs test/unit/resource-runtime.test.mjs test/unit/stage2-computer.test.mjs test/unit/agent-lifecycle.test.mjs test/unit/stage2-agent-browser.test.mjs
+          npm run test:maintenance
+      - name: Compile the desktop observer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/watch-console.ps1 -CompileOnly
+      - name: Prepare Linux desktop fixtures
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-dejavu-core xvfb xauth xdotool xfwm4 python3-gi gir1.2-gtk-3.0 dbus-x11 x11-utils
+          python -m pip install pillow
+      - name: Run Linux suite before packaging rebuilds native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          npm run test:unit
+          bash scripts/test-desktop-x11.sh
+          npm run dist:linux
+          npm run test:smoke
+          xvfb-run -a node scripts/test-packaged-turn.mjs
+      - name: Build Windows NSIS preview
+        if: runner.os == 'Windows'
+        run: npm run dist:win:installer
+      - name: Check packaged Windows startup and configured restart
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        run: node scripts/test-windows-startup.mjs
+      - name: Build macOS disk image
+        if: runner.os == 'macOS'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:mac
+      - name: Archive the Linux package
+        if: runner.os == 'Linux'
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          tar -C dist-packaged -czf "dist-packaged/ZEN-v$version-x64.tar.gz" linux-unpacked
+      - name: Check candidate identity, structure and checksum
+        run: node scripts/verify-package.mjs
+      - name: Retain verified Windows PR preview or manually requested packages for one day
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (runner.os == 'Windows' && github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           ((github.event.pull_request.number == 1 && github.head_ref == 'feature/zen-integrated-preview') ||
+            github.head_ref == 'feature/stage2-integration-candidate'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZEN-preview-${{ runner.os }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist-packaged/ZEN*.exe
+            dist-packaged/ZEN*.dmg
+            dist-packaged/ZEN*.tar.gz
+            dist-packaged/SHA256SUMS

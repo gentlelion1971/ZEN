@@ -1,43 +1,24 @@
-// Fetch the Ollama Windows installer at build time so it can be bundled
-// inside the OpenBuddy package (resources/OllamaSetup.exe). The installer
-// is ~2 GB and is never committed to git (see .gitignore) and never pushed
-// to GitHub — it is downloaded fresh for each release build.
-// Usage: npm run fetch:ollama
-// Uses curl (reliable here); Node fetch to GitHub release assets times out
-// in this environment.
-
-import { execFile } from 'node:child_process';
+// Optional offline Windows bundle. Online setup uses the same pinned release.
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {fileURLToPath} from 'node:url';
+import {runtimeAsset, verifyRuntime} from '../dist/main/ollama-runtime.js';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outDir = path.join(root, 'build-resources');
-const outFile = path.join(outDir, 'OllamaSetup.exe');
-const url = 'https://ollama.com/download/OllamaSetup.exe';
-const MIN_BYTES = 1_000_000_000; // the installer is ~2 GB; anything smaller is a failed/partial download
-
-function runCurl(args) {
-  return new Promise((resolve, reject) => {
-    execFile('curl', args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr || err.message));
-      else resolve(stdout);
-    });
-  });
+const root = fileURLToPath(new URL('../build-resources/', import.meta.url));
+const asset = runtimeAsset('win32','x64');
+const target = path.join(root, asset.name);
+fs.mkdirSync(root,{recursive:true});
+if (fs.existsSync(target)) {
+  await verifyRuntime(target, asset);
+} else {
+  const stage = fs.mkdtempSync(path.join(root,'download-'));
+  try {
+    const file = path.join(stage, asset.name);
+    await promisify(execFile)('curl',['-fsSL','--proto','=https','--max-time','1800','-o',file,asset.url]);
+    await verifyRuntime(file, asset);
+    fs.renameSync(file,target);
+  } finally { fs.rmSync(stage,{recursive:true,force:true}); }
 }
-
-const existing = fs.existsSync(outFile) ? fs.statSync(outFile).size : 0;
-if (existing >= MIN_BYTES) {
-  console.log(`Ollama installer already present (${(existing / 1024 / 1024).toFixed(0)} MB): ${outFile}`);
-  process.exit(0);
-}
-
-fs.mkdirSync(outDir, { recursive: true });
-console.log(`Downloading ${url} ...`);
-await runCurl(['-sL', '--max-time', '1800', '-o', outFile, url]);
-const size = fs.statSync(outFile).size;
-if (size < MIN_BYTES) {
-  fs.unlinkSync(outFile);
-  throw new Error(`Downloaded installer is only ${size} bytes (expected > 1 GB) — download failed.`);
-}
-console.log(`Saved ${(size / 1024 / 1024).toFixed(0)} MB to ${outFile}`);
+console.log('Verified ' + asset.name);

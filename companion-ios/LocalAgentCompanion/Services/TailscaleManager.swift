@@ -139,7 +139,7 @@ final class TailscaleManager: ObservableObject {
             if node == nil {
                 let stateDir = try stateDirectory()
                 let config = Configuration(
-                    hostName: "openbuddy-phone",
+                    hostName: "zen-phone",
                     path: stateDir.path,
                     authKey: nil,
                     controlURL: kDefaultControlURL,

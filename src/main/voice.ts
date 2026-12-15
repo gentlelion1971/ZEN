@@ -6,7 +6,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { sidecarEntryPoint, voiceDataDir } from './setup.js';
+import {resolveDataDir} from './data-dir.js';
+import { sidecarEntryPoint, voiceDataDir, voicePythonDir } from './setup.js';
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -22,9 +23,9 @@ export class VoiceSidecar {
 
   /** Start the sidecar if it is not already running. */
   start(): Promise<void> {
-    if (this.child) return Promise.resolve();
     if (this.starting) return this.starting;
-    this.starting = (async () => {
+    if (this.child) return Promise.resolve();
+    const startup = (async () => {
       const entry = sidecarEntryPoint();
       if (!entry) throw new Error('Voice engine is not installed. Install it from Settings or the setup wizard.');
       const dataDir = voiceDataDir();
@@ -33,26 +34,35 @@ export class VoiceSidecar {
       if (entry.kind === 'exe') {
         this.child = spawn(entry.path, [], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       } else {
-        const pythonExe = path.join(dataDir, 'python', 'python.exe');
+        const pythonExe = path.join(voicePythonDir(), 'python.exe');
         this.child = spawn(pythonExe, [entry.path], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       }
-      this.child.stdout.setEncoding('utf8');
-      this.child.stdout.on('data', (chunk: string) => this.onData(chunk));
+      const child=this.child;
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data',(chunk:string)=>{if(this.child===child)this.onData(chunk);});
       this.child.stderr.on('data', (chunk: Buffer) => {
         // Sidecar logs go to stderr; keep them out of the protocol stream.
         console.error(`[voice] ${chunk.toString().trim()}`);
       });
-      this.child.on('exit', () => {
-        this.child = null;
-        this.starting = null;
-        const err = new Error('Voice engine exited.');
-        while (this.queue.length > 0) this.queue.shift()!.reject(err);
-      });
+      const retire=()=>{
+        if(this.child!==child)return;
+        this.child=null;
+        this.starting=null;
+        this.buffer='';
+        while(this.queue.length)this.queue.shift()!.reject(new Error('Voice engine exited.'));
+      };
+      child.once('exit',retire);
+      child.once('error',retire);
+      child.stdin.once('error',()=>{retire();child.kill();});
       // Confirm the sidecar answers before reporting ready.
       const pong = (await this.request({ type: 'ping' })) as { type?: string };
       if (pong.type !== 'pong') throw new Error('Voice engine did not answer the ping.');
     })();
-    return this.starting;
+    this.starting=startup;
+    void startup.catch(()=>{
+      if(this.starting===startup){this.starting=null;this.stop();}
+    });
+    return startup;
   }
 
   private onData(chunk: string): void {
@@ -106,7 +116,9 @@ export class VoiceSidecar {
   /** Synthesize speech to a wav file. Returns the wav path. */
   async speak(text: string, voice = 'zh_CN-huayan-medium'): Promise<string> {
     await this.start();
-    const outPath = path.join(voiceDataDir(), `tts-${Date.now()}.wav`);
+    const privateVoice=path.join(resolveDataDir(),'voice');
+    fs.mkdirSync(privateVoice,{recursive:true});
+    const outPath = path.join(privateVoice, `tts-${Date.now()}.wav`);
     const res = (await this.request({ type: 'speak', text, voice, outPath })) as {
       type?: string;
       audioPath?: string;
@@ -121,6 +133,8 @@ export class VoiceSidecar {
     } catch {
       // Ignore write errors on shutdown.
     }
+    this.buffer='';
+    while(this.queue.length)this.queue.shift()!.reject(new Error('Voice engine stopped.'));
     this.child.kill();
     this.child = null;
     this.starting = null;

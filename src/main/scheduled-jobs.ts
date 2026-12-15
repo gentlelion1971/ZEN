@@ -1,4 +1,4 @@
-// Scheduled jobs (v0.2.28): recurring and one-off work OpenBuddy does on
+// Scheduled jobs (v0.2.28): recurring and one-off work ZEN does on
 // its own — the user asks in plain chat language ("every morning 7am scan
 // my mailbox for urgent mail") and the app creates the job itself. No
 // cron, no Windows Task Scheduler, no Zapier/IFTTT, no scripts, no API:

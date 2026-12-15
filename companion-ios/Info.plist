@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>OpenBuddy</string>
+	<string>ZEN</string>
 	<key>NSCameraUsageDescription</key>
 	<string>The camera is used once to scan the QR code on your computer and pair this phone. No photos or video are saved.</string>
 	<key>NSMicrophoneUsageDescription</key>

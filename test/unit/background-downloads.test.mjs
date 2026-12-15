@@ -248,3 +248,21 @@ test('background-downloads: recheck() leaves a genuinely downloading state alone
   assert.equal(manager.status.state, 'downloading');
   manager.stop();
 });
+
+test('on-demand callers share one download, verify readiness and reuse it',async()=>{
+  let installed=false,pulls=0;
+  const manager=new BackgroundDownloadManager('fixture',{
+    loadState:()=>null,saveState:()=>{},emit:()=>{},
+    checkInstalled:async()=>installed,
+    pull:async()=>{pulls++;installed=true;},
+  });
+  assert.equal(pulls,0);
+  assert.deepEqual(await Promise.all([manager.readyOnDemand(2000),manager.readyOnDemand(2000)]),[true,true]);
+  assert.equal(await manager.readyOnDemand(2000),true);
+  assert.equal(pulls,1);
+  installed=false;
+  assert.equal(await manager.readyOnDemand(2000),true);
+  assert.equal(pulls,2);
+  manager.stop();
+  assert.equal(await manager.readyOnDemand(2000),false);
+});

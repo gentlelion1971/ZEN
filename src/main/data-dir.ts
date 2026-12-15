@@ -1,6 +1,6 @@
-// Movable data directory (v0.2.31): OpenBuddy's data used to live
+// Movable data directory (v0.2.31): ZEN's data used to live
 // only at the Electron default (C:\Users\<user>\AppData\Roaming\
-// local-agent-app\) — several GB (SD model ~4 GB, torch ~2.5 GB,
+// zen-desktop\) — several GB (SD model ~4 GB, torch ~2.5 GB,
 // voice models) and growing, and a full C: risks Windows itself.
 // The user asked for a dedicated directory on another disk.
 //
@@ -13,16 +13,16 @@
 //   dataDirPath (initDb) and main's dataDir(). Modules that called
 //   app.getPath('userData') directly now call resolveDataDir() here.
 // - A move is copy-then-verify-then-switch: the old directory is kept
-//   until the new one is verified, a MOVED-TO.txt note is left behind,
-//   and only then does the app restart. A failed or interrupted move
+//   as a rollback copy after verification and restart. A failed or interrupted move
 //   never loses data — the pointer is written last, and the old
 //   directory stays usable until then.
-// - The "OpenBuddy Files" output folder already lives on the
+// - The "ZEN Files" output folder already lives on the
 //   most-free disk (v0.2.23) — it stays where it is; only its pointer
 //   (output-folder.json, inside the data dir) moves with the data.
 // - Honest limit: the move requires an app restart.
 // All code, comments, log messages and docs in this project are English only.
 
+import {createHash} from 'node:crypto';
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,7 +33,7 @@ export const DATA_LOCATION_FILE = 'data-location.json';
 /** Note left in the old directory after a move. */
 export const MOVED_NOTE_FILE = 'MOVED-TO.txt';
 /** Folder name for the suggested data location. */
-export const DATA_DIR_NAME = 'OpenBuddy Data';
+export const DATA_DIR_NAME = 'ZEN Data';
 /** Free-space margin the target drive must have above the data size. */
 export const MOVE_FREE_MARGIN_BYTES = 100 * 1024 * 1024;
 
@@ -43,6 +43,7 @@ export function defaultDataDir(): string {
 }
 
 export interface DataLocation {
+  profileId?: string;
   dataDir: string;
   movedFrom?: string;
   movedAt?: string;
@@ -163,21 +164,16 @@ export async function computeDirSizeAsync(dir: string): Promise<number> {
 export function listDirFiles(dir: string): string[] {
   const out: string[] = [];
   const walk = (current: string, rel: string): void => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
+    const entries = fs.readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
+      // Transient Electron caches and storage policy belong to userData.
+      if (!rel && ['Cache','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache',
+        'SingletonLock','SingletonCookie','SingletonSocket','DevToolsActivePort','resource-location.json'].includes(entry.name)) continue;
       const full = path.join(current, entry.name);
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      try {
-        if (entry.isDirectory()) walk(full, relPath);
-        else if (entry.isFile()) out.push(relPath);
-      } catch {
-        // Skip unreadable entries.
-      }
+      if (entry.isDirectory()) walk(full, relPath);
+      else if (entry.isFile()) out.push(relPath);
+      else throw Error('Cannot move a link or special file: '+relPath);
     }
   };
   walk(dir, '');
@@ -208,7 +204,7 @@ export function copyDirWithProgress(
     const from = path.join(src, ...rel.split('/'));
     const to = path.join(dest, ...rel.split('/'));
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(from, to);
+    fs.copyFileSync(from, to, process.platform==='win32'?fs.constants.COPYFILE_EXCL:0);
     try {
       copiedBytes += fs.statSync(from).size;
     } catch {
@@ -216,6 +212,17 @@ export function copyDirWithProgress(
     }
     onProgress(copiedBytes, totalBytes, rel);
   }
+}
+
+function fileHash(file:string){
+  const hash=createHash('sha256');
+  const buffer=Buffer.allocUnsafe(1024*1024);
+  const fd=fs.openSync(file,'r');
+  try{
+    let n;
+    while((n=fs.readSync(fd,buffer,0,buffer.length,null))>0)hash.update(buffer.subarray(0,n));
+    return hash.digest('hex');
+  } finally {fs.closeSync(fd);}
 }
 
 /** Verify a copy: same relative file set, same sizes, and the
@@ -237,7 +244,7 @@ export function verifyDirCopy(
     try {
       const a = fs.statSync(path.join(src, ...rel.split('/'))).size;
       const b = fs.statSync(path.join(dest, ...rel.split('/'))).size;
-      if (a !== b) mismatched.push(rel);
+      if (a !== b || fileHash(path.join(src,rel))!==fileHash(path.join(dest,rel))) mismatched.push(rel);
     } catch {
       mismatched.push(rel);
     }
@@ -269,9 +276,11 @@ export function freeSpaceOfPath(target: string): number | null {
 export function validateMoveTarget(current: string, target: string): string | null {
   const from = path.resolve(current);
   const to = path.resolve(target);
-  if (to === from) return 'That is already the data folder.';
-  if (to.startsWith(from + path.sep)) return 'The new folder cannot be inside the current data folder.';
-  if (from.startsWith(to + path.sep)) return 'The new folder cannot be a parent of the current data folder.';
+  const a=process.platform==='win32'?from.toLowerCase():from;
+  const b=process.platform==='win32'?to.toLowerCase():to;
+  if (a === b) return 'That is already the data folder.';
+  if (b.startsWith(a + path.sep)) return 'The new folder cannot be inside the current data folder.';
+  if (a.startsWith(b + path.sep)) return 'The new folder cannot be a parent of the current data folder.';
   const size = computeDirSize(from);
   const free = freeSpaceOfPath(to);
   if (free !== null && free < size + MOVE_FREE_MARGIN_BYTES) {

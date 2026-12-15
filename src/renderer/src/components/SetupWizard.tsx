@@ -55,7 +55,7 @@ export default function SetupWizard({ onDone }: Props) {
    *  step uses the survey recommendation only when this is still the
    *  default — an explicit earlier choice is never overridden. */
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
-  /** Data folder (v0.2.31 Part C): where OpenBuddy keeps its data.
+  /** Data folder (v0.2.31 Part C): where ZEN keeps its data.
    *  The wizard asks on step 1 so a fresh install can start on the
    *  right disk instead of filling C: first and moving later. */
   const [dataInfo, setDataInfo] = useState<{ path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
@@ -206,17 +206,17 @@ export default function SetupWizard({ onDone }: Props) {
     const target = await window.agent.data.pickFolder();
     if (!target) return;
     if (dataInfo && !window.confirm(
-      `Keep OpenBuddy's data in\n${target}\n instead of\n${dataInfo.path}?\n\nOpenBuddy moves everything itself and restarts; setup continues here afterwards.`,
+      `Keep ZEN's data in\n${target}\n instead of\n${dataInfo.path}?\n\nZEN moves everything itself and restarts; setup continues here afterwards.`,
     )) return;
     setDataMoveBusy(true);
     try {
       const result = await window.agent.data.move(target);
       if (!result.ok) setDataMoveMsg(result.error ?? 'The move failed. Your data is still where it was.');
-      else setDataMoveMsg('Moving — OpenBuddy is restarting…');
+      else setDataMoveMsg('Moving — ZEN is restarting…');
     } catch {
       // The app restarts on a successful move, which closes the IPC
       // channel before the call resolves — that is the success path.
-      setDataMoveMsg('Moving — OpenBuddy is restarting…');
+      setDataMoveMsg('Moving — ZEN is restarting…');
     } finally {
       setDataMoveBusy(false);
     }
@@ -230,7 +230,7 @@ export default function SetupWizard({ onDone }: Props) {
   return (
     <div className="wizard">
       <div className="step">First-run setup</div>
-      <h1>Welcome to OpenBuddy</h1>
+      <h1>Welcome to ZEN</h1>
       <p className="muted">
         This app runs entirely on your computer. It needs a local language model
         (Ollama) and, optionally, a local voice engine. Everything below is installed
@@ -254,7 +254,7 @@ export default function SetupWizard({ onDone }: Props) {
           ) : (
             <p className="muted">The computer check did not run — the default model will be used.</p>
           )}
-          <h4 style={{ marginTop: 16 }}>Where to keep OpenBuddy&apos;s data</h4>
+          <h4 style={{ marginTop: 16 }}>Where to keep ZEN&apos;s data</h4>
           <p className="muted">
             {dataInfo
               ? `Currently ${dataInfo.path}${dataInfo.sizeBytes !== null && dataInfo.sizeBytes > 0 ? ` (${(dataInfo.sizeBytes / 1024 ** 3).toFixed(1)} GB so far)` : ''}. The data grows over time (the picture model alone is about 4 GB), so keeping it on the system drive can fill it up.`
@@ -269,7 +269,7 @@ export default function SetupWizard({ onDone }: Props) {
               {dataMoveBusy ? 'Moving…' : 'Choose a different folder…'}
             </button>
           </div>
-          <p className="muted">Moving restarts OpenBuddy and setup continues here. You can also move it later in Settings → Data folder.</p>
+          <p className="muted">Moving restarts ZEN and setup continues here. You can also move it later in Settings → Data folder.</p>
           <div className="row">
             {ollamaOk ? (
               <>
@@ -389,7 +389,7 @@ export default function SetupWizard({ onDone }: Props) {
             your approval, and no data ever leaves this machine except when you
             explicitly ask it to look something up on the web.
           </p>
-          <button className="btn primary" onClick={finish}>Start using OpenBuddy</button>
+          <button className="btn primary" onClick={finish}>Start using ZEN</button>
         </div>
       )}
 

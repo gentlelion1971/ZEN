@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { HardwareSurvey, ModelCatalogEntry, ModelEntry, Project, RemotePreset, ScheduledJob, WeChatStatusResponse } from '../../../preload/preload.js';
 import VoiceInstallProgress, { type VoiceProgress } from './VoiceInstallProgress.js';
 import Avatar from './Avatar.js';
+import McpSettings from './McpSettings.js';
 import { parseTheme, saveTheme, type Theme } from '../theme.js';
 
 /** Progress bar + status text for a running model pull (fraction 0..1). */
@@ -22,12 +23,12 @@ function ModelDownloadProgress({ detail, fraction }: { detail: string; fraction:
 
 export default function SettingsView({ onAvatarChanged, onModelChanged, thinkingEnabled = false, onThinkingChanged, verifierEnabled = false, onVerifierChanged }: { onAvatarChanged: (url: string | null) => void; onModelChanged?: (entry: ModelEntry | null) => void; thinkingEnabled?: boolean; onThinkingChanged?: (value: boolean) => void; verifierEnabled?: boolean; onVerifierChanged?: (value: boolean) => void }) {
   /** Test-only hook (harness): when the preview stub sets
-   *  window.__OPENBUDDY_TEST_FORCE_SETTINGS_ERROR, the render throws
+   *  window.__ZEN_TEST_FORCE_SETTINGS_ERROR, the render throws
    *  on purpose so the harness can screenshot the ErrorBoundary
    *  panel. Never set by the app itself. */
   if (
     typeof window !== 'undefined' &&
-    (window as unknown as Record<string, unknown>).__OPENBUDDY_TEST_FORCE_SETTINGS_ERROR === true
+    (window as unknown as Record<string, unknown>).__ZEN_TEST_FORCE_SETTINGS_ERROR === true
   ) {
     throw new Error('Test-forced Settings render error (harness only).');
   }
@@ -38,6 +39,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [ollama, setOllama] = useState<{ available: boolean; models: string[] } | null>(null);
   const [modelEntries, setModelEntries] = useState<ModelEntry[]>([]);
+  const [frontDesk,setFrontDesk]=useState('automatic');
   const [selectedModelId, setSelectedModelId] = useState('');
   const [remotePresets, setRemotePresets] = useState<RemotePreset[]>([]);
   const [newLocalTag, setNewLocalTag] = useState('');
@@ -80,19 +82,19 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const [ocrBusy, setOcrBusy] = useState(false);
   const [retention, setRetention] = useState('60');
   const [cleanupMsg, setCleanupMsg] = useState('');
-  /** Data folder (v0.2.31 Part C): where OpenBuddy keeps its data,
+  /** Data folder (v0.2.31 Part C): where ZEN keeps its data,
    *  how big it is, and moving it to another disk. sizeBytes is null
    *  while the background size computation is still running (v0.2.32:
    *  the size is no longer computed synchronously when Settings
    *  opens). */
-  const [dataInfo, setDataInfo] = useState<{ path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
+  const [dataInfo, setDataInfo] = useState<{ output?:{folder:string;sizeBytes:number;freeBytes:number|null}; resources?:{ollamaStorage?:{folder?:string;status:string;models?:number};root?:string;canChooseDrive?:boolean;legacy:string[];sizeBytes:number|null;freeBytes:number|null}; path: string; sizeBytes: number | null; defaultPath: string; suggestedPath: string; freeBytes: number | null } | null>(null);
   const [dataMoveBusy, setDataMoveBusy] = useState(false);
   const [dataMoveProgress, setDataMoveProgress] = useState<{ copiedBytes: number; totalBytes: number; currentFile: string } | null>(null);
   const [dataMoveMsg, setDataMoveMsg] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProject, setSelectedProject] = useState('');
   const [perms, setPerms] = useState('');
-  const [remoteEnabled, setRemoteEnabled] = useState(true);
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
   /** Microsoft Client ID for the Outlook/Hotmail sign-in (a public ID, not a secret). */
   const [msClientId, setMsClientId] = useState('');
   const [msClientIdMsg, setMsClientIdMsg] = useState('');
@@ -186,6 +188,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   };
 
   const load = async () => {
+    setFrontDesk(await safe(()=>window.agent.settings.get('orchestrator-model','automatic'),'automatic'));
     setTheme(parseTheme(await safe(() => window.agent.settings.get('theme', 'dark'), 'dark')));
     setAvatarUrl(await safe(() => window.agent.avatar.get(), null));
     setOllama(await safe(() => window.agent.settings.ollamaStatus(), null));
@@ -199,7 +202,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     setTtsVoice(voices.some((v) => v && v.id === savedVoice) ? savedVoice : 'zh_CN-huayan-medium');
     const s = await safe(() => window.agent.setup.getStatus(), null) as { ocr?: { ready: boolean; detail: string } } | null;
     if (s?.ocr) setOcr(s.ocr);
-    setRemoteEnabled((await safe(() => window.agent.settings.get('remoteEnabled', 'true'), 'true')) !== 'false');
+    setRemoteEnabled((await safe(() => window.agent.settings.get('remoteEnabled', 'false'), 'false')) === 'true');
     setMsClientId(await safe(() => window.agent.settings.get('ms_client_id', ''), ''));
     const storedSurvey = await safe(() => window.agent.setup.getHardwareSurvey(), null);
     if (storedSurvey && typeof storedSurvey === 'object') setSurvey(storedSurvey as HardwareSurvey);
@@ -324,7 +327,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     const target = await window.agent.data.pickFolder();
     if (!target) return;
     if (dataInfo && !window.confirm(
-      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of OpenBuddy data from\n${dataInfo.path}\nto\n${target}?\n\nOpenBuddy copies everything, checks the copy, then restarts. The old folder is kept until the new copy is verified.`,
+      `Move ${dataInfo.sizeBytes !== null ? formatDataSize(dataInfo.sizeBytes) : 'an unknown amount'} of ZEN data from\n${dataInfo.path}\nto\n${target}?\n\nZEN copies private data into a new ZEN Private subfolder on Windows, verifies it and restarts. The old folder is retained.`,
     )) return;
     setDataMoveBusy(true);
     setDataMoveProgress(null);
@@ -333,12 +336,12 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       if (!result.ok) {
         setDataMoveMsg(result.error ?? 'The move failed. Your data is still where it was.');
       } else {
-        setDataMoveMsg('Moving — OpenBuddy is restarting…');
+        setDataMoveMsg('Moving — ZEN is restarting…');
       }
     } catch {
       // The app restarts on a successful move, which closes the IPC
       // channel before the call resolves — that is the success path.
-      setDataMoveMsg('Moving — OpenBuddy is restarting…');
+      setDataMoveMsg('The connection closed before ZEN confirmed the move. Check the saved location after restarting.');
     } finally {
       setDataMoveBusy(false);
     }
@@ -568,8 +571,8 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     setVoiceTestMsg('Playing sample…');
     try {
       const sample = ttsVoice.startsWith('en_')
-        ? "Hello, I'm OpenBuddy, your local assistant."
-        : '你好，我是 OpenBuddy，你的本地助手。';
+        ? "Hello, I'm ZEN, your local assistant."
+        : '你好，我是 ZEN，你的本地助手。';
       const dataUrl = await window.agent.voice.speak(sample, ttsVoice);
       if (!dataUrl) throw new Error('The voice engine returned no audio.');
       const audio = new Audio(dataUrl);
@@ -820,6 +823,21 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           </p>
         </div>
         <div className="field">
+          <label htmlFor="front-desk-model">Front Desk model</label>
+          <select id="front-desk-model" value={frontDesk} onChange={async e=>{
+            const choice=e.currentTarget.value;
+            await window.agent.settings.set('orchestrator-model',choice);
+            setFrontDesk(choice);
+          }}>
+            <option value="automatic">Automatic — prefer the selected local chat model</option>
+            {frontDesk!=='automatic' && !ollama?.models.includes(frontDesk) &&
+              <option disabled value={frontDesk}>{frontDesk} (unavailable)</option>}
+            {(ollama?.models??[]).filter(tag=>!/cloud/i.test(tag)).map(tag=>
+              <option key={tag} value={tag}>{tag}</option>)}
+          </select>
+          <p className="muted">Handles direct answers and planning. Changing this leaves your chat model and Result Validator settings unchanged.</p>
+        </div>
+        <div className="field">
           <label htmlFor="verifier-switch">Result Validator (experimental)</label>
           <div className="row">
             <button
@@ -895,7 +913,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>Scheduled jobs</h3>
         <p className="muted">
-          Ask in chat — “every morning 7am scan my mailbox” — and the job appears here. Jobs run while OpenBuddy is open.
+          Ask in chat — “every morning 7am scan my mailbox” — and the job appears here. Jobs run while ZEN is open.
         </p>
         {jobs.length === 0 ? (
           <p className="muted">
@@ -932,7 +950,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             >
               {trayEnabled ? 'On — stay in the tray' : 'Off'}
             </button>
-            <span className="muted">Keep OpenBuddy running in the tray when the window is closed, so scheduled jobs keep firing.</span>
+            <span className="muted">Keep ZEN running in the tray when the window is closed, so scheduled jobs keep firing.</span>
           </div>
         </div>
         <div className="field">
@@ -946,7 +964,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             >
               {loginItem ? 'On' : 'Off'}
             </button>
-            <span className="muted">Start OpenBuddy when Windows starts, so the morning scan happens even after a restart. Jobs cannot run while the PC is off.</span>
+            <span className="muted">Start ZEN when Windows starts, so the morning scan happens even after a restart. Jobs cannot run while the PC is off.</span>
           </div>
         </div>
       </div>
@@ -1224,8 +1242,8 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>WeChat</h3>
         <p className="muted">
-          Chat with OpenBuddy from WeChat on your phone: scan the QR code once to sign in, then send OpenBuddy a
-          message from WeChat and it answers back. WeChat can only reach OpenBuddy while this PC is on and OpenBuddy
+          Chat with ZEN from WeChat on your phone: scan the QR code once to sign in, then send ZEN a
+          message from WeChat and it answers back. WeChat can only reach ZEN while this PC is on and ZEN
           is running. If the PC is off or asleep, messages wait until it is back.
         </p>
         <p>
@@ -1259,9 +1277,9 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           </div>
         )}
         {wechatMsg && <p>{wechatMsg}</p>}
-        <h4 style={{ marginTop: 16 }}>Who can talk to OpenBuddy</h4>
+        <h4 style={{ marginTop: 16 }}>Who can talk to ZEN</h4>
         <p className="muted">
-          Only approved senders get replies. New senders wait for your approval — OpenBuddy never answers a stranger
+          Only approved senders get replies. New senders wait for your approval — ZEN never answers a stranger
           as you. The account you signed in with is approved automatically.
         </p>
         {!wechat || wechat.senders.length === 0 ? (
@@ -1290,7 +1308,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
               </select>
             </div>
             <div className="field"><label>Message</label>
-              <input value={wechatTestText} onChange={(e) => setWechatTestText(e.target.value)} placeholder="Hello from OpenBuddy" />
+              <input value={wechatTestText} onChange={(e) => setWechatTestText(e.target.value)} placeholder="Hello from ZEN" />
             </div>
             <button className="btn" onClick={() => void sendWeChatTest()}>Send</button>
             {wechatTestMsg && <p>{wechatTestMsg}</p>}
@@ -1333,7 +1351,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         </p>
         <ol className="muted">
           <li>Go to portal.azure.com and sign in with your Microsoft account.</li>
-          <li>App registrations → New registration. Name: OpenBuddy. Supported account types: “Personal Microsoft accounts only”.</li>
+          <li>App registrations → New registration. Name: ZEN. Supported account types: “Personal Microsoft accounts only”.</li>
           <li>Authentication → Advanced settings → “Allow public client flows” → Yes, then Save.</li>
           <li>API permissions → Add a permission → APIs my organization uses → Office 365 Exchange Online → Delegated permissions → tick IMAP.AccessAsUser.All and SMTP.Send → Add permissions.</li>
           <li>Copy the “Application (client) ID” from the Overview page and paste it below.</li>
@@ -1345,19 +1363,48 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
         {msClientIdMsg && <p>{msClientIdMsg}</p>}
       </div>
       <div className="card">
-        <h3>Data folder</h3>
+        <h3>Shared Models &amp; Runtime</h3>
+        <p className="muted">{dataInfo?.resources?.root ?? 'Resources are stored with your profile.'}</p>
+        {dataInfo?.resources?.root && <p className="muted">
+          {dataInfo.resources.sizeBytes!==null ? formatDataSize(dataInfo.resources.sizeBytes)+' used' : 'Calculating size…'}
+          {dataInfo.resources.freeBytes!==null && ' · '+formatDataSize(dataInfo.resources.freeBytes)+' available'}
+          {dataInfo.resources.legacy.length>0 && ' · Still in your profile — '+dataInfo.resources.legacy.join(', ')}
+        </p>}
+        <p className="muted">ZEN reuses these files across upgrades for this Windows account. Ollama manages its own models separately.</p>
+        {dataInfo?.resources?.ollamaStorage && <p className="muted">
+          Ollama models — {dataInfo.resources.ollamaStorage.folder ?? 'Location unverified'}
+          {dataInfo.resources.ollamaStorage.status==='matched' && ' · Local files match the service inventory'}
+          {dataInfo.resources.ollamaStorage.status==='configured' && ' · Configured path, no installed models to verify'}
+        </p>}
+        {dataInfo?.resources?.canChooseDrive && <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
+          setDataMoveBusy(true);setDataMoveMsg('');
+          try{await window.agent.data.chooseResourceDrive();}
+          catch(e){setDataMoveMsg(String(e));}
+          finally{setDataMoveBusy(false);setDataMoveProgress(null);}
+        }}>Change model drive…</button>}
+        {dataInfo?.resources?.root && dataInfo.resources.legacy.some(group=>['image','voice','ocr'].includes(group)) &&
+          <button className="btn" disabled={dataMoveBusy} onClick={async()=>{
+            if(!window.confirm('Copy verified picture, voice and OCR models to '+dataInfo.resources?.root+'? Original files are retained. Recordings and private files stay in the profile.'))return;
+            setDataMoveBusy(true);setDataMoveProgress(null);setDataMoveMsg('Checking installed models…');
+            try{
+              const count=await window.agent.data.separateModels();
+              setDataMoveMsg(count?'Verified '+count+' model files in shared storage. Originals retained.':'No complete compatible model sets were available to transfer.');
+              setDataInfo(await window.agent.data.info());
+            }catch(e){setDataMoveMsg(String(e));}
+            finally{setDataMoveBusy(false);setDataMoveProgress(null);}
+          }}>Separate existing models…</button>}
+        <h3>Private Data</h3>
         <p className="muted">
           {dataInfo
-            ? `${dataInfo.path} — ${dataInfo.sizeBytes !== null ? `${formatDataSize(dataInfo.sizeBytes)} of data` : 'calculating size…'} (database, voice, picture and OCR files, attachments, logs).`
+            ? `${dataInfo.path} — ${dataInfo.sizeBytes !== null ? `${formatDataSize(dataInfo.sizeBytes)} of data` : 'calculating size…'} (chats, attachments, recordings, settings and logs).`
             : 'Default application data folder.'}
         </p>
         <p className="muted">
-          The data grows over time (the picture model alone is about 4 GB). If the system drive fills up, Windows itself slows down —
-          moving the data to another disk keeps it safe. OpenBuddy moves everything itself and restarts; nothing is lost if the move is interrupted.
+          On Windows, ZEN creates a ZEN Private subfolder in the selected location, verifies the copy and restarts. The original stays in place for recovery.
         </p>
         {dataMoveProgress && dataMoveBusy && (
           <p>
-            Moving… {dataMoveProgress.totalBytes > 0 ? `${Math.round((dataMoveProgress.copiedBytes / dataMoveProgress.totalBytes) * 100)}%` : ''} — {dataMoveProgress.currentFile}
+            {dataMoveProgress.totalBytes > 0 ? `${Math.round((dataMoveProgress.copiedBytes / dataMoveProgress.totalBytes) * 100)}% — ` : ''}{dataMoveProgress.currentFile}
           </p>
         )}
         {dataMoveMsg && <p>{dataMoveMsg}</p>}
@@ -1365,8 +1412,12 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           {dataMoveBusy ? 'Moving…' : 'Move data folder…'}
         </button>{' '}
         <button className="btn" onClick={() => window.agent.app.openDataFolder()}>Open data folder</button>
-        <p className="muted">Moving requires an app restart. The “OpenBuddy Files” output folder stays where it is — it already lives on the disk with the most free space.</p>
+        <h3>Generated Output Files</h3>
+        {dataInfo?.output && <p className="muted">{dataInfo.output.folder} · {formatDataSize(dataInfo.output.sizeBytes)} used
+          {dataInfo.output.freeBytes!==null && ' · '+formatDataSize(dataInfo.output.freeBytes)+' available'}</p>}
+        <button className="btn" onClick={async()=>{const error=await window.agent.data.openOutput();if(error)setDataMoveMsg(error);}}>Open output folder</button>
       </div>
+      <McpSettings projects={projects} />
       <div className="card">
         <h3>Per-project permissions</h3>
         <div className="field"><label>Project</label>
@@ -1395,7 +1446,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       <div className="card">
         <h3>About</h3>
         <p className="muted">
-          OpenBuddy{appVersion ? ` v${appVersion}` : ''} — your local personal agent.
+          ZEN{appVersion ? ` v${appVersion}` : ''} — your local personal agent.
           Runs fully offline on this computer; the chat model, the picture model and your data never leave this machine.
         </p>
       </div>

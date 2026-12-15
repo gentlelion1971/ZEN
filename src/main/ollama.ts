@@ -2,6 +2,8 @@
 // Default model: qwen3:14b (about 9 GB VRAM). Supports tool calling.
 // All code, comments, log messages and docs in this project are English only.
 
+import { createBoundedLineFramer } from './vendor/openclaw/bounded-line-framer.js';
+
 export interface OllamaMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
@@ -113,6 +115,25 @@ export function parseOllamaChatEvent(evt: {
 /** Stream one chat turn. Returns the assistant text, any tool calls the
  *  model requested, and the thinking text (empty unless think is on).
  *  Qwen3 emits tool calls in the final message. */
+// Never forward provider bodies, prompts or machine paths into chat or logs.
+export async function ollamaBadRequest(response:Response){
+  const fallback='The model service rejected the request format.';
+  const reader=response.body?.getReader();
+  if(!reader)return fallback;
+  try{
+    const {value}=await reader.read();
+    if(!value||value.length>4096)return fallback;
+    const message=JSON.parse(new TextDecoder().decode(value)).error;
+    if(typeof message!=='string')return fallback;
+    if(/does not support tools|tool calling.*unsupported/i.test(message))return 'This model does not support tool calls.';
+    if(/does not support thinking|think.*unsupported/i.test(message))return 'This model does not support thinking mode.';
+    if(/context length|context window/i.test(message))return 'The request exceeds the model context window.';
+    if(/json schema|invalid format/i.test(message))return 'The model service rejected the structured output schema.';
+    return fallback;
+  }catch{return fallback;}
+  finally{void reader.cancel().catch(()=>{});}
+}
+
 export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
   content: string;
   toolCalls: OllamaToolCall[];
@@ -135,34 +156,51 @@ export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
     }),
     signal: opts.signal,
   });
+  if(res.status===400)throw Error('Ollama chat failed (400). '+await ollamaBadRequest(res));
   if (!res.ok || !res.body) {
     throw new Error(`Ollama chat failed (${res.status}). Is Ollama running with model ${opts.model}?`);
   }
   const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  // Limit each JSON record, not the entire answer. Tool arguments can be
+  // larger than text deltas. No action may run from an incomplete stream.
+  const framer = createBoundedLineFramer(4 * 1024 * 1024, 'Ollama: stream record exceeds 4 MiB');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   let content = '';
   let thinking = '';
   let toolCalls: OllamaToolCall[] = [];
   let completed = false;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const evt = JSON.parse(line) as {
-          message?: { role?: string; content?: string; thinking?: string; tool_calls?: OllamaToolCall[] };
-          done?: boolean;
-          done_reason?: string;
-          error?: string;
+  const strict = opts.requireDone || Boolean(opts.tools?.length);
+  try {
+    while (!completed) {
+      const { done, value } = await reader.read();
+      opts.signal?.throwIfAborted();
+      if (done && !framer.pendingByteLength) break;
+      // Some servers omit the final LF. Parse the remaining bytes exactly once.
+      const bytes = done ? Buffer.from('\n') : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      for (const frame of framer.push(bytes)) {
+        let evt: Parameters<typeof parseOllamaChatEvent>[0] & {
+          done?: boolean; done_reason?: string; error?: string;
         };
+        try {
+          const line = decoder.decode(frame);
+          if (!line.trim()) continue;
+          evt = JSON.parse(line);
+        } catch {
+          // Parser exceptions may include private model output.
+          throw new Error('Ollama: malformed stream record');
+        }
+        if (!evt || typeof evt !== 'object' || Array.isArray(evt) ||
+            (evt.done !== undefined && typeof evt.done !== 'boolean') ||
+            (evt.message !== undefined && (!evt.message || typeof evt.message !== 'object' || Array.isArray(evt.message)))) {
+          throw new Error('Ollama: invalid stream event');
+        }
         if (evt.error) throw new Error(`Ollama: ${evt.error}`);
-        if (evt.done) { completed = true; if(opts.requireDone && evt.done_reason === "length") throw new Error("Ollama: output truncated"); }
         const parsed = parseOllamaChatEvent(evt);
+        if (typeof parsed.content !== 'string' || typeof parsed.thinking !== 'string' || !Array.isArray(parsed.toolCalls)) {
+          throw new Error('Ollama: invalid stream message');
+        }
+        if (parsed.toolCalls.length) toolCalls = parsed.toolCalls;
+        if (evt.done_reason === 'length' && (strict || toolCalls.length)) throw new Error('Ollama: output truncated');
         if (parsed.content) {
           content += parsed.content;
           opts.onToken?.(parsed.content);
@@ -171,16 +209,21 @@ export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
           thinking += parsed.thinking;
           opts.onThinking?.(parsed.thinking);
         }
-        if (parsed.toolCalls.length > 0) {
-          toolCalls = parsed.toolCalls;
+        if (evt.done) {
+          completed = true;
+          break;
         }
-      } catch (e) {
-        if (e instanceof Error && e.message.startsWith('Ollama')) throw e;
-        // Ignore malformed stream lines.
       }
+      if (done) break;
     }
+    if ((strict || toolCalls.length) && !completed) throw new Error('Ollama: incomplete stream');
+  } finally {
+    framer.clear();
+    // Retire at the protocol boundary even if the server keeps the socket open.
+    try { await reader.cancel?.(); } catch { /* Keep the original stream error. */ }
+    reader.releaseLock?.();
   }
-  if(opts.requireDone && !completed) throw new Error("Ollama: incomplete stream");
+  opts.signal?.throwIfAborted();
   return { content, toolCalls, thinking };
 }
 
@@ -203,6 +246,10 @@ export function mapOllamaChatError(raw: string): { code: number; userMessage: st
   const match = /Ollama chat failed \((\d+)\)/.exec(raw);
   if (!match) return null;
   const code = Number(match[1]);
+  if(code===400){
+    const detail=raw.split('Ollama chat failed (400). ')[1];
+    return {code,userMessage:'Ollama HTTP 400. '+(detail||'The model service rejected the request.')};
+  }
   if (code === 404) {
     return {
       code,

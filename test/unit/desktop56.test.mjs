@@ -7,7 +7,7 @@ import {officeKind,validateOfficeEdit} from '../../dist/main/office-adapter.js';
 import {groundGui} from '../../dist/main/gui-grounding.js';
 import fs from 'node:fs';
 const G=1024**3;
-test('Linux native keyboard uses argv and real active window, never a shell',async()=>{const calls=[];const adapter=createDesktopAdapter('linux',async(p,a)=>{calls.push([p,a]);return a[0]==='getactivewindow'?'123':'';});await adapter.type('123','literal ; $(echo hello)');assert.deepEqual(calls,[['xdotool',['getactivewindow']],['xdotool',['type','--clearmodifiers','--','literal ; $(echo hello)']]]);});
+test('Linux native keyboard uses argv and real active window, never a shell',async()=>{const calls=[];const adapter=createDesktopAdapter('linux',async(p,a)=>{calls.push([p,a]);return a[0]==='getactivewindow'?'123':a[0]==='getwindowpid'?'999999':'';});await adapter.type('123','literal ; $(echo hello)');assert.deepEqual(calls,[['xdotool',['getactivewindow']],['xdotool',['getwindowpid','123']],['xdotool',['getactivewindow']],['xdotool',['type','--clearmodifiers','--','literal ; $(']],['xdotool',['getactivewindow']],['xdotool',['type','--clearmodifiers','--','echo hello)']],['xdotool',['getactivewindow']]]);});
 test('Linux keyboard refuses a changed foreground window',async()=>{const adapter=createDesktopAdapter('linux',async()=> '999');await assert.rejects(adapter.key('123','Enter'),/foreground/);});
 test('Windows Unicode keyboard sends data via native API, not SendKeys syntax',async()=>{let script;const a=createDesktopAdapter('win32',async(p,args)=>{assert.equal(p,'powershell.exe');script=Buffer.from(args.at(-1),'base64').toString('utf16le');return '';});await a.type('123','中文 + %');assert.match(script,/TypeUnicode/);assert.match(script,/SendInput/);assert.match(script,new RegExp(Buffer.from('中文 + %').toString('base64').replace(/[+]/g,'\\+')));assert.match(script,/Target is not foreground/);});
 test('macOS keyboard uses AppleScript native accessibility with separate arguments',async()=>{let actual;const a=createDesktopAdapter('darwin',async(p,args)=>{actual=[p,args];return '';});await a.type('567','hello " world');assert.equal(actual[0],'osascript');assert.deepEqual(actual[1].slice(-2),['567','hello " world']);assert.match(actual[1][1],/frontmost/);});
@@ -28,3 +28,55 @@ test('cross-platform installer and build workflow are included',()=>{const p=JSO
 test('Python bootstrap chooses exact upstream archive per OS/CPU',()=>{assert.equal(uvAssetName('win32','x64'),'uv-x86_64-pc-windows-msvc.zip');assert.equal(uvAssetName('linux','arm64'),'uv-aarch64-unknown-linux-gnu.tar.gz');assert.equal(uvAssetName('darwin','arm64'),'uv-aarch64-apple-darwin.tar.gz');assert.throws(()=>uvAssetName('linux','ia32'));});
 test('UI-TARS output adapter parses one declared click, not an action chain',async()=>{const {parseGuiPoint}=await import('../../dist/main/gui-grounding.js');assert.deepEqual(parseGuiPoint("Thought: locate button\nAction: click(start_box='(250,750)')",'ui-tars'),[.25,.75]);assert.throws(()=>parseGuiPoint("Action: click(start_box='(250,750)')\nAction: click(start_box='(1,1)')",'ui-tars'));});
 test('automatic GUI preparation selects smallest baseline and refuses inadequate machine',async()=>{const {suggestGuiProvider}=await import('../../dist/main/gui-runtime.js');assert.equal(suggestGuiProvider(16*G,8*G),'showui');assert.throws(()=>suggestGuiProvider(4*G,0));});
+
+import {desktopCursor} from '../../dist/main/cursor-adapter.js';
+
+test('cursor requires exact observed coordinates even when native command exits successfully', async () => {
+  const bounds = {left:-1920,top:0,right:1920,bottom:1080};
+  const runner = async () => JSON.stringify({...bounds,x:-100,y:40});
+  assert.equal((await desktopCursor({x:-100,y:40}, undefined, 'win32', runner)).outcomeVerified, true);
+  await assert.rejects(desktopCursor({x:-99,y:40}, undefined, 'win32', runner), /verified/);
+  await assert.rejects(desktopCursor({x:1,y:2}, undefined, 'win32', async () => '{}'), /coordinates/);
+});
+
+test('X11 movement validates bounds and reads back cursor position', async () => {
+  const calls = [];
+  const runner = async (_,args) => {
+    calls.push(args);
+    return args[0] === 'getdisplaygeometry' ? '800 600' : 'X=42\nY=24\nSCREEN=0';
+  };
+  await assert.rejects(desktopCursor({x:800,y:5}, undefined, 'linux', runner), /outside/);
+  assert.equal(calls.length, 1);
+  const result = await desktopCursor({x:42,y:24}, undefined, 'linux', runner);
+  assert.equal(result.verified,true);
+  assert.deepEqual(calls.slice(-2), [['mousemove','42','24'],['getmouselocation','--shell']]);
+});
+
+test('X11 input rejects ZEN itself or a foreground change during ownership verification', async () => {
+  for (const owner of [String(process.pid), '999999']) {
+    let checks = 0;
+    const adapter = createDesktopAdapter('linux', async (_,args) => {
+      if (args[0] === 'getactivewindow') return ++checks === 1 ? '123' : '456';
+      if (args[0] === 'getwindowpid') return owner;
+      assert.fail('unexpected input');
+    });
+    await assert.rejects(adapter.type('123','hello'), /Invalid input target|foreground/);
+  }
+});
+
+test('visual workflow checks cancellation after the last observation and reports unsent steps', async () => {
+  const controller = new AbortController();
+  let observations = 0, clicks = 0;
+  const result = await executeVisualWorkflow(['A','B'], {
+    observe: async () => {
+      if (++observations === 5) controller.abort();
+      return shot(String(clicks));
+    },
+    locate: async () => ({x:4,y:5}), click: async () => { clicks++; }, settle: async () => {},
+  }, controller.signal);
+  assert.equal(clicks,1);
+  assert.equal(result.status,'cancelled');
+  assert.equal(result.outcomeVerified,false);
+  assert.deepEqual(result.completed,[{target:'A',stateChanged:true}]);
+  assert.deepEqual(result.remaining,['B']);
+});

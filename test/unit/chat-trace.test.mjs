@@ -82,7 +82,7 @@ test('chat-trace: buildOutline skips error bubbles and non-chat roles', () => {
     msg('u1', 'c1', 'user', 'Hello'),
     msg('err-123', 'c1', 'assistant', 'Error: something broke'),
     msg('a1', 'c1', 'assistant', 'Hello back'),
-    msg('s1', 'c1', 'system', 'You are OpenBuddy'),
+    msg('s1', 'c1', 'system', 'You are ZEN'),
   ];
   const outline = buildOutline(messages);
   assert.equal(outline.length, 1);
@@ -97,7 +97,7 @@ test('chat-trace: a trace accumulates tools, thinking and files, then finishes',
   trace = traceAddTool(trace, { name: 'web_search', ok: true, durationMs: 1200, ts: 1500 });
   trace = traceAddTool(trace, { name: 'web_lookup', ok: false, error: 'timeout', durationMs: 5000, ts: 2000 });
   trace = traceAddThinking(trace, 'Need a series of dated points, not one price. ');
-  trace = traceAddFile(trace, { name: 'report.docx', path: 'D:\\OpenBuddy Files\\report.docx', ts: 2500 });
+  trace = traceAddFile(trace, { name: 'report.docx', path: 'D:\\ZEN Files\\report.docx', ts: 2500 });
   trace = traceFinish(trace, 'done', undefined, 6000);
   assert.equal(trace.tools.length, 2);
   assert.equal(trace.tools[1].ok, false);

@@ -11,7 +11,7 @@
 // picture already drawn instead of drawing twice; if it does not, the
 // main process draws anyway.
 //
-// Standing ethic (user, 2026-11-29 14:48): OpenBuddy tries its best to
+// Standing ethic (user, 2026-11-29 14:48): ZEN tries its best to
 // complete the request — simply saying "I cannot do it" / "I cannot
 // find it" is not encouraged. When something fails, try alternatives,
 // explain what was tried, and say what happens next; never give up

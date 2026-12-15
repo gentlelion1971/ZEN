@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const settings = new Map();
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openbuddy-unit-test-'));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-unit-test-'));
 
 export function getSetting(key, fallback = '') {
   return settings.has(key) ? settings.get(key) : fallback;

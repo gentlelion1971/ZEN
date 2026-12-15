@@ -1,13 +1,22 @@
 # ZEN — Zero Effort Nexus
 
-Local-first, cross-platform autonomous personal AI. ZEN succeeds OpenBuddy and targets Windows, Linux and macOS.
+ZEN is a local-first personal AI assistant for Windows, Linux and macOS. This branch builds **0.3.0-preview.1**. The preview includes an optional verified import from the 0.2.57 profile. Keep the original profile until all accounts and data have been checked. See [known issues](docs/KNOWN-ISSUES.md) before using a preview.
 
-**Status:** development preview; full application baseline migration is pending. This repository is not yet an installable release.
+## Build and check the application
 
-## Principles
-- Minimal setup, minimal user intervention, fast everyday interaction.
-- Semantic routing, deterministic native tools, specialized models only when needed.
-- Local-first data and explicit scope for high-impact operations.
-- Cross-platform capability interfaces and measured performance.
+Use Node.js 22.16.0 and Python 3.12 to match CI. From the repository root, run
 
-Development work is isolated on `develop`; the main branch is the stable-release entry point. Existing OpenBuddy user data and on-disk compatibility identifiers must be preserved during migration.
+```sh
+npm ci
+npm run build
+node scripts/acceptance-tests.mjs
+python -m compileall -q python
+```
+
+The build checks TypeScript and compiles the main process, preload and renderer. Acceptance checks cover selected application behavior, installer maintenance and the runtime. Run `npm run test:unit` after building for the broader suite. Its OCR tests download Tesseract language data and use Python 3, Pillow, DejaVu Sans and Noto Serif CJK at Linux font paths.
+
+## Local model behavior
+
+For eligible local turns, ZEN checks Ollama for a running model with a reported context size. A tool-free model may answer a self-contained question or identify the runtime. Other requests continue through the planner. If no suitable model is running, ZEN skips the extra chat request. The planner may still load a model.
+
+Keep development on `develop`. See the [migration notes](docs/MIGRATION.md) for compatibility details and the [release gates](docs/RELEASE-GATES.md) for outstanding checks before distribution.
