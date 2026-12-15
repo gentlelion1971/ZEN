@@ -71,3 +71,30 @@ test('browser visit binds a known bare hostname and exact explicit URL',()=>{
   assert.equal(browserRequest(visit('amazon.com'),'open amazon.com and https://example.org'),undefined);
   assert.equal(browserRequest({operation:'other',site:'amazon.com',application:''},'do not open amazon.com'),undefined);
 });
+
+test('online research needs no user-supplied URL and cannot dispatch a guessed native action',async()=>{
+  const query='can you go online to check new deepseek models';
+  const old=globalThis.fetch;
+  const response=content=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(content)}}));
+  try{
+    let calls=0;
+    globalThis.fetch=async()=>{calls++;return response({intent:'question',kind:'web',effort:'normal',contextScope:'standalone'});};
+    const direct=await semanticPlan('http://localhost','mock',query,'','',signal);
+    assert.equal(direct.kind,'web');
+    assert.equal(direct.nativeAction,undefined);
+    assert.equal(calls,1);
+    calls=0;
+    globalThis.fetch=async(_url,opts)=>{
+      const req=JSON.parse(opts.body);
+      if(++calls===1)return response({intent:'action',kind:'computer',effort:'small',contextScope:'standalone',requiredEffects:['navigate'],nativeAction:{name:'computer_open',application:'default-browser',target:'https://example.org/'}});
+      assert.ok(req.format.properties.operation.enum.includes('research'));
+      return response({operation:'research',site:'',application:''});
+    };
+    const repaired=await semanticPlan('http://localhost','mock',query,'','',signal);
+    assert.equal(repaired.kind,'web');
+    assert.equal(repaired.intent,'question');
+    assert.deepEqual(repaired.requiredEffects,[]);
+    assert.equal(repaired.nativeAction,undefined);
+    assert.equal(calls,2);
+  }finally{globalThis.fetch=old;}
+});
