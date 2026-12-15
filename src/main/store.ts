@@ -498,13 +498,23 @@ function toMessageRow(r:Record<string,unknown>):MessageRow {
 // Publish a direct answer, its context links and the submission receipt
 // together. A stale callback cannot attach output to a newer request.
 export function completeDirectTurn(chatId:string,requestId:string,content:string,task:import('./content-registry.js').ActiveTask){
+  return settleTurn(chatId,requestId,task,'done',undefined,content);
+}
+
+// Commit exactly the reply belonging to this submission, even if another
+// message was appended to the conversation while the model was working.
+export function settleTurn(chatId:string,requestId:string,task:import('./content-registry.js').ActiveTask,
+  status:'done'|'error'|'stopped',failure?:string,content?:string,attach?:(id:string)=>void){
   const db=getDb();
-  db.transaction(()=>{
+  return db.transaction(()=>{
     if(task.requestIds.at(-1)!==requestId || !db.prepare(
       "DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='running'"
     ).run(chatId,requestId).changes)throw Error('This request is no longer active.');
-    const saved=addMessage(chatId,'assistant',content);
-    setSetting('active-task:'+chatId,JSON.stringify({...task,status:'done',lastResultId:saved.id}));
+    const saved=content===undefined?undefined:addMessage(chatId,'assistant',content);
+    const state={...task,status,failure,lastResultId:saved?.id};
+    setSetting('active-task:'+chatId,JSON.stringify(state));
+    if(saved)attach?.(saved.id);
+    return state;
   })();
 }
 
@@ -523,6 +533,15 @@ export function commitSubmission(chatId:string,content:string,prepare:(id:string
   return {id,chatId,role:'user',content,createdAt,attachments};
 }
 
+export function stopQueuedSubmission(chatId:string,id:string){
+  const db=getDb();
+  return db.transaction(()=>{
+    const removed=db.prepare("DELETE FROM pending_submissions WHERE chat_id=? AND message_id=? AND phase='queued'").run(chatId,id);
+    if(!removed.changes)return false;
+    addMessage(chatId,'assistant','Stopped before execution. Your message was saved.');
+    return true;
+  })();
+}
 export function startSubmission(id:string){
   return getDb().prepare("UPDATE pending_submissions SET phase='running' WHERE message_id=? AND phase='queued'").run(id).changes===1;
 }

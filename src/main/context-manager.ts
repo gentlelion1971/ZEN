@@ -108,7 +108,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const history=rows.filter(m=>m.role==='user'||m.role==='assistant').slice(-4)
     .map(({role,content})=>({role,content:excerpt(content,1000)}));
   if(adjacent?.length===2){
-    history.splice(Math.max(0,history.length-2),2,...adjacent.map(m=>({...m})));
+    history.splice(Math.max(0,history.length-2),2,...adjacent.map(({role,content})=>({role,content})));
   }
   if(!history.length)return;
   // Amendments follow the original question and precede the recent exchange.
@@ -250,4 +250,19 @@ export function adjacentExchange(rows:ContentMessage[]){
     role:row.role,content:referenceExcerpt(conversationText(row),row.role==='assistant'?2600:600),
     attachmentIds:row.attachments?.slice(0,8).map(a=>a.attachmentId).filter(Boolean),
   }));
+}
+
+// Supply the first inference with the same linked constraints as expanded recall.
+// Keep the adjacent pair intact. Never copy task IDs, tool arguments or files.
+export function linkedExchange(pair:ReturnType<typeof adjacentExchange>,rows:ContentMessage[],task?:ActiveTask){
+  if(!pair||pair.some(m=>m.attachmentIds?.length))return pair;
+  const link=linkedChat(rows,task);
+  if(!link||link.task.requestIds.at(-1)!==rows.at(-2)?.id)return pair;
+  const ids=new Set(link.task.requestIds.slice(1,-1).slice(-3));
+  const corrections=rows.filter(m=>m.chatId===link.first.chatId&&m.role==='user'&&ids.has(m.id)&&!m.attachments?.length)
+    .map(m=>excerpt(conversationText(m),160));
+  const original=link.first.id===rows.at(-2)?.id?undefined:excerpt(conversationText(link.first),350);
+  const recalled=link.task.recallIds?.length?recentDiscussion(rows,task)[0]?.recalled?.slice(-2):undefined;
+  if(!original&&!recalled?.length)return pair;
+  return [{...pair[0],earlierContext:{original,corrections,recalled}},pair[1]];
 }
