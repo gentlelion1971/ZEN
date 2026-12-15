@@ -34,7 +34,7 @@ export class McpRuntime {
   // Only the host IPC handler, following native user consent, may call this.
   async enable(projectId: McpScope): Promise<McpStatus> {
     if (!validScope(projectId) || this.stopped || this.opening || this.closing ||
-        this.connection || this.state === 'connecting') throw Error('Revoke the current MCP grant before enabling another.');
+        this.connection || this.state !== 'off') throw Error('Revoke the current MCP grant before enabling another.');
     const controller = new AbortController();
     this.controller = controller;
     this.scope = projectId;

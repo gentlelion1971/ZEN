@@ -35,7 +35,7 @@ export interface McpEndpoint {
 }
 type ModuleLoader = (specifier: string) => Promise<unknown>;
 
-// Official MCP TypeScript SDK v1.29.0 (MIT, Node >=18). Dependency and lockfile
+// Official MCP TypeScript SDK 1.32.2 (MIT, Node >=18). Dependency and lockfile
 // are owned by the MCP production lane. Lazy resolution avoids a startup dependency
 // until the host explicitly enables MCP. This does not install anything.
 export async function sdkStdioEndpoint(server: ApprovedMcpServer,

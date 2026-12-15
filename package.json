@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@napi-rs/canvas": "0.1.80",
     "better-sqlite3": "^12.4.1",
     "chart.js": "4.6.2",
