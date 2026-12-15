@@ -1,5 +1,14 @@
 # ZEN development checkpoint
 
+## Windows kernel and linked context · 7d62a30
+
+PR #1, base 1dcc71a. Main and store now commit tool replies, result IDs, task outcome, attachment metadata and running receipt removal in one SQLite transaction. Queued cancellation is conditional and atomic. Context manager and fast response include the original linked question, up to three intervening corrections and two recalled excerpts on the first local inference. File copies remain outside SQLite rollback guarantees.
+
+Main/preload build and 80 existing focused checks passed. Temporary SQLite probes covered attachment rollback, duplicate completion, stale links, cancellation, restart, isolation and correction order. No live Windows or Qwen verification.
+
+Draft PR #2 e1a3030 remains separate. Hosted Ubuntu log shows a better-sqlite3 load error and assertion failure. Reconcile that gate before integration. Next extend durable receipts to remaining early exits and verify linked first-turn context under small local model budgets, then check live Windows cancellation and recovery.
+
+
 ## Windows Agent Kernel and context · 2026-12-15
 
 Draft PR #1 on feature/zen-integrated-preview, continuing from 43a4c0b.
