@@ -2299,7 +2299,7 @@ async function fetchEmailContent(
   }
 }
 
-import { UnrequestedBrowser } from './browser-launch.js';
+import { defaultBrowser, UnrequestedBrowser } from './browser-launch.js';
 import { resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
@@ -2824,11 +2824,36 @@ async function executeChatSend(
       }
   };
   // A typed single native action is already fully planned. No executor LLM.
+  // A named homepage is bound by browserRequest to a trusted HTTPS origin.
+  // Only the host can supply this capability. Ordinary model tool arguments
+  // cannot promote a guessed destination into a visible browser session.
+  let boundBrowserAction=semantic.nativeAction;
+  const visibleHome=(tool:ToolDefinition):ToolDefinition=>{
+    if(tool.name!=='computer_open'||process.platform!=='win32'||source!=='local'||chat.projectId||
+       !permissions.canRunBrowser||!permissions.canBrowseWeb||/https?:\/\//i.test(text))return tool;
+    return {...tool,handler:async(args,ctx)=>{
+      const action=boundBrowserAction;
+      if(!action||action.name!=='computer_open'||!action.target||args.target!==action.target||
+         !action.application||args.application!==action.application||!defaultBrowser(action.application)||
+         !/^https:\/\/[a-z0-9.-]+\/$/i.test(action.target))return tool.handler(args,ctx);
+      const lookup=browserTools.find(t=>t.name==='web_lookup'&&!t.requiresConfirmation);
+      if(!lookup)return {ok:false,error:'Visible navigation is unavailable.'};
+      const target=action.target;
+      ctx.signal?.throwIfAborted();
+      const observed=await lookup.handler({url:target},{...ctx,browserChat:chatId,browserRequest:target});
+      if(!observed.ok)return observed;
+      const page=observed.data as {navigationVerified?:boolean;url?:string}|undefined;
+      if(!page?.navigationVerified||!page.url||new URL(page.url).origin!==new URL(target).origin)
+        return {ok:false,error:'The requested website could not be verified.'};
+      // A launch receipt must not inject page content into the agent loop.
+      return {ok:true,data:{navigationVerified:true,application:'ZEN browser',origin:new URL(target).origin}};
+    }};
+  };
   if(semantic.nativeAction && source==='local' && !chat.projectId && !executionSources.length && !savedAttachments.length){
     const {name,...args}=semantic.nativeAction;
     const def=legacyComputerTools.find(t=>t.name===name&&!t.requiresConfirmation);
     if(def){const started=Date.now();let result:import('./tools/types.js').ToolResult;
-      try{controller.signal.throwIfAborted();result=await def.handler(args,{projectId:null,permissions,createdFiles,signal:controller.signal});}catch(e){result={ok:false,error:String(e)};}
+      try{controller.signal.throwIfAborted();result=await visibleHome(def).handler(args,{projectId:null,permissions,createdFiles,signal:controller.signal});}catch(e){result={ok:false,error:String(e)};}
       const running=runningTraces.get(chatId);if(running){const updated=traceAddTool(running,{name,ok:result.ok,error:result.error,ts:Date.now(),durationMs:Date.now()-started});runningTraces.set(chatId,updated);emitTrace(updated);}
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
       const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
@@ -2838,6 +2863,7 @@ async function executeChatSend(
       const application = data?.application || semantic.nativeAction.application || '';
       let answer: string;
       if (!result.ok) answer = (chinese ? '操作未完成：' : 'The operation could not be completed: ') + (result.error || 'Unknown error');
+      else if (data?.navigationVerified === true) answer = chinese ? '已在独立浏览器窗口中确认网站加载。' : 'I verified that the website loaded in a separate browser window.';
       else if (data?.navigationVerified === false) answer = chinese
         ? `已请求 ${application} 打开指定网址，尚未验证页面是否加载。`
         : `Asked ${application} to open the requested URL. I could not verify that the page loaded.`;
@@ -3549,6 +3575,7 @@ async function executeChatSend(
           const action=await resolveBrowserRequest(ollamaBaseUrl(),model,text,
             AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]));
           if(semantic.requiredEffects?.includes('navigate')&&!action?.target)return;
+          boundBrowserAction=action;
           recoveredBrowser=action?.name;
           return action;
         }:undefined,
@@ -3564,7 +3591,7 @@ async function executeChatSend(
         (kind==='web'||kind==='computer') ? text : undefined,
       tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS]:ALL_TOOLS) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
-        .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
+        .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))).map(visibleHome),
       onToken: (token) => {
         if (checkAction) return;
         streamed += token;
@@ -3621,6 +3648,8 @@ async function executeChatSend(
           if(!result.ok)browserOutcome=result.error==='Web access disabled'
             ? (chineseAction?'网页访问已禁用，未打开网站。':'Web access is disabled. No website was opened.')
             : (chineseAction?'浏览器请求失败。':'The browser request failed. See the tool details for the error.');
+          else if(name==='computer_open'&&(result.data as {navigationVerified?:boolean}|undefined)?.navigationVerified)
+            browserOutcome=chineseAction?'已在独立浏览器窗口中确认网站加载。':'I verified that the website loaded in a separate browser window.';
           else if(name==='computer_open')browserOutcome=chineseAction
             ? '已请求浏览器打开网站，尚未验证页面是否加载。'
             : 'I sent the website address to the browser. I could not verify that the page loaded.';
