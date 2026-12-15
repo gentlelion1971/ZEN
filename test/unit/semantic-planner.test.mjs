@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
+import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
+import {buildContentRegistry} from '../../dist/main/content-registry.js';
+import {browserRequest} from '../../dist/main/native-action.js';
 const signal=new AbortController().signal;
 const plan={kind:'translate',effort:'normal',sourceRef:'current-message',language:'Chinese'};
 test('whole document with exact edge instruction',()=>{assert.equal(resolveSource({...plan,instruction:'Translate this'},'First\nSecond\nTranslate this',''),'First\nSecond');assert.throws(()=>resolveSource({...plan,instruction:'invented'},'x',''));});
@@ -31,4 +33,41 @@ test('a failing local service does not trigger repeated calls or load larger mod
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('photo analysis retains the original source and does not ask for translation language',async()=>{
+  const query='what do you see there and solve the math question';
+  const current={id:'now',role:'user',content:query,attachments:[{filename:'page.jpg',storedPath:'chat-attachments/test/page.jpg',mimeType:'image/jpeg',kind:'image'}]};
+  const registry=buildContentRegistry([],current,query);
+  const image=registry.entries.find(e=>e.current&&e.type==='attachment');
+  assert.ok(image);
+  const old=globalThis.fetch;
+  try{
+    globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify({operation:'analyze',language:''})}}));
+    const p=await currentPhotoOperation('http://localhost','mock',query,registry,'',signal);
+    assert.equal(p.kind,'vision');
+    assert.deepEqual(p.sourceRefs,[image.ref]);
+    assert.equal(p.translateText,false);
+    assert.equal(p.extractText,false);
+    globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify({operation:'translate',language:''})}}));
+    assert.equal(await currentPhotoOperation('http://localhost','mock',query,registry,'',signal),undefined);
+    let calls=0;
+    globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(++calls===1?{kind:'translate',intent:'action',effort:'small',contextScope:'standalone'}:{kind:'vision',effort:'normal',sourceRefs:[image.ref],continuation:false,translateText:false,extractText:false,language:''})}}));
+    const recovered=await semanticPlan('http://localhost','mock',query,'','',signal,'',registry);
+    assert.equal(recovered.kind,'vision');
+    assert.deepEqual(recovered.sourceRefs,[image.ref]);
+    assert.equal(recovered.translateText,false);
+    assert.equal(calls,2);
+  }finally{globalThis.fetch=old;}
+});
+test('browser visit binds a known bare hostname and exact explicit URL',()=>{
+  const visit=site=>({operation:'visit',site,application:''});
+  assert.equal(browserRequest(visit('amazon.com'),'can you go to amazon.com').target,'https://www.amazon.com/');
+  const url='http://www.amazon.com/';
+  assert.equal(browserRequest(visit(url),'open a web browser and type in '+url).target,url);
+  assert.equal(browserRequest(visit('https://www.amazon.com/'),'open '+url),undefined);
+  assert.equal(browserRequest(visit('amazon.com'),'open amazon.com or google.com'),undefined);
+  assert.equal(browserRequest(visit('amazon.com'),'open amazon.com.example.org'),undefined);
+  assert.equal(browserRequest(visit('amazon.com'),'open amazon.com and https://example.org'),undefined);
+  assert.equal(browserRequest({operation:'other',site:'amazon.com',application:''},'do not open amazon.com'),undefined);
 });
