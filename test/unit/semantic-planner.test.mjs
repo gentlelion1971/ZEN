@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery} from '../../dist/main/semantic-planner.js';
+import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery,TranslationClarification} from '../../dist/main/semantic-planner.js';
 import {buildContentRegistry} from '../../dist/main/content-registry.js';
 import {browserRequest} from '../../dist/main/native-action.js';
 import {validateBrowserArguments} from '../../dist/main/browser-launch.js';
@@ -53,6 +53,7 @@ test('photo analysis retains the original source and does not ask for translatio
     assert.equal(p.extractText,false);
     globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify({operation:'translate',language:''})}}));
     assert.equal(await currentPhotoOperation('http://localhost','mock',query,registry,'',signal),undefined);
+    assert.equal(await currentPhotoOperation('http://localhost','mock',query,registry,'Chinese',signal),undefined);
     let calls=0;
     globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(++calls===1?{kind:'translate',intent:'action',effort:'small',contextScope:'standalone'}:{kind:'vision',effort:'normal',sourceRefs:[image.ref],continuation:false,translateText:false,extractText:false,language:''})}}));
     const recovered=await semanticPlan('http://localhost','mock',query,'','',signal,'',registry);
@@ -124,6 +125,10 @@ test('named homepage binding survives the downstream browser dispatch guard',()=
   assert.throws(()=>validateBrowserArguments('Open Amazon.com or google.com','default-browser',action.target));
   assert.throws(()=>validateBrowserArguments('Open amazon.com.example.org','default-browser',action.target));
   assert.throws(()=>validateBrowserArguments('Open amazon.com and https://example.org','default-browser',action.target));
+  for(const fragment of ['amazon.com/path','amazon.com:8080','amazon.com?q=1','amazon.com#offers','ftp://amazon.com']){
+    assert.equal(browserRequest({operation:'visit',site:'amazon.com',application:''},'Open '+fragment),undefined);
+    assert.throws(()=>validateBrowserArguments('Open '+fragment,'default-browser',action.target));
+  }
   const exact='https://example.org/Path?x=MixedCase#Part';
   assert.doesNotThrow(()=>validateBrowserArguments('Open '+exact,'default-browser',exact));
   assert.throws(()=>validateBrowserArguments('Open '+exact,'default-browser',exact.toLowerCase()));
@@ -143,5 +148,24 @@ test('photo shortcut delegates inconsistent extraction and translation choices',
     assert.equal(plan.language,'Chinese');
     assert.equal(plan.extractText,true);
     assert.equal(plan.translateText,true);
+  }finally{globalThis.fetch=old;}
+});
+
+test('photo translation without a target does not inherit the preferred reply language',async()=>{
+  const request='Please translate this photo';
+  const registry=buildContentRegistry([],{id:'now',role:'user',content:request,attachments:[{filename:'page.jpg',storedPath:'chat-attachments/test/page.jpg',mimeType:'image/jpeg',kind:'image'}]},request);
+  const image=registry.entries.find(e=>e.current&&e.type==='attachment');
+  const old=globalThis.fetch;
+  let calls=0;
+  try{
+    globalThis.fetch=async()=>new Response(JSON.stringify({done:true,message:{content:JSON.stringify(++calls===1
+      ? {kind:'translate',intent:'action',effort:'small',contextScope:'standalone'}
+      : {kind:'translate',effort:'normal',sourceRefs:[image.ref],continuation:false,translateText:true,extractText:false,language:''})}}));
+    await assert.rejects(()=>semanticPlan('http://localhost','mock',request,'','Chinese',signal,'',registry),err=>{
+      assert.ok(err instanceof TranslationClarification);
+      assert.equal(err.pendingPhoto.id,image.id);
+      return true;
+    });
+    assert.equal(calls,2);
   }finally{globalThis.fetch=old;}
 });

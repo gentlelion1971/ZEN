@@ -39,11 +39,15 @@ for(const target of [...homePages.values()]){
 }
 export function boundHomepage(request:string,site?:string):string|undefined {
   if(/https?:\/\//i.test(request)||request.includes('@'))return;
-  const labels=request.toLowerCase().match(/[a-z0-9]+(?:[.-][a-z0-9]+)*/g)??[];
-  const matches=labels.filter(label=>homePages.has(label));
-  if(matches.length!==1||labels.some(label=>label.includes('.')&&label!==matches[0]))return;
-  if(site!==undefined&&site.toLowerCase()!==matches[0])return;
-  return homePages.get(matches[0]);
+  const labels=[...request.toLowerCase().matchAll(/[a-z0-9]+(?:[.-][a-z0-9]+)*/g)];
+  const matches=labels.filter(label=>homePages.has(label[0]));
+  if(matches.length!==1||labels.some(label=>label[0].includes('.')&&label!==matches[0]))return;
+  const match=matches[0], label=match[0], start=match.index!;
+  // A bare hostname with a path, port, query, or fragment is not a
+  // homepage request. Require a complete URL rather than discarding it.
+  if(/[\/:]/.test(request[start-1]??'')||/[\/:?#]/.test(request[start+label.length]??''))return;
+  if(site!==undefined&&site.toLowerCase()!==label)return;
+  return homePages.get(label);
 }
 
 export class UnrequestedBrowser extends Error {

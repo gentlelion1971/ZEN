@@ -127,7 +127,7 @@ export async function resolveBrowserRequest(base:string,model:string,current:str
 // A single current photo needs no generated source ID or permission to
 // consult older messages. Only expose read-only operations to this call.
 export async function currentPhotoOperation(base:string,model:string,current:string,
-  registry:ContentRegistry,preference:string,signal:AbortSignal):Promise<SemanticPlan|undefined>{
+  registry:ContentRegistry,_preference:string,signal:AbortSignal):Promise<SemanticPlan|undefined>{
   const files=registry.entries.filter(e=>e.current&&e.type==='attachment');
   const image=files[0];
   if(files.length!==1||image.attachment?.kind!=='image'||!current.trim()||current.length>1200)return;
@@ -154,7 +154,7 @@ export async function currentPhotoOperation(base:string,model:string,current:str
   // Delegate to scoped planning when the proposed extraction conflicts with
   // a supplied translation destination.
   if(!translate&&(quoted||destination))return;
-  const language=destination||targetLanguageValue(quoted)||(!quoted?targetLanguageValue(preference):undefined);
+  const language=destination||targetLanguageValue(quoted);
   if(translate&&!language){
     if(quoted)return;
     // A provisional shortcut must not create a clarification before the full
@@ -257,7 +257,7 @@ export async function semanticPlan(base:string,model:string,current:string,previ
     if(details.extractText!==undefined&&typeof details.extractText!=='boolean')throw new SourceSelectionError('Invalid extraction choice');
   }
   if(details.kind==='translate'){
-    if(photoTask)details.language=translationArguments(current).language||details.language?.trim()||context.trim();
+    if(photoTask)details.language=translationArguments(current).language||details.language?.trim();
     else if(args.language)details.language=args.language;
     if(!details.language?.trim()){
       const image=priorPhoto??registry?.entries.find(e=>e.current&&e.attachment?.kind==='image');
