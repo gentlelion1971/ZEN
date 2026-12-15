@@ -741,6 +741,22 @@ export function setScheduledJobActive(id: string, active: boolean): void {
   getDb().prepare('UPDATE scheduled_jobs SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
 }
 
+// undefined keeps a manual run independent from the next scheduled run.
+// null completes a one-off job. A failed write rolls back the whole result.
+export function publishScheduledResult(jobId:string,resolveChat:()=>{id:string},title:string,
+  body:string,summary:string,next:string|null|undefined){
+  return getDb().transaction(()=>{
+    const chat=resolveChat();
+    addMessage(chat.id,'assistant',body);
+    addNotification('scheduled-job',title,summary,chat.id);
+    if(next!==undefined){
+      markScheduledJobRun(jobId,next,summary);
+      if(next===null)setScheduledJobActive(jobId,false);
+    }
+    return chat;
+  })();
+}
+
 export function markScheduledJobRun(id: string, nextRunAt: string | null, lastResult: string | null): void {
   getDb()
     .prepare('UPDATE scheduled_jobs SET last_run_at = ?, next_run_at = ?, last_result = ? WHERE id = ?')

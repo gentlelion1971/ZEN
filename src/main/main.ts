@@ -1,4 +1,4 @@
-import {TurnLane} from './turn-lane.js';
+import {ResourceLane,TurnLane} from './turn-lane.js';
 import {browserState,browserControl,closeBrowsers,onBrowserState} from './browser-session.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
@@ -246,6 +246,7 @@ let tray: Tray | null = null;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
 const turnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position));
+const mailboxLane=new ResourceLane(2);
 let moving=false;
 const abortControllers = new Map<string, AbortController>();
 
@@ -1148,14 +1149,15 @@ async function triageMail(items: ScanItem[]): Promise<UrgentItem[] | null> {
   let model: string;
   try {
     const resolved = resolveSelectedModel();
-    if (resolved.entry.kind !== 'local') return null;
+    if (resolved.entry.kind !== 'local'||!localBase(ollamaBaseUrl())) return null;
     model = resolved.ollamaTag ?? DEFAULT_MODEL;
+    if(/cloud/i.test(model))return null;
   } catch {
     return null;
   }
   try {
     const { content } = await ollamaChatStream({
-      model,
+      model,signal:AbortSignal.timeout(45000),
       messages: [
         { role: 'system', content: 'You triage unread email. Reply with JSON only.' },
         { role: 'user', content: buildTriagePrompt(items) },
@@ -1169,6 +1171,24 @@ async function triageMail(items: ScanItem[]): Promise<UrgentItem[] | null> {
 }
 
 async function runScheduledJob(job: ScheduledJobRow, opts: { markRun?: boolean } = {}): Promise<void> {
+  const manual=opts.markRun===false;
+  const current=()=>{
+    if(appQuitting||moving)return false;
+    const row=store.listScheduledJobs().find(j=>j.id===job.id);
+    return !!row && row.config===job.config && row.schedule===job.schedule &&
+      (manual||!!row.active&&row.nextRunAt===job.nextRunAt);
+  };
+  const outcome=await mailboxLane.submit(job.id,async()=>{
+    if(!current()){
+      if(manual)throw Error('The job is unavailable or ZEN is moving data.');
+      return;
+    }
+    await executeMailboxJob(job,manual,current);
+  });
+  if(manual&&outcome!=='finished')throw Error(outcome==='duplicate'?'This job is already running.':'The job queue is full.');
+}
+
+async function executeMailboxJob(job:ScheduledJobRow,manual:boolean,current:()=>boolean){
   const startedAt = new Date();
   const scheduledAt = job.nextRunAt ? new Date(job.nextRunAt) : null;
   const lateMs = scheduledAt ? startedAt.getTime() - scheduledAt.getTime() : 0;
@@ -1185,8 +1205,11 @@ async function runScheduledJob(job: ScheduledJobRow, opts: { markRun?: boolean }
     const result = await runMailboxScan(
       {
         listAccounts: () => emailService.listAccounts(),
-        listUnread: (accountId, limit) => emailService.listUnread(accountId, limit),
-        triage: (items) => triageMail(items),
+        listUnread: (accountId,limit)=>mailboxLane.read(accountId,async()=>{
+          if(!current())throw Error('Mailbox job cancelled.');
+          return emailService.listUnread(accountId,limit);
+        }),
+        triage: (items) => turnLane.withModel(async()=>current()?triageMail(items):null),
       },
       { accountId: config.accountId ?? undefined, since },
     );
@@ -1209,26 +1232,15 @@ async function runScheduledJob(job: ScheduledJobRow, opts: { markRun?: boolean }
     shortResult = `Scan failed: ${message}`;
     logSetup(`Scheduled job "${job.name}" failed: ${message}`);
   }
-  const chat = getOrCreateScheduledJobsChat();
-  store.addMessage(chat.id, 'assistant', body);
-  store.addNotification('scheduled-job', title, shortResult, chat.id);
-  sendToRenderer('agent:notify', title, shortResult);
-  // Reload the message list when the jobs chat is open.
-  sendToRenderer('agent:done', chat.id);
-  if (Notification.isSupported()) {
-    new Notification({ title, body: shortResult }).show();
-  }
-  if (opts.markRun !== false) {
-    const schedule = parseScheduleObject(job.schedule);
-    const next = schedule ? nextRunAfter(schedule, startedAt) : null;
-    if (next) {
-      store.markScheduledJobRun(job.id, next.toISOString(), shortResult);
-    } else {
-      // One-off job: done after this run.
-      store.markScheduledJobRun(job.id, null, shortResult);
-      store.setScheduledJobActive(job.id, false);
-    }
-  }
+  if(!current())return;
+  const schedule=parseScheduleObject(job.schedule);
+  const next=schedule?nextRunAfter(schedule,startedAt):null;
+  const chat=store.publishScheduledResult(job.id,getOrCreateScheduledJobsChat,title,body,shortResult,
+    manual?undefined:next?.toISOString()??null);
+  // Notify only after the message and schedule are durably committed.
+  sendToRenderer('agent:notify',title,shortResult);
+  sendToRenderer('agent:done',chat.id);
+  if(Notification.isSupported())new Notification({title,body:shortResult}).show();
 }
 
 // Activity traces (v0.2.24): per-turn record of how ZEN solved a
@@ -1565,13 +1577,13 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('data:move', async (_e, target: string) => {
-    if(moving||turnLane.depth)return {ok:false,error:'Wait for active work to finish before moving data.'};
+    if(moving||turnLane.depth||mailboxLane.depth)return {ok:false,error:'Wait for active work to finish before moving data.'};
     moving=true;
     try{return await performDataMove(target);}finally{moving=false;}
   });
 
   ipcMain.handle('data:choose-resource-drive',async()=>{
-    if(process.platform!=='win32'||moving||turnLane.depth||imageSetupPromise)
+    if(process.platform!=='win32'||moving||turnLane.depth||mailboxLane.depth||imageSetupPromise)
       throw Error('Wait for active work to finish before changing drives.');
     moving=true;
     try{
@@ -1591,7 +1603,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('data:separate-models',async()=>{
     const {root,legacy}=resourceInfo();
-    if(!root || moving || turnLane.depth || imageSetupPromise)
+    if(!root || moving || turnLane.depth || mailboxLane.depth || imageSetupPromise)
       throw Error('A verified resource drive and an idle ZEN session are required.');
     moving=true;
     try {
@@ -3832,7 +3844,7 @@ function startMaintenanceListener(): void {
   const requestPath=path.join(app.getAppPath(),'.zen-maintenance','quit-request.json');
   maintenanceTimer=setInterval(()=>{
     try {
-      if(appQuitting||mainWindow?.isVisible()||turnLane.depth||pendingConfirmations.size||scheduler?.isBusy()||voiceSidecar.isBusy()||imageSetupPromise)return;
+      if(appQuitting||mainWindow?.isVisible()||turnLane.depth||mailboxLane.depth||pendingConfirmations.size||scheduler?.isBusy()||voiceSidecar.isBusy()||imageSetupPromise)return;
       const stat=fs.lstatSync(requestPath);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024)return;
       const req=JSON.parse(fs.readFileSync(requestPath,'utf8')) as {nonce?:string;pid?:number;createdAt?:number};
       if(typeof req.nonce!=='string'||!/^[a-f0-9-]{36}$/i.test(req.nonce)||typeof req.pid!=='number'||!Number.isSafeInteger(req.pid)||req.pid<1||typeof req.createdAt!=='number'||Date.now()-req.createdAt>30000||req.createdAt>Date.now()+1000)return;
@@ -4002,6 +4014,7 @@ if (ownsProfile) void app.whenReady().then(async () => {
   }
   scheduler = new Scheduler({
     notify: (title, body) => sendToRenderer('agent:notify', title, body),
+    mailboxLane,
     runScheduledJob: (job) => runScheduledJob(job),
   });
   scheduler.start();

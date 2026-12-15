@@ -10,6 +10,7 @@ import { browserService } from './tools/browser.js';
 import { cleanupAttachments } from './tools/attachments.js';
 
 export interface SchedulerDeps {
+  mailboxLane?:import('./turn-lane.js').ResourceLane;
   notify: (title: string, body: string) => void;
   /** Run one due scheduled job (v0.2.28). Injected by the main process —
    *  the runner posts the result to a chat and sends a desktop
@@ -128,7 +129,8 @@ export class Scheduler {
     const lastSeen = store.getSetting(seenKey, '');
     // listInbox + client-side filters: the inbox search is plain-text only,
     // so sender/keyword filtering is done here.
-    const messages = await emailService.listInbox(accountId, 30);
+    const read=()=>emailService.listInbox(accountId,30);
+    const messages=this.deps.mailboxLane?await this.deps.mailboxLane.read(accountId,read):await read();
     let fresh = messages.filter((m) => new Date(m.date).getTime() > Date.now() - sinceMinutes * 60_000);
     if (from) {
       const f = from.toLowerCase();

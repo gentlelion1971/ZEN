@@ -19,6 +19,12 @@ export class TurnLane {
     }catch{/* Renderer shutdown cannot affect execution ownership. */}
   }
   get depth(){return this.run.activeCount+this.run.pendingCount;}
+  // Background workers share the same conservative model budget as chat.
+  // Saturation returns control to the worker's non-model fallback.
+  async withModel<T>(execute:()=>Promise<T>):Promise<T|null>{
+    if(this.depth>=20)return null;
+    return this.run(execute);
+  }
   cancel(chat:string){this.waiting.get(chat)?.abort();}
   stop(){for(const controller of this.waiting.values())controller.abort();}
   canSubmit(chat:string){return this.active!==chat&&!this.waiting.has(chat)&&this.depth<20;}
@@ -47,6 +53,38 @@ export class TurnLane {
     } finally {
       clearTimeout(timer);
       if(this.waiting.get(chat)===controller){this.waiting.delete(chat);this.changed(chat);}
+    }
+  }
+}
+
+// Bound independent I/O without holding an inference slot. Queue on the
+// specific resource first so blocked siblings cannot occupy the whole pool.
+export class ResourceLane {
+  private readonly pool: ReturnType<typeof pLimit>;
+  private readonly owners=new Set<string>();
+  private readonly resources=new Map<string,ReturnType<typeof pLimit>>();
+  constructor(concurrency:number,private readonly capacity=20){
+    this.pool=pLimit(concurrency);
+  }
+  get depth(){return this.owners.size;}
+  async submit(owner:string,execute:()=>Promise<void>){
+    if(this.owners.has(owner))return 'duplicate';
+    if(this.depth>=this.capacity)return 'full';
+    this.owners.add(owner);
+    try{
+      await execute();
+      return 'finished';
+    }finally{
+      this.owners.delete(owner);
+    }
+  }
+  async read<T>(key:string,execute:()=>Promise<T>):Promise<T>{
+    const lane=this.resources.get(key)??pLimit(1);
+    this.resources.set(key,lane);
+    try{
+      return await lane(()=>this.pool(execute));
+    }finally{
+      if(!lane.activeCount&&!lane.pendingCount&&this.resources.get(key)===lane)this.resources.delete(key);
     }
   }
 }
