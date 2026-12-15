@@ -1,13 +1,14 @@
 import {followUpPayload,followUpRules} from './context-manager.js';
 import {unityAnswer} from './unity-answer.js';
 import {browserIdentity} from './browser-launch.js';
-import {parseNativeAction} from './native-action.js';
+import {browserRequest,browserRequestSchema,parseNativeAction,type NativeAction} from './native-action.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {localBase, fastResponse, warmFastModel, type FastIdentity, type FastResponse} from './fast-response.js';
 import {processDiagnostics} from './background-process.js';
 
 type Exchange = {id?:string;role:string;content:string}[];
 export interface LocalTurn {
+  allowBrowser?:boolean;
   adjacent?:Exchange;
   candidates?:()=>Exchange[];
   base:string; resident?:string; identity:FastIdentity; text:string; language:string;
@@ -18,7 +19,7 @@ export interface LocalTurn {
 
 type Move = {name:'computer_mouse_move';x:number;y:number};
 type Navigate = {name:'computer_open';target:string;application?:string};
-type LocalResult = FastResponse & {recallIds?:string[];picture?:boolean;math?:boolean;recent?:boolean;searched?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
+type LocalResult = FastResponse & {browser?:NativeAction;recallIds?:string[];picture?:boolean;math?:boolean;recent?:boolean;searched?:boolean;navigate?:Navigate;move?:Move; denied?:boolean};
 const moveSchema={type:'object',required:['name','x','y','request'],additionalProperties:false,
   properties:{name:{enum:['computer_mouse_move']},x:{type:'integer'},y:{type:'integer'},request:{type:'string'}}};
 
@@ -161,6 +162,9 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
       const website=/https?:\/\//i.test(text);
       const coordinates=/[+-]?\d+\s*[,，]\s*[+-]?\d+/.test(text);
       let visual='';
+      let browser:NativeAction|undefined;
+      const offerBrowser=input.allowBrowser&&!website&&!coordinates&&text.length<=240;
+
       let proposed=false, move:Move|undefined, navigate:Navigate|undefined;
       const result=await fastResponse(base,selected,text,language,signal,fetcher,identity,warm?.contextLength??8192,{
         adjacent:input.adjacent,
@@ -168,11 +172,19 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
         recent:input.recent?()=>{recent=true;}:undefined,
         schema:website?navigateSchema:coordinates?moveSchema:undefined,
         visual:mode=>{visual=mode;},
-        instruction:' ZEN can draw pictures. For a request to create a picture, including polite questions like "can you draw a picture of a cat?", choose image_generate, never a text description or refusal. For roots of unity x^n=1 use unity_roots to solve, unity_diagram for a requested diagram including a follow-up. For other explanatory diagrams use a mermaid fenced block. Formatting feedback is conversation. Never choose a picture for plain math, quoted examples, negations or general capability questions.'+(website
+        browser:offerBrowser?{
+          schema:browserRequestSchema,
+          propose:value=>{
+            if(!value||typeof value!=='object'||Object.keys(value).length!==3)return;
+            try{browser=browserRequest(value,text);}catch{/* defer ambiguous targets */}
+          }
+        }:undefined,
+        instruction:(offerBrowser?' For a direct single request to launch a browser or visit a named homepage use mode browser with browser {operation:launch or visit,site:exact brand or empty,application:explicit browser or empty}. Use only the latest request. Never use for negations, questions about capabilities, quoted examples, searches or extra steps.':'')+' ZEN can draw pictures. For a request to create a picture, including polite questions like "can you draw a picture of a cat?", choose image_generate, never a text description or refusal. For roots of unity x^n=1 use unity_roots to solve, unity_diagram for a requested diagram including a follow-up. For other explanatory diagrams use a mermaid fenced block. Formatting feedback is conversation. Never choose a picture for plain math, quoted examples, negations or general capability questions.'+(website
           ? ' Use mode call with call {name:"computer_open",application?} only for an explicit command to open one literal HTTP(S) URL. The host binds the URL directly from the request. Include application only for a named browser, copied exactly. Never call for questions, quotations, examples, negation, ambiguity or multiple steps. Otherwise omit call.'
           : coordinates ? ' Use mode call with call {name:"computer_mouse_move",x,y,request} only for a direct, explicit command to move the pointer to a single absolute x,y pair. Copy request verbatim. Never call for examples, negation, questions, relative moves, multiple steps or ambiguity. Omit call for all other modes.':''),
         propose:value=>{proposed=true;if(website)navigate=validateNavigation(value,text);else move=validateMove(value,text);},
       });
+      if(browser)return {kind:'completed',value:{model:selected,browser,answer:'',elapsedMs:Math.round(performance.now()-started)}};
       if(visual==='image_generate')return {kind:'completed',value:{model:selected,picture:true,answer:'',elapsedMs:Math.round(performance.now()-started)}};
       if(visual==='unity_roots'||visual==='unity_diagram'){
         const answer=unityAnswer(text,visual==='unity_diagram',input.recent);

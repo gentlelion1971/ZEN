@@ -2494,6 +2494,7 @@ async function executeChatSend(
     const direct = await localTurn({
       base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
       text,language:conversationLanguage,signal:controller.signal,
+      allowBrowser:process.platform==='win32'&&permissions.canRunBrowser&&permissions.canBrowseWeb,
       adjacent, candidates:()=>recallCandidates(historyForSearch()),
       search:priorMessages.length>4 ? query=>searchExchanges(historyForSearch(),query) : undefined,
       recent:priorMessages.length && !priorMessages.slice(-4).some(m=>m.attachments.length)
@@ -2502,6 +2503,9 @@ async function executeChatSend(
     if(controller.signal.aborted){abortControllers.delete(chatId);sendToRenderer('agent:done',chatId);return;}
     if(direct?.picture){
       directPlan={kind:'image',intent:'action',effort:'small',contextScope:'standalone',plannerModel:direct.model};
+    } else if(direct?.browser){
+      directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',
+        requiredEffects:[direct.browser.target?'navigate':'launch'],nativeAction:direct.browser,plannerModel:direct.model};
     } else if(direct?.move || direct?.navigate){
       directPlan={kind:'computer',intent:'action',effort:'small',contextScope:'standalone',requiredEffects:direct.navigate?['navigate']:['move'],
         nativeAction:direct.navigate ?? direct.move,plannerModel:direct.model};
@@ -2514,7 +2518,7 @@ async function executeChatSend(
         if (direct.diagnostics) trace=traceAddTool(trace,{name:'computer_process_diagnostics',ok:true,ts:Date.now(),durationMs:0});
         trace=traceFinish(traceSetAnswerSource(trace,direct.math || direct.identity || direct.diagnostics || direct.denied?'deterministic':'model'),'done');
         logSetup(`Turn completed (${userMessage.id}); model ${direct.model}; elapsed ${Date.now()-turnStartedAt} ms`);
-        const priorChat=direct.recent && !direct.searched && !direct.denied
+        const priorChat=(direct.recent||direct.linkedReply) && !direct.searched && !direct.denied
           ? linkedChat(conversationRows(),previousTask)?.task : undefined;
         const directTask=taskForPlan(priorChat,{kind:'chat',continuation:!!priorChat},userMessage,[]);
         if(direct.recallIds?.length)directTask.recallIds=direct.recallIds;
@@ -2526,7 +2530,8 @@ async function executeChatSend(
       return;
     }
   }
-  const allPriorMessages=historyForSearch();
+  // Validated standalone native operations have no historical operands.
+  const allPriorMessages=directPlan?.nativeAction?[]:historyForSearch();
   const registry = buildContentRegistry(allPriorMessages,{...userMessage,attachments:savedAttachments},text,previousTask);
   if(source==='local'&&!hasCurrentAttachment&&!directPlan){
     directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
