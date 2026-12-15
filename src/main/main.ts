@@ -245,7 +245,7 @@ let appQuitting = false;
 let tray: Tray | null = null;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
-const turnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position));
+const turnLane:TurnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position,turnLane.requestId(chat)));
 const mailboxLane=new ResourceLane(2);
 let moving=false;
 const abortControllers = new Map<string, AbortController>();
@@ -1736,7 +1736,9 @@ function registerIpc(): void {
   // Activity traces (v0.2.24): persisted per-turn traces for one chat,
   // oldest first, with each turn's downloads attached.
   ipcMain.handle('trace:list', (_e, chatId: string) => getTraceStore().tracesForChat(chatId));
-  ipcMain.handle('chat:position',(_e,chat:string)=>turnLane.position(chat));
+  ipcMain.handle('chat:position',(_e,chat:string)=>({position:turnLane.position(chat),id:turnLane.requestId(chat)}));
+  ipcMain.handle('chat:pauseQueued',(_e,chat:string,id:string,paused:boolean)=>
+    typeof id==='string'&&typeof paused==='boolean'&&turnLane.setPaused(chat,id,paused));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
     turnLane.cancel(chatId);
     closeBrowsers(chatId);
@@ -2399,7 +2401,7 @@ async function handleChatSend(
       abortControllers.delete(chatId);
       store.finishSubmission(userMessage.id);
     }
-  },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'));
+  },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
   if(outcome!=='finished'){
     store.stopQueuedSubmission(chatId,userMessage.id);
     sendToRenderer('agent:done',chatId);
