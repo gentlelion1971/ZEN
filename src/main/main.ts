@@ -2308,7 +2308,7 @@ const photoTranslationHasTargetScript=(target:string,source:string,result:string
   const words=source.match(/[A-Za-z]{2,}/g)??[];
   return words.length<3||/\p{Script=Han}/u.test(result);
 };
-import { resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
+import { currentPhotoOperation, resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 let startupProbe: AbortController | undefined;
@@ -2565,6 +2565,11 @@ async function executeChatSend(
     skillModel = candidates[0] ?? model;
     const context = conversationLanguage;
     const timeout = () => AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]);
+    if(!directPlan && canRecover && candidates.length && hasCurrentAttachment &&
+       store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
+      directPlan=await currentPhotoOperation(ollamaBaseUrl(),skillModel,text,registry,context,timeout());
+      if(directPlan)planningLog.push('Bound the current photo to a read-only text operation.');
+    }
     semantic = directPlan ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});

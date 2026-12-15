@@ -112,6 +112,39 @@ export async function resolveBrowserRequest(base:string,model:string,current:str
    return browserRequest(JSON.parse(raw),current);
 }
 
+// A single current photo needs no generated source ID or permission to
+// consult older messages. Only expose read-only operations to this call.
+export async function currentPhotoOperation(base:string,model:string,current:string,
+  registry:ContentRegistry,preference:string,signal:AbortSignal):Promise<SemanticPlan|undefined>{
+  const files=registry.entries.filter(e=>e.current&&e.type==='attachment');
+  const image=files[0];
+  if(files.length!==1||image.attachment?.kind!=='image'||!current.trim()||current.length>1200)return;
+  const format={type:'object',additionalProperties:false,required:['operation','language'],
+    properties:{operation:{enum:['extract','translate','extract_and_translate','delegate']},
+      language:{type:'string',maxLength:64}}};
+  const raw=await ask(base,model,
+    'One photo is attached. Select the requested text operation. Use extract_and_translate when both transcription and translation are requested. Use translate for translation alone and extract for verbatim transcription alone. Copy the exact target language phrase from the request, or leave language empty if unspecified. Delegate other requests, questions about capabilities, negation, quoted examples, ambiguous sources, references needing history and additional tasks.',
+    JSON.stringify({request:current}),format,signal);
+  signal.throwIfAborted();
+  const choice=JSON.parse(raw);
+  if(!choice||Object.keys(choice).length!==2||typeof choice.language!=='string'||
+    !['extract','translate','extract_and_translate'].includes(choice.operation))return;
+  const extractText=choice.operation!=='translate';
+  const destination=translationArguments(current).language;
+  const quoted=choice.language.trim();
+  if(quoted&&!current.toLowerCase().includes(quoted.toLowerCase()))return;
+  const translate=choice.operation!=='extract'||!!destination;
+  if(!translate&&quoted)return;
+  const language=destination||targetLanguageValue(quoted)||(!quoted?targetLanguageValue(preference):undefined);
+  if(translate&&!language){
+    if(quoted)return;
+    throw new TranslationClarification('Which language should I translate the text into?',{id:image.id,extractText});
+  }
+  return {kind:translate?'translate':'file',intent:'action',effort:'small',contextScope:'standalone',
+    sourceMode:'single',sourceRefs:[image.ref],extractText,translateText:translate,
+    language:translate?language:undefined,plannerModel:model};
+}
+
 export async function semanticPlan(base:string,model:string,current:string,previous:string,context:string,signal:AbortSignal,feedback='',registry?:ContentRegistry,activeTask?:ActiveTask,history:ContentMessage[]=[],resultFeedback='',adjacent?:{role:string;content:string}[]):Promise<SemanticPlan>{
  const currentPreview=preview(sourceLines(current));
 
