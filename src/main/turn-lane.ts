@@ -1,130 +1,140 @@
-import pLimit from 'p-limit';
+import { ResourceRuntime, sharedResourceRuntime } from './resource-runtime.js';
 
-// Only turns using the process-wide execution callbacks enter this lane.
-// Cancelling a running job must not free its slot until cleanup settles.
+let laneSequence=0;
+type Control = {id:string; paused:boolean; controller:AbortController; change:(paused:boolean)=>void};
+// Legacy callbacks and commits still share one exclusive model/media slot.
 export class TurnLane {
-  private readonly run=pLimit(1);
-  private readonly waiting=new Map<string,AbortController>();
-  private active?:string;
-  private held=0;
-  private controls=new Map<string,{id:string;paused:boolean;change:(paused:boolean)=>void}>();
-  requestId(chat:string){return this.controls.get(chat)?.id;}
+  private readonly waiting = new Map<string,Control>();
+  private active?: {chat:string; controller:AbortController};
+  private readonly background = new Set<AbortController>();
+  private sequence = 0;
+  private readonly laneId=++laneSequence;
+  private closed = false;
+  constructor(private readonly publish:(chat:string,position:number|null)=>void=()=>{}, private readonly runtime?:ResourceRuntime){}
+  get resourceRuntime(){return this.runtime ?? sharedResourceRuntime();}
+  requestId(chat:string){return this.waiting.get(chat)?.id;}
   setPaused(chat:string,id:string,paused:boolean){
-    const control=this.controls.get(chat);
-    if(!control||control.id!==id||!this.waiting.has(chat)||control.paused===paused)return false;
-    control.change(paused);
-    this.changed(chat);
-    return true;
+    const control=this.waiting.get(chat);
+    if(!control||control.id!==id||control.paused===paused||control.controller.signal.aborted)return false;
+    control.change(paused); this.changed(chat); return true;
   }
-  constructor(private readonly publish:(chat:string,position:number|null)=>void=()=>{}){}
   position(chat:string){
-    if(this.active===chat)return 0;
-    if(this.controls.get(chat)?.paused)return -1;
-    const index=[...this.waiting.keys()].filter(id=>!this.controls.get(id)?.paused).indexOf(chat);
+    if(this.active?.chat===chat)return 0;
+    if(this.waiting.get(chat)?.paused)return -1;
+    const index=[...this.waiting].filter(([,c])=>!c.paused).findIndex(([id])=>id===chat);
     return index<0?null:index+1;
   }
   private changed(chat:string){
-    try{
-      this.publish(chat,this.position(chat));
-      for(const id of this.waiting.keys())if(id!==chat)this.publish(id,this.position(id));
-    }catch{/* Renderer shutdown cannot affect execution ownership. */}
+    try{this.publish(chat,this.position(chat));for(const id of this.waiting.keys())if(id!==chat)this.publish(id,this.position(id));}
+    catch{/* Renderer shutdown cannot affect ownership. */}
   }
-  get depth(){return this.run.activeCount+this.run.pendingCount+this.held;}
-  // Background workers share the same conservative model budget as chat.
-  // Saturation returns control to the worker's non-model fallback.
-  async withModel<T>(execute:()=>Promise<T>):Promise<T|null>{
-    if(this.depth>=20)return null;
-    return this.run(execute);
+  get depth(){return this.waiting.size+Number(!!this.active)+this.background.size;}
+  async withModel<T>(execute:(signal:AbortSignal)=>Promise<T>,signal?:AbortSignal):Promise<T|null>{
+    if(this.closed||this.depth>=20||signal?.aborted)return null;
+    const controller=new AbortController();this.background.add(controller);
+    const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+    let started=false;
+    try{return await this.resourceRuntime.run({owner:'triage:'+this.laneId+':'+ ++this.sequence,kind:'model',priority:'background',signal:combined},s=>{started=true;return execute(s);});}
+    catch(error){if(!started&&(combined.aborted||this.resourceRuntime.closed||(error instanceof Error&&error.message==='Resource queue full')))return null;throw error;}
+    finally{this.background.delete(controller);}
   }
-  cancel(chat:string){this.waiting.get(chat)?.abort();}
-  stop(){for(const controller of this.waiting.values())controller.abort();}
-  canSubmit(chat:string){return this.active!==chat&&!this.waiting.has(chat)&&this.depth<20;}
-  async submit(chat:string,execute:()=>Promise<void>,onWaiting:()=>void,id=chat){
+  cancel(chat:string){this.waiting.get(chat)?.controller.abort();if(this.active?.chat===chat)this.active.controller.abort();}
+  stop(){this.closed=true;for(const c of this.waiting.values())c.controller.abort();this.active?.controller.abort();for(const c of this.background)c.abort();}
+  canSubmit(chat:string){return !this.closed&&this.active?.chat!==chat&&!this.waiting.has(chat)&&this.depth<20;}
+  async submit(chat:string,execute:(signal:AbortSignal)=>Promise<void>,onWaiting:()=>void,id=chat){
     if(!this.canSubmit(chat))return 'full';
     const controller=new AbortController();
-    this.waiting.set(chat,controller);
     let remaining=120_000,start=performance.now();
     let timer=setTimeout(()=>controller.abort(),remaining);
-    let wake:(()=>void)|undefined;
-    const control={id,paused:false,change:(paused:boolean)=>{
+    let attempt:AbortController|undefined,wake:(()=>void)|undefined;
+    const control:Control={id,controller,paused:false,change:paused=>{
       control.paused=paused;
-      if(paused){
-        clearTimeout(timer);
-        remaining=Math.max(0,remaining-(performance.now()-start));
-      }else{
-        start=performance.now();
-        timer=setTimeout(()=>controller.abort(),remaining);
-        wake?.();
-      }
+      if(paused){clearTimeout(timer);remaining=Math.max(0,remaining-(performance.now()-start));attempt?.abort();}
+      else{start=performance.now();timer=setTimeout(()=>controller.abort(),remaining);wake?.();}
     }};
-    this.controls.set(chat,control);
-    let work:(()=>Promise<void>)|undefined=execute;
-    try {
-      if(this.depth){this.changed(chat);onWaiting();}
-      const cancelled=new Promise<'cancelled'>(resolve=>{
-        controller.signal.addEventListener('abort',()=>{work=undefined;resolve('cancelled');},{once:true});
-      });
-      // Wait outside p-limit so a paused request never owns the model.
-      while(true){
-        const pending=this.run(async()=>{
-          if(!work||controller.signal.aborted)return 'cancelled' as const;
-          if(control.paused)return 'held' as const;
-          clearTimeout(timer);
-          this.waiting.delete(chat);
-          this.controls.delete(chat);
-          this.active=chat;
-          this.changed(chat);
-          try{await work();}
-          finally{this.active=undefined;this.changed(chat);}
-          return 'finished' as const;
-        });
-        const result=await Promise.race([pending,cancelled]);
-        if(result!=='held')return result;
-        if(control.paused){
-          this.held++;
-          try{await Promise.race([new Promise<void>(resolve=>{wake=resolve;}),cancelled]);}
-          finally{this.held--;wake=undefined;}
-        }
-        if(controller.signal.aborted)return 'cancelled';
-        this.waiting.delete(chat);
-        this.waiting.set(chat,controller);
-        this.changed(chat);
+    this.waiting.set(chat,control);
+    const onAbort=()=>wake?.();controller.signal.addEventListener('abort',onAbort);
+    try{
+      this.changed(chat);
+      if(this.depth>1||this.resourceRuntime.snapshot().active||this.resourceRuntime.snapshot().queued)onWaiting();
+      while(!controller.signal.aborted){
+        if(control.paused){await new Promise<void>(resolve=>{wake=resolve;});wake=undefined;continue;}
+        attempt=new AbortController();
+        const signal=AbortSignal.any([controller.signal,attempt.signal]);
+        let started=false;
+        try{
+          await this.resourceRuntime.run({owner:'turn:'+chat,kind:'model',priority:'interactive',signal},async s=>{
+            s.throwIfAborted();started=true;clearTimeout(timer);
+            this.waiting.delete(chat);this.active={chat,controller};this.changed(chat);
+            try{await execute(s);}finally{this.active=undefined;this.changed(chat);}
+          });
+          return 'finished';
+        }catch(error){
+          if(started)throw error;
+          if(controller.signal.aborted||this.resourceRuntime.closed)return 'cancelled';
+          if(attempt.signal.aborted)continue;
+          if(error instanceof RangeError||error instanceof Error&&error.message==='Resource queue full')return 'full';
+          throw error;
+        }finally{attempt=undefined;}
       }
-    } finally {
-      clearTimeout(timer);
-      if(this.waiting.get(chat)===controller){this.controls.delete(chat);this.waiting.delete(chat);this.changed(chat);}
+      return 'cancelled';
+    }finally{
+      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);
+      if(this.waiting.get(chat)===control){this.waiting.delete(chat);this.changed(chat);}
     }
   }
 }
 
-// Bound independent I/O without holding an inference slot. Queue on the
-// specific resource first so blocked siblings cannot occupy the whole pool.
+type ReadJob={key:string;signal:AbortSignal;start:()=>void;abort:()=>void};
+// Logical mailbox jobs do not hold resources across read -> model phases.
+// Read keys serialize access to a mailbox without occupying a global I/O slot
+// while waiting for the same key. Only actual reads acquire an I/O lease.
 export class ResourceLane {
-  private readonly pool: ReturnType<typeof pLimit>;
   private readonly owners=new Set<string>();
-  private readonly resources=new Map<string,ReturnType<typeof pLimit>>();
-  constructor(concurrency:number,private readonly capacity=20){
-    this.pool=pLimit(concurrency);
+  private readonly activeKeys=new Set<string>();
+  private readonly queue:ReadJob[]=[];
+  private readonly closing=new AbortController();
+  private readonly jobs=new Set<Promise<unknown>>();
+  private sequence=0;
+  private readonly laneId=++laneSequence;
+  constructor(private readonly concurrency:number,private readonly capacity=20,private readonly runtime?:ResourceRuntime){
+    if(!Number.isSafeInteger(concurrency)||concurrency<1||!Number.isSafeInteger(capacity)||capacity<1)throw RangeError('Invalid I/O lane limits');
   }
-  get depth(){return this.owners.size;}
-  async submit(owner:string,execute:()=>Promise<void>){
+  get resourceRuntime(){return this.runtime??sharedResourceRuntime();}
+  get depth(){return this.owners.size+this.activeKeys.size+this.queue.length;}
+  async submit(owner:string,execute:(signal:AbortSignal)=>Promise<void>){
     if(this.owners.has(owner))return 'duplicate';
-    if(this.depth>=this.capacity)return 'full';
+    if(this.closing.signal.aborted||this.owners.size>=this.capacity)return 'full';
     this.owners.add(owner);
-    try{
-      await execute();
-      return 'finished';
-    }finally{
-      this.owners.delete(owner);
+    const job=Promise.resolve().then(()=>{this.closing.signal.throwIfAborted();return execute(this.closing.signal);});
+    this.jobs.add(job);
+    try{await job;return 'finished';}finally{this.owners.delete(owner);this.jobs.delete(job);}
+  }
+  async read<T>(key:string,execute:(signal:AbortSignal)=>Promise<T>,external?:AbortSignal):Promise<T>{
+    this.resourceRuntime.assertUnleased();
+    const signal=external?AbortSignal.any([external,this.closing.signal]):this.closing.signal;
+    signal.throwIfAborted();
+    if(this.queue.length+this.activeKeys.size>=this.capacity)throw Error('I/O queue full');
+    const job=new Promise<T>((resolve,reject)=>{
+      const entry:ReadJob={key,signal,start:()=>{
+        signal.removeEventListener('abort',entry.abort);this.activeKeys.add(key);
+        void this.resourceRuntime.run({owner:'mail-read:'+this.laneId+':'+ ++this.sequence,kind:'io',priority:'background',signal},execute)
+          .then(value=>{this.activeKeys.delete(key);this.drain();resolve(value);},error=>{this.activeKeys.delete(key);this.drain();reject(error);});
+      },abort:()=>{
+        const i=this.queue.indexOf(entry);if(i<0)return;
+        this.queue.splice(i,1);signal.removeEventListener('abort',entry.abort);reject(signal.reason);this.drain();
+      }};
+      this.queue.push(entry);signal.addEventListener('abort',entry.abort,{once:true});this.drain();
+    });
+    this.jobs.add(job);
+    try{return await job;}finally{this.jobs.delete(job);}
+  }
+  private drain(){
+    while(!this.closing.signal.aborted&&this.activeKeys.size<this.concurrency){
+      const i=this.queue.findIndex(e=>!this.activeKeys.has(e.key));if(i<0)return;
+      this.queue.splice(i,1)[0].start();
     }
   }
-  async read<T>(key:string,execute:()=>Promise<T>):Promise<T>{
-    const lane=this.resources.get(key)??pLimit(1);
-    this.resources.set(key,lane);
-    try{
-      return await lane(()=>this.pool(execute));
-    }finally{
-      if(!lane.activeCount&&!lane.pendingCount&&this.resources.get(key)===lane)this.resources.delete(key);
-    }
-  }
+  stop(){this.closing.abort();}
+  async shutdown(){this.stop();await Promise.allSettled([...this.jobs]);}
 }
