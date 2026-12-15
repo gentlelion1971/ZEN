@@ -1,5 +1,19 @@
 # ZEN development checkpoint
 
+## Windows Agent Kernel and context · 2026-12-15
+
+Draft PR #1 on feature/zen-integrated-preview, continuing from 43a4c0b.
+
+- ea0a225 coordinates mailbox reads and shared model use. Scheduled output, alert and schedule advancement commit together.
+- f6d7e34 checks local action receipts in the DeepSeek turn loop, bounds recovery after premature completion and stops dependent actions on uncertain outcomes.
+- 452b0fd reuses OpenClaw tokenization for chat retrieval. Matching excerpts survive linked questions using message IDs and offsets.
+- cf79add lets standalone requests reach local routing after an empty computer turn. Partial actions stay on the planner path.
+
+Main/preload build passed. 102 existing checks passed. Temporary probes exercised 20 scheduled jobs, SQLite rollback and restart, seven action sequences, simulated browser dispatch and six middle-passage queries. No new regression files.
+
+Next verify packaged Windows Qwen browser launch and navigation after failed discovery, then photo translation follow-ups, microphone compatibility and live mailbox scheduling. Real Windows execution and model accuracy remain unverified. No release or manual build triggered.
+
+
 ## Windows single-photo delegation — ec24502
 
 On feature/zen-integrated-preview, explicit single-photo extraction and translation can now bind the current attachment in one local planning inference. Other operations delegate to existing planning. Main/preload build and 34 targeted checks passed. A temporary simulated provider probe verified current vs previous photo, both outputs, missing language, unsupported proposal and delegation. Live Windows Qwen remains unverified. Next continue migrating specialist operations and measure real multi-turn latency.
