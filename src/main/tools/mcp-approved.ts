@@ -79,6 +79,11 @@ export function bindApprovedMcpTool(grant: McpGrant, session: McpSession, timeou
         const invocation = session.callTool({ name: remoteName, arguments: { ...validated } }, signal);
         const raw = await Promise.race([interrupted, invocation]);
         signal.throwIfAborted();
+        // Revocation during dispatch cannot undo a remote effect, but must not
+        // expose its result to a now-unauthorized task. Never replay that call.
+        if (ctx.projectId !== projectId || session.serverId !== serverId || authorize(validated, ctx) !== true) {
+          return fail('MCP authorization changed; result withheld; outcome unknown. Do not automatically retry.');
+        }
         if (!raw || typeof raw !== 'object') return fail('Invalid MCP result.');
         const result = raw as { isError?: unknown; content?: unknown };
         if (result.isError !== undefined && result.isError !== false) return fail('MCP server reported an error; outcome is not verified.');

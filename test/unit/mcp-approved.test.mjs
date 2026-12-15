@@ -75,3 +75,16 @@ test('timeout also fails closed without retry', async () => {
     assert.equal(result.ok, false); assert.match(result.error, /outcome unknown/); assert.equal(calls, 1);
   } finally { clearTimeout(keepAlive); }
 });
+
+test('revocation during dispatch withholds the result without replay', async () => {
+  let allowed = true;
+  const f = fixture({ authorize: () => allowed });
+  let calls = 0;
+  f.session.callTool = async () => {
+    calls++; allowed = false;
+    return { content: [{ type: 'text', text: 'private result' }] };
+  };
+  const result = await bindApprovedMcpTool(f.grant, f.session).handler(f.args, f.ctx);
+  assert.equal(result.ok, false); assert.equal(result.data, undefined);
+  assert.match(result.error, /result withheld/); assert.equal(calls, 1);
+});
