@@ -1,5 +1,11 @@
 # ZEN development checkpoint
 
+## Windows browser discovery retest — b945715
+
+feature/zen-integrated-preview. Owner screenshot after the earlier report showed recent scope, current-message and discovery without execution. Installed revision unknown. Added one bounded current-request browser proposal when discovery stalls before any tool invocation. Retains tool permissions, cancellation, destination validation and trace receipts. Chat distinguishes blocked access and unverified dispatch.
+
+Main/preload build and 102 focused checks passed. Temporary runAgentTurn probe exercised real computer_open with simulated Ollama responses and Electron shell. Stopped and repeated discovery each dispatched the expected Amazon URL once. Disabled web access dispatched nothing. Prior success and prior failure suppressed recovery. Three original planner prompt checks passed. No local Ollama service or Windows shell available. Next verify the packaged PR build on Windows with qwen3.5:9b, observe the actual destination and active tab and check cancellation. Keep the owner issue open until verified.
+
 ## Windows browser requests — 13647b2
 
 feature/zen-integrated-preview. Preserve current default-browser launch proposals despite recent scope. For small browser actions missing usable parameters a bounded model call sees only the current request. Named homepages require an exact brand and a built-in destination. Exact URLs retain their existing validation. Main/preload build and 90 focused checks passed. Temporary simulated planner checks selected the correct native operation for all three owner prompts with and without an initial proposal. Rejected mismatched domains and conflicting destinations. Next verify with live qwen3.5:9b and Windows desktop, including actual page load. No live launch or navigation claim.
