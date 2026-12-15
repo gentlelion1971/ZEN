@@ -24,11 +24,12 @@ export function createMcpSettingsHandlers(host: {
         projectId.length === 0 || projectId.length > 128 || !host.projectExists(projectId)))) {
         throw Error('Invalid MCP scope or pending confirmation.');
       }
-      const before = await api.status();
-      if (pending || before.state !== 'off') throw Error('Revoke the existing MCP grant first.');
       pending = true;
       const ticket = ++epoch;
       try {
+        const before = await api.status();
+        if (ticket !== epoch) return api.status();
+        if (before.state !== 'off') throw Error('Revoke the existing MCP grant first.');
         if (!await host.confirmEnable(projectId) || ticket !== epoch ||
             (projectId !== null && !host.projectExists(projectId))) return api.status();
         return await api.enable(projectId);
