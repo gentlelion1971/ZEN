@@ -32,7 +32,7 @@ export class TurnLane {
   }
   get depth(){return this.waiting.size+Number(!!this.active)+this.background.size;}
   async withModel<T>(execute:(signal:AbortSignal)=>Promise<T>,signal?:AbortSignal):Promise<T|null>{
-    if(this.closed||this.depth>=20||signal?.aborted)return null;
+    if(this.closed||this.resourceRuntime.closed||this.depth>=20||signal?.aborted)return null;
     const controller=new AbortController();this.background.add(controller);
     const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
     let started=false;
@@ -42,7 +42,7 @@ export class TurnLane {
   }
   cancel(chat:string){this.waiting.get(chat)?.controller.abort();if(this.active?.chat===chat)this.active.controller.abort();}
   stop(){this.closed=true;for(const c of this.waiting.values())c.controller.abort();this.active?.controller.abort();for(const c of this.background)c.abort();}
-  canSubmit(chat:string){return !this.closed&&this.active?.chat!==chat&&!this.waiting.has(chat)&&this.depth<20;}
+  canSubmit(chat:string){return !this.closed&&!this.resourceRuntime.closed&&this.active?.chat!==chat&&!this.waiting.has(chat)&&this.depth<20;}
   async submit(chat:string,execute:(signal:AbortSignal)=>Promise<void>,onWaiting:()=>void,id=chat){
     if(!this.canSubmit(chat))return 'full';
     const controller=new AbortController();
@@ -56,6 +56,10 @@ export class TurnLane {
     }};
     this.waiting.set(chat,control);
     const onAbort=()=>wake?.();controller.signal.addEventListener('abort',onAbort);
+    const runtimeSignal=this.resourceRuntime.shutdownSignal;
+    const onShutdown=()=>controller.abort(runtimeSignal.reason);
+    runtimeSignal.addEventListener('abort',onShutdown,{once:true});
+    if(runtimeSignal.aborted)onShutdown();
     try{
       this.changed(chat);
       if(this.depth>1||this.resourceRuntime.snapshot().active||this.resourceRuntime.snapshot().queued)onWaiting();
@@ -81,7 +85,7 @@ export class TurnLane {
       }
       return 'cancelled';
     }finally{
-      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);
+      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);runtimeSignal.removeEventListener('abort',onShutdown);
       if(this.waiting.get(chat)===control){this.waiting.delete(chat);this.changed(chat);}
     }
   }
