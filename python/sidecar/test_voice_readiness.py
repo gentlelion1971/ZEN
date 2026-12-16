@@ -1,5 +1,6 @@
 """Offline fixture tests for voice readiness; no microphone or model downloads."""
 import unittest
+from types import SimpleNamespace
 import tempfile
 import wave
 from pathlib import Path
@@ -75,6 +76,74 @@ class VoiceReadinessTests(unittest.TestCase):
             self.assertEqual(voice.package_directory(root), str(old))
             pointer.write_text(new.name, encoding="ascii")
             self.assertEqual(voice.package_directory(root), str(new))
+
+
+class RecordingTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix="ZEN 语音 ")
+        self.addCleanup(root.cleanup)
+        self.capture = Path(root.name, "private recording.wav")
+
+    def record(self, frames, amplitude=500):
+        import struct
+        with wave.open(str(self.capture), "wb") as stream:
+            stream.setparams((1, 2, 16000, 0, "NONE", ""))
+            stream.writeframes(struct.pack("<hh", amplitude, -amplitude) * (frames // 2))
+
+    @staticmethod
+    def pcm(path):
+        # Stdlib fixture decoder for runners without the optional voice environment.
+        with wave.open(str(path), "rb") as stream:
+            size = stream.getnframes()
+            data = stream.readframes(size)
+            return SimpleNamespace(size=size, any=lambda: any(data))
+
+    def test_capture_failures_do_not_load_model(self):
+        with patch.object(voice, "_get_stt_model") as load, patch.object(
+            voice, "_decode_recording", side_effect=self.pcm
+        ):
+            for frames, amplitude, detail in [(16000, 0, "silent"), (40, 500, "too short")]:
+                self.record(frames, amplitude)
+                with self.assertRaisesRegex(RuntimeError, detail):
+                    voice.transcribe(self.capture)
+            load.assert_not_called()
+
+    def test_local_model_retry_bilingual_and_empty_segments(self):
+        self.record(16000)
+        model = Mock()
+        with patch.object(voice, "_decode_recording", side_effect=self.pcm), patch.object(
+            voice, "_get_stt_model", side_effect=[OSError(str(self.capture)), model, model, model]
+        ) as load:
+            with self.assertRaisesRegex(RuntimeError, "Repair Voice") as failure:
+                voice.transcribe(self.capture)
+            self.assertNotIn(str(self.capture), str(failure.exception))
+            for text, language in [("Hello", "en"), ("你好", "zh")]:
+                model.transcribe.return_value = (iter([SimpleNamespace(text=text)]), SimpleNamespace(language=language))
+                self.assertEqual(voice.transcribe(self.capture), (text, language))
+            model.transcribe.return_value = (iter([]), None)
+            with self.assertRaisesRegex(RuntimeError, "No speech"):
+                voice.transcribe(self.capture)
+            for call in load.call_args_list:
+                self.assertIs(call.kwargs["allow_download"], False)
+
+    def test_missing_piper_requires_explicit_repair(self):
+        with patch.object(voice, "_find_voice_files", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Repair Voice"):
+                voice.ensure_voice_files(voice.DEFAULT_VOICE)
+
+    def test_real_pyav_decode_when_installed(self):
+        try:
+            import av
+            import numpy
+        except ImportError:
+            self.skipTest("PyAV and NumPy require the voice environment")
+        self.record(16000)
+        samples = voice._decode_recording(str(self.capture))
+        self.assertEqual(samples.size, 16000)
+        self.assertTrue(samples.any())
+        self.record(16000, 0)
+        with self.assertRaisesRegex(RuntimeError, "silent"):
+            voice.transcribe(str(self.capture))
 
 
 if __name__ == "__main__":
