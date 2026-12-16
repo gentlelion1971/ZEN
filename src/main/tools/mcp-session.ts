@@ -197,7 +197,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
       }
       if (response.nextCursor === undefined) {
         opening.throwIfAborted();
-        if (!authorized(server) || !discovered.size) throw Error('No compatible authorized MCP tools.');
+        if (lifecycle.signal.aborted || !authorized(server) || !discovered.size) throw Error('No compatible authorized MCP tools.');
         ready = true;
         const tools = Object.freeze([...discovered].map(name => bindings.get(name)!));
         return { tools, get closed() { return !ready; }, close };
