@@ -492,6 +492,23 @@ def run_loop():
     return 0
 
 
+def package_directory(root, candidate=None):
+    """Resolve only a direct child of the managed Python installation."""
+    import re
+    if candidate is None:
+        try:
+            with open(os.path.join(root, "voice-active.txt"), encoding="ascii") as pointer:
+                candidate = pointer.read(128).strip()
+        except FileNotFoundError:
+            return None
+    if not re.fullmatch(r"voice-packages-[A-Za-z0-9]{6}", candidate):
+        raise ValueError("Invalid voice package selection")
+    directory = os.path.join(root, candidate)
+    if not os.path.isdir(directory) or os.path.realpath(directory) != os.path.join(os.path.realpath(root), candidate):
+        raise ValueError("Invalid voice package directory")
+    return directory
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Keep stdout/stderr as UTF-8 on Windows consoles; JSON output itself
@@ -525,7 +542,7 @@ def main(argv=None):
                 ok = False
                 cause = exc.__cause__ or exc
                 detail = "Could not verify %s (%s). Use Voice setup to repair." % (stage, type(cause).__name__)
-        print(json.dumps({"ok": ok, "speech_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
+        print(json.dumps({"ok": ok, "speech_verified": ok, "tts_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
         return 0 if ok else 1
 
     if "--check" in argv:
@@ -544,4 +561,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if not getattr(sys, "frozen", False):
+        candidate = None
+        if "--check-speech" in sys.argv and "--candidate" in sys.argv:
+            candidate = sys.argv[sys.argv.index("--candidate") + 1]
+        packages = package_directory(os.path.dirname(sys.executable), candidate)
+        if packages:
+            sys.path.insert(0, packages)
     sys.exit(main())

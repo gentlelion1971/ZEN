@@ -396,3 +396,26 @@ test('source readiness reports only actual narrow probe and does not claim full 
   assert.equal(r.capabilities[key].status,'Deferred');
  assert.equal(installationReadiness({ready:true,smoke:[{responseReceived:true}]}).capabilities.chat.status,'Deferred');
 });
+
+for (const target of ['registry','renderer','package']) {
+ test('rollback keeps recovery evidence after undetected byte changes to '+target,t=>{
+  const root=fixture();
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const first=stageFixture(root,'1');
+  installStage(first);
+  cleanInstallWorkspace(first,{committed:true});
+  const next=stageFixture(root,'2');
+  const file={
+   registry:next.registryFile,
+   renderer:path.join(next.backup,'dist','renderer','index.html'),
+   package:path.join(next.backup,'package.json'),
+  }[target];
+  assert.throws(()=>installStage({...next,existing:'1',writeRegistration:()=>{
+   fs.appendFileSync(file,' ');
+   throw Error('registration interrupted');
+  }}),error=>error.rollbackIncomplete===true && /checksum mismatch/.test(error.message));
+  assert.ok(fs.existsSync(next.stage));
+  assert.ok(fs.existsSync(next.backup));
+  assert.ok(pendingInstall(next.registryFile));
+ });
+}
