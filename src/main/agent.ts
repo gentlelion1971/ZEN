@@ -160,7 +160,7 @@ export interface AgentRunOptions {
   onCreatedFile?: (file: CreatedFile) => void;
   /** Fired once per tool call, with its result and duration (v0.2.24),
    *  so the caller can record the turn's activity trace. */
-  onTraceEvent?: (event: TraceToolCall) => void;
+  onTraceEvent?: (event: TraceToolCall, handlerReceiptSaved?: boolean) => void;
   onToolResult?: (name: string, args: Record<string,unknown>, result: ToolResult) => void;
   /** When set, the turn runs against a remote OpenAI-compatible endpoint
    *  instead of the local Ollama model. `model` is then the remote model name. */
@@ -236,7 +236,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       lastError: lastToolError ? 'tool_failed' : null,
     });
   };
-  const recordToolResult = (toolName: string, ok: boolean, error?: string, durationMs?: number): void => {
+  const recordToolResult = (toolName: string, ok: boolean, error?: string, durationMs?: number, handlerReceiptSaved=false): void => {
     toolCallCount += 1;
     if (!ok && error) lastToolError = error;
     logAgentEvent({
@@ -250,7 +250,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     });
     // Activity trace (v0.2.24): one event per tool call, never with
     // arguments or results — name, ok/failed and duration only.
-    opts.onTraceEvent?.({ name: toolName, ok, error, durationMs, ts: Date.now() });
+    opts.onTraceEvent?.({ name: toolName, ok, error, durationMs, ts: Date.now() },handlerReceiptSaved);
   };
   // Record the actual handler outcome, even after Stop. Callback/persistence
   // failures propagate outside the handler catch: never replay a side effect
@@ -262,8 +262,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
     try{
-      recordToolResult(def.name,result.ok,result.error,Date.now()-start);
+      // Persist successful handler evidence before publishing diagnostic events.
+      // A trace callback must not prevent durable recording of an actual effect.
       opts.onToolResult?.(def.name,args,result);
+      recordToolResult(def.name,result.ok,result.error,Date.now()-start,true);
     }finally{
       if(opts.onCreatedFile)for(const file of ctx.createdFiles.splice(0))opts.onCreatedFile(file);
     }
@@ -415,10 +417,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(prior.failures||prior.unverified.length)
             return {kind:"completed",value:"Stopped before a dependent action because a previous step failed or could not be verified."};
         }
-        if(!opts.remote&&effect&&opts.progress&&completedCalls.has(signature)){
-          const pending=opts.progress().pending;
-          if(pending[0]!==effect)
-            return {kind:'completed',value:'Stopped before repeating a completed operation.'};
+        if(!opts.remote&&effect&&completedCalls.has(signature)){
+          return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
         if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
@@ -466,8 +466,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             lastPageCall=signature;
             if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
           }
+          if(!opts.remote&&effect&&result.ok)completedCalls.add(signature);
           if(!opts.remote&&opts.progress&&effect){
-            if(result.ok)completedCalls.add(signature);
             const state=opts.progress();
             if(!result.ok||state.unverified.length){
               opts.onThinking?.('Stopped dependent actions because the previous effect was not verified.\n');
