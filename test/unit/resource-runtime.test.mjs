@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { ResourceRuntime, resourceBudget } from '../../dist/main/resource-runtime.js';
 import { TurnLane, ResourceLane } from '../../dist/main/turn-lane.js';
+import { withProviderCancellation } from '../../dist/main/resource-provider.js';
 
 const budget={cpuSlots:2,ramMiB:4096,gpuSlots:1,vramMiB:8192,modelSlots:1};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -95,6 +96,26 @@ test('scheduler web watch holds lease until close; stop suppresses late receipt 
     const next=new Scheduler({resourceRuntime:runtime,notify:()=>{},runScheduledJob:async(_job,signal)=>{jobStarted.resolve(signal);await jobHold.promise;}});
     next.start();const signal=await jobStarted.promise;await next.tick();assert.equal(next.isBusy(),true);
     const closing=next.shutdown();assert.ok(signal.aborted);jobHold.resolve();await closing;assert.equal(next.isBusy(),false);
+
+    // Stop can be initiated by the runtime before the host drains the scheduler.
+    const dispatched=deferred(),cleanup=deferred();
+    let calls=0;
+    const consumer=new Scheduler({resourceRuntime:runtime,notify:()=>{},runScheduledJob:async(_,s)=>{
+      calls++;dispatched.resolve(s);await cleanup.promise;
+    }});
+    try {
+      consumer.start();
+      const active=await dispatched.promise;
+      await runtime.shutdown();
+      assert.equal(active.aborted,true);
+      assert.equal(consumer.timer,null);
+      consumer.start();await consumer.tick();
+      assert.equal(calls,1);
+      assert.equal(consumer.isBusy(),true);
+    } finally {
+      cleanup.resolve();await consumer.shutdown();
+    }
+    assert.equal(consumer.isBusy(),false);
   }finally{hook.deregister();delete globalThis[key];}
 });
 
@@ -163,3 +184,42 @@ test('budget refresh requested while busy is applied when work drains',async()=>
   assert.equal(await runtime.run({owner:'gpu',kind:'gpu'},()=>42),42);
   await runtime.shutdown();
 });
+
+
+for (const shutdown of [false,true]) {
+  test('delayed provider cleanup under contention during '+(shutdown?'shutdown':'cancel and recovery'),async()=>{
+    const runtime=new ResourceRuntime(budget),cancel=new AbortController(),queued=new AbortController();
+    const started=deferred(),stopping=deferred(),release=deferred(),result=deferred();
+    const calls=[];
+    const active=runtime.run({owner:'provider',kind:'gpu',signal:cancel.signal},()=>
+      withProviderCancellation(undefined,async()=>{
+        calls.push('stop');stopping.resolve();await release.promise;
+      },async()=>{started.resolve();return result.promise;}));
+    const cancelled=assert.rejects(active,{name:'AbortError'});
+    await started.promise;
+    const dropped=assert.rejects(runtime.run({owner:'drop',kind:'model',signal:queued.signal},
+      ()=>calls.push('replayed')),{name:'AbortError'});
+    const next=runtime.run({owner:'next',kind:'model'},()=>calls.push('next'));
+    const done=shutdown?assert.rejects(next,{name:'AbortError'}):next;
+    queued.abort();await dropped;
+    let drained=false;
+    const closing=shutdown?runtime.shutdown().then(()=>{drained=true;}):undefined;
+    if(!shutdown)cancel.abort();
+    await stopping.promise;result.resolve('late');await tick();
+    try {
+      assert.equal(drained,false);
+      assert.equal(runtime.snapshot().used.modelSlots,1);
+      assert.equal(runtime.snapshot().used.gpuSlots,1);
+      assert.equal(runtime.snapshot().queued,shutdown?0:1);
+      if(!shutdown)assert.equal(await runtime.run({owner:'mail',kind:'io'},()=>42),42);
+      assert.deepEqual(calls,['stop']);
+    } finally {
+      release.resolve();await Promise.all([cancelled,done,closing]);
+    }
+    assert.deepEqual(calls,shutdown?['stop']:['stop','next']);
+    assert.equal(drained,shutdown);
+    assert.deepEqual(runtime.snapshot().used,zero);
+    assert.equal(runtime.snapshot().queued,0);
+    if(!shutdown)assert.equal(await runtime.run({owner:'provider',kind:'gpu'},()=>7),7);
+  });
+}

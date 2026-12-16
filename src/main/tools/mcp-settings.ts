@@ -21,7 +21,7 @@ export function createMcpSettingsHandlers(host: {
     status: () => api.status(),
     async enable(projectId) {
       if (pending || (projectId !== null && (typeof projectId !== 'string' ||
-        projectId.length === 0 || projectId.length > 128 || !host.projectExists(projectId)))) {
+        projectId.length === 0 || projectId.length > 128 || host.projectExists(projectId) !== true))) {
         throw Error('Invalid MCP scope or pending confirmation.');
       }
       pending = true;
@@ -30,9 +30,17 @@ export function createMcpSettingsHandlers(host: {
         const before = await api.status();
         if (ticket !== epoch) return api.status();
         if (before.state !== 'off') throw Error('Revoke the existing MCP grant first.');
-        if (!await host.confirmEnable(projectId) || ticket !== epoch ||
-            (projectId !== null && !host.projectExists(projectId))) return api.status();
-        return await api.enable(projectId);
+        if ((await host.confirmEnable(projectId)) !== true || ticket !== epoch ||
+            (projectId !== null && host.projectExists(projectId) !== true)) return api.status();
+        const result = await api.enable(projectId);
+        // A project can disappear during SDK discovery. Do not publish its grant.
+        if (ticket !== epoch) return api.status();
+        if (projectId !== null && result.state === 'ready') {
+          let exists = false;
+          try { exists = host.projectExists(projectId) === true; } catch { /* fail closed */ }
+          if (!exists) return await api.revoke();
+        }
+        return result;
       } finally { pending = false; }
     },
     async revoke() { ++epoch; return api.revoke(); },

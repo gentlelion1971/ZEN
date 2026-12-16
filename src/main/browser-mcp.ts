@@ -64,9 +64,10 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       throw Error('The active page changed before navigation.');
     const navigate=()=>request('tools/call',{name:'browser_navigate',arguments:{url}});
     if(session)await session.perform(revision!,navigate);else await navigate();
-    const initial=context.pages()[0]?.url();
+    const initial=context.pages()[0];
+    let loadedWithFragment='';
     const read=async()=>{
-      if(context.pages()[0]?.url()!==initial)throw Error('The active page changed during takeover.');
+      if(context.pages()[0]!==initial||(session&&await session.checkpoint()!==revision))throw Error('The active page changed during takeover.');
       const pages=context.pages();
       if(pages.length!==1)throw Error('The browser did not reach a single page.');
       const page=pages[0];
@@ -91,6 +92,7 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       const listedOffers=await productObservations(page);
       signal?.throwIfAborted();
       if(page.url()!==observed)throw Error('The page changed while it was being read.');
+      loadedWithFragment=observed;
       const reported=new URL(observed);
       reported.search='';reported.hash='';
       const accessChallenge=detectAccessChallenge(title,text);
@@ -112,10 +114,16 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
         if(!changed||attempt>=2||!page||new URL(page.url()).origin!==new URL(url).origin)throw error;
         await page.waitForLoadState('domcontentloaded',{timeout:5000}).catch(()=>{});
         await page.waitForTimeout(400);
-        loaded=page.url();
+        // Only a successful main-frame response can establish loaded.
+        // A settled error document has a URL too.
+        signal?.throwIfAborted();
       }
     }
-    if(session)session.remember(context.pages()[0].url());
+    if(session){
+      if(await session.checkpoint()!==revision||context.pages()[0]!==initial)
+        throw Error('The active page changed during takeover.');
+      session.remember(loadedWithFragment);
+    }
     return {...observation,coverage:session?.coverage()};
   }finally{
     context.off('response',record);
