@@ -125,7 +125,7 @@ async function resolveBrowserDecision(base:string,model:string,current:string,si
    const format={...browserRequestSchema,properties:{...browserRequestSchema.properties,
      operation:{enum:['launch','visit','research','other']}}};
    const raw=await ask(base,model,
-     'Consider only this current request. Choose research for an explicit request to search online, check current public information, or compare products without a supplied site. Research is read-only: leave site and application empty. Choose launch for a direct browser launch without a destination, visit for a direct request to open one supplied website, and other for capability questions, negations, references needing history, or unrelated tasks. For visit copy the exact full HTTP(S) URL, bare hostname or site brand from the request; never invent it. Opening a browser and navigating to a single supplied destination is one visit. For launch leave site empty. Copy an explicitly named browser into application or leave it empty. Never invent a URL.',
+     'Consider only this current request. Choose research for an explicit request to search online, check current public information, shop for a named item, or compare products. Research is read-only: leave site and application empty. Choose launch for a direct browser launch without a destination, visit when opening one named website is the whole request, and other for pure capability questions naming no site, negations, references needing history, or unrelated tasks. Polite phrasing such as asking whether you can go to, open or shop on a named site is still a visit when no item or further task is specified. For visit copy the exact full HTTP(S) URL, bare hostname or site brand from the request; never invent it. Opening a browser and navigating to a single supplied destination is one visit. For launch leave site empty. Copy an explicitly named browser into application or leave it empty. Never invent a URL.',
      JSON.stringify({request:requestPreview(current)}),format,signal);
    signal.throwIfAborted();
    const proposal=JSON.parse(raw);
@@ -241,6 +241,11 @@ export async function semanticPlan(base:string,model:string,current:string,previ
    const action=decision.action;
    if(action&&(!requiredEffects.includes('navigate')||action.target))
      return {...initialMeta,kind:'computer',effort:'small',nativeAction:action,contextScope:'standalone',requiredEffects:[action.target?'navigate':'launch']};
+   // No destination could be bound from this request (unnamed site, a name
+   // the host cannot resolve, or a capability question). Degrade to a
+   // read-only web question the model can search or clarify, instead of
+   // stranding an action plan with zero tools in the deterministic gate.
+   return {...initialMeta,kind:'web',intent:'question',effort:'normal',contextScope:'standalone',requiredEffects:[],nativeAction:undefined};
  }
  if(i.intent==='action' && ['computer','web'].includes(i.kind) && !firstInput.currentAttachments.length && i.nativeAction && requiredEffects.length<=1){
    const recentLaunch=scope==='recent'&&!i.continuation&&i.nativeAction.name==='computer_launch_app'&&
@@ -347,6 +352,22 @@ export async function semanticPlan(base:string,model:string,current:string,previ
     p = repaired;
   }
   selectSources(p,registry,offered,current);
+  // A short request with no attachment is not a document. If the only
+  // selected source is the current message itself and stripping the quoted
+  // instruction leaves no substantial supplied material, the request was
+  // misread as its own document (for example a website-opening request
+  // entering document execution and failing on the instruction edge).
+  // Drop the source and answer conversationally instead; genuine supplied
+  // text keeps its document route because material remains after the
+  // instruction edge is removed.
+  if(['chat','file'].includes(p.kind)&&!firstInput.currentAttachments.length&&
+     p.sourceRefs?.length===1&&p.sourceRefs[0]==='current-message'&&current.length<=1200){
+    let material='';
+    try{material=selectedText(resolveExecutionSources(p,{...registry,offered:registry.entries}),p.instruction).trim();}
+    catch{material='';}
+    if(material.length<40||material===current.trim())
+      p={...p,kind:'chat',sourceRefs:[],sourceMode:'none',instruction:undefined};
+  }
  }
  else if(p.kind==='translate' && p.sourceRef!=='attachment'){resolveSource(p,current,previous);if(!p.language?.trim())throw new Error('Missing target language');}
  return p;

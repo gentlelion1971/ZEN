@@ -37,17 +37,40 @@ for(const target of [...homePages.values()]){
   homePages.set(host,target);
   if(host.startsWith('www.'))homePages.set(host.slice(4),target);
 }
+// Words that describe a site rather than naming one. A model proposal
+// quoting one of these has not bound a destination.
+const genericSiteWords=new Set(['web','website','site','shop','shopping','store','browser','online','page','home','homepage','search','internet','app','link','url']);
 export function boundHomepage(request:string,site?:string):string|undefined {
   if(/https?:\/\//i.test(request)||request.includes('@'))return;
   const labels=[...request.matchAll(/[a-z0-9]+(?:[.-][a-z0-9]+)*/gi)];
   const matches=labels.filter(label=>homePages.has(label[0].toLowerCase()));
-  if(matches.length!==1||labels.some(label=>label[0].includes('.')&&label!==matches[0]))return;
-  const match=matches[0], label=match[0].toLowerCase(), start=match.index!;
-  // A bare hostname with a path, port, query, or fragment is not a
-  // homepage request. Require a complete URL rather than discarding it.
-  if(/[\\/:]/.test(request[start-1]??'')||/[\\/:?#]/.test(request[start+label.length]??''))return;
-  if(site!==undefined&&site.toLowerCase()!==label)return;
-  return homePages.get(label);
+  if(matches.length===1&&!labels.some(label=>label[0].includes('.')&&label!==matches[0])){
+    const match=matches[0], label=match[0].toLowerCase(), start=match.index!;
+    // A bare hostname with a path, port, query, or fragment is not a
+    // homepage request. Require a complete URL rather than discarding it.
+    if(!/[\\/:]/.test(request[start-1]??'')&&!/[\\/:?#]/.test(request[start+label.length]??'')){
+      if(site===undefined||site.toLowerCase()===label)return homePages.get(label);
+    }
+  }
+  // General named-site binding: the model selected navigation and quoted
+  // a site brand that appears verbatim as a token in the current request.
+  // The host binds that brand to its .com homepage, the same resolution a
+  // browser address bar performs. A brand the user did not name, a generic
+  // word, or a second dotted hostname in the request never binds.
+  if(site===undefined)return;
+  const quoted=site.trim().toLowerCase().replace(/^www\./,'').replace(/\.com$/,'');
+  if(!/^[a-z0-9][a-z0-9-]{1,62}$/.test(quoted)||genericSiteWords.has(quoted))return;
+  const tokens=labels.map(label=>label[0].toLowerCase());
+  const named=tokens.some(token=>token===quoted||token===quoted+'.com'||token==='www.'+quoted+'.com');
+  if(!named)return;
+  if(tokens.some(token=>token.includes('.')&&token!==quoted+'.com'&&token!=='www.'+quoted+'.com'))return;
+  const start=request.toLowerCase().indexOf(quoted);
+  if(/[\\/:]/.test(request[start-1]??''))return;
+  // A path, port, query or fragment after the named host is not a homepage
+  // request; require the complete URL instead of discarding the suffix.
+  const rest=request.slice(start+quoted.length).replace(/^\.com/i,'');
+  if(/^[\\/:?#]/.test(rest))return;
+  return `https://www.${quoted}.com/`;
 }
 
 export class UnrequestedBrowser extends Error {
@@ -60,7 +83,14 @@ export class UnrequestedBrowser extends Error {
 // named browser lost by the planner must never turn into a default-browser open.
 export function validateBrowserArguments(request: string, application?: string, target?: string) {
   const literals = request.match(/https?:\/\/[^\s<>"'，。]+/gi) ?? [];
-  if (target && !literals.length && boundHomepage(request)!==target) throw new UnrequestedBrowser();
+  if (target && !literals.length) {
+    // A homepage target is bound only when it is the known homepage for a
+    // site named in the request, or the exact .com homepage of the brand
+    // token the user named. Any other destination is a substitution.
+    const host=/^https:\/\/www\.([a-z0-9][a-z0-9-]{1,62})\.com\/$/.exec(target)?.[1];
+    if (boundHomepage(request)!==target && (!host || boundHomepage(request,host)!==target))
+      throw new UnrequestedBrowser();
+  }
   if (literals.length) {
     if (literals.length !== 1 || !target) throw Error('Preserve the exact single URL as computer_open target.');
     const literal = literals[0];

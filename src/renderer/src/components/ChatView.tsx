@@ -1741,10 +1741,10 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         </div>
       )}
       {browser && <div className="row" style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',padding:'8px 16px'}}>
-        <span role="status">{browser.mode==='manual'?'You control the browser':browser.mode==='paused'?'Browser paused':browser.mode==='idle'?'Browser ready':'Reading page'}</span>
-        {browser.mode==='running'&&<button className="btn" onClick={()=>controlBrowser('pause')}>Pause</button>}
-        {browser.mode!=='manual'&&<button className="btn" onClick={()=>controlBrowser('manual')}>Take over</button>}
-        {(browser.mode==='manual'||browser.mode==='paused')&&<button className="btn" onClick={()=>controlBrowser('resume')}>Resume</button>}
+        <span role="status">{browser.mode==='manual'?'You control the browser — ZEN is paused until you Resume':browser.mode==='paused'?'Browser paused — Resume to let ZEN continue':browser.mode==='idle'?'Browser ready — ask ZEN to search or read this page':'ZEN is reading the page'}</span>
+        {browser.mode==='running'&&<button className="btn" title="Pause ZEN before its next browser action" onClick={()=>controlBrowser('pause')}>Pause</button>}
+        {browser.mode!=='manual'&&<button className="btn" title="Take control yourself, for example to sign in or solve a CAPTCHA. ZEN waits until you Resume." onClick={()=>controlBrowser('manual')}>Take over</button>}
+        {(browser.mode==='manual'||browser.mode==='paused')&&<button className="btn" title="Hand the browser back to ZEN" onClick={()=>controlBrowser('resume')}>Resume</button>}
         <button className="btn" onClick={()=>controlBrowser('stop')}>Stop browser</button>
         <small>Read-only · Closes after 5 minutes idle or paused</small>
       </div>}

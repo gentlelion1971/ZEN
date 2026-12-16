@@ -218,6 +218,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const completedCalls=new Set<string>();
   let lastRecovery=-1;
   let recoveryCount=0;
+  let zeroToolReminder=false;
   let reminder:string|undefined;
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
@@ -329,7 +330,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       // Never replay a failed, declined, or already executed tool.
       const selectionExhausted=discoverySteps>=2 && toolCalls.length===1 &&
         toolCalls[0].function.name===discoverName;
-      if ((!toolCalls.length||selectionExhausted) && !opts.remote && !readingPage && discoverySteps && !toolCallCount &&
+      // An action plan that produced no tool call at all (the model answered
+      // in text, or only discovered tools) must not end in the deterministic
+      // gate. First bind a single browser operation from the current turn.
+      if ((!toolCalls.length||selectionExhausted) && !opts.remote && !readingPage && !toolCallCount &&
           opts.recoverBrowser && opts.projectId===null && !scopedLookup &&
           visible.some(t=>['computer_open','computer_launch_app','web_lookup'].includes(t.function.name))) {
         opts.signal?.throwIfAborted();
@@ -348,6 +352,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       }
       if (toolCalls.length === 0) {
         const progress=opts.progress?.();
+        // Zero tools on an action plan with pending effects: one bounded
+        // correction with tools offered, so the model either performs the
+        // action or answers helpfully (capability, clarification) instead
+        // of the turn ending in a deterministic refusal. A second text
+        // answer is accepted as the conversational outcome.
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&!toolCallCount&&
+           progress?.pending.length&&!progress.failures&&!zeroToolReminder){
+          zeroToolReminder=true;
+          reminder='No tool ran yet, but the current request expects an action. Pending effects: '+
+            JSON.stringify(progress.pending)+
+            '. Call the appropriate tool now to perform it. If a detail needed to act is missing (for example which item to buy), say what you can do and ask for that detail instead. Never claim an action happened without a tool result.';
+          opts.onThinking?.('No tool ran for this action request. Retrying with tools offered.\n');
+          return {kind:'continue'};
+        }
         // One correction per newly verified prefix. A proposal or a
         // discovery receipt alone never authorizes another action.
         if(!opts.remote&&!readingPage&&!toolsUnsupported&&progress?.pending.length&&
