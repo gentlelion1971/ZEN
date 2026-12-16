@@ -621,7 +621,7 @@ function ensureImageSetup(): Promise<void> {
         // transformers imported once stays imported in that process),
         // so it would keep failing the same way. Stop it — the next
         // draw spawns a fresh one on the repaired environment.
-        imageSidecar.stop();
+        await imageSidecar.stop();
       }
       // Model files (v0.2.31 Part D): check the actual download site
       // first — the model comes from Hugging Face, not Ollama, so an
@@ -1520,9 +1520,7 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
   const mcp=await mcpSettings.revoke();
   if(mcp.state!=='off')return {ok:false,error:'Close local MCP before moving data.'};
   await scheduler?.shutdown();
-  voiceSidecar.stop();
-  imageSidecar.stop();
-  await terminateOcr();
+  await Promise.all([voiceSidecar.stop(),imageSidecar.stop(),terminateOcr()]);
   store.closeDb();
   try {
     fs.mkdirSync(dest, { recursive: true });
@@ -2454,12 +2452,14 @@ async function handleChatSendInner(
   onCommitted?.(userMessage.id);
   const count=attachmentInputs.length;
   startupProbe?.abort();
-  const outcome=await turnLane.submit(chatId,async(leaseSignal)=>{
-    if(!store.startSubmission(userMessage.id))return;
+  let outcome:Awaited<ReturnType<typeof turnLane.submit>>;
+  try { outcome=await turnLane.submit(chatId,async(leaseSignal)=>{
+    if(!store.startSubmission(chatId,userMessage.id))return;
     const controller=abortControllers.begin(chatId);
     const relay=()=>controller.abort(leaseSignal.reason);
     if(leaseSignal.aborted)relay();else leaseSignal.addEventListener('abort',relay,{once:true});
     try{
+      controller.signal.throwIfAborted();
       if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
         const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
         store.closeUnsettledTurn(chatId,userMessage.id,reply);
@@ -2492,6 +2492,13 @@ async function handleChatSendInner(
       }finally{leaseSignal.removeEventListener('abort',relay);abortControllers.end(chatId,controller);}
     }
   },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
+  } catch (error) {
+    // Unexpected admission errors must not strand a committed queued receipt
+    // or let a restart silently replay it. Active owners settle themselves.
+    store.stopQueuedSubmission(chatId,userMessage.id);
+    sendToRenderer('agent:error',chatId,error instanceof Error?error.message:String(error));
+    return;
+  }
   if(outcome!=='finished'){
     store.stopQueuedSubmission(chatId,userMessage.id);
     sendToRenderer('agent:done',chatId);
@@ -2599,7 +2606,7 @@ async function executeChatSend(
     previousTask.progress.verified?.length===0 && previousTask.progress.unverified?.length===0 && previousTask.progress.failures===0;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || emptyComputerTurn || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const proposal = await localTurn({
-      base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
+      base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk,selectedDefaultModel:model},
       text,language:conversationLanguage,signal:controller.signal,
       allowBrowser:process.platform==='win32'&&permissions.canRunBrowser&&permissions.canBrowseWeb,
       adjacent:linkedExchange(adjacent,conversationRows(),previousTask), candidates:()=>recallCandidates(historyForSearch()),
@@ -2633,7 +2640,8 @@ async function executeChatSend(
         if(direct.recallIds?.length){directTask.recallIds=direct.recallIds;directTask.recallOffsets=direct.recallOffsets;}
         controller.signal.throwIfAborted();
         store.completeDirectTurn(chatId,userMessage.id,direct.answer,directTask);
-        getTraceStore().recordTurn(trace);emitTrace(trace);
+        try{getTraceStore().recordTurn(trace);emitTrace(trace);}
+        catch(e){logSetup('Trace publication failed: '+String(e));}
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
       } catch(e){sendToRenderer('agent:error',chatId,String(e));}
       return;
@@ -2839,8 +2847,9 @@ async function executeChatSend(
   let pendingImageTask:ImageTask|undefined;
   const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string): void => {
     if(settled)return;
-    if(controller.signal.aborted && outcome==='done')outcome='stopped';
+    if(controller.signal.aborted && outcome!=='stopped'){outcome='stopped';error=undefined;}
     if(!reply&&createdFiles.length)reply=outcome==='stopped'?'Stopped after producing the attached files.':'Files produced before the turn ended.';
+    if(outcome==='stopped'&&!reply)reply='Stopped before completion. Check any recorded prior effects before retrying.';
     activeTask=store.settleTurn(chatId,userMessage.id,activeTask,outcome,error,reply,id=>{
       attachCreatedFiles(id);
       if(pendingImageTask)store.setSetting(imageTaskKey(chatId),JSON.stringify(pendingImageTask));
@@ -2957,20 +2966,25 @@ async function executeChatSend(
   };
   for(const detail of planningLog) recordTaskEvent(detail);
   const evidence = new ActionEvidence(semantic.requiredEffects);
-  const saveReceipt=(receipt:ActionReceipt)=>{
-    activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
+  const saveReceipt=(receipt:ActionReceipt,baseTask=activeTask)=>{
+    const nextTask={...baseTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
       ...(kind==='computer'||kind==='web'?{progress:evidence.snapshot()}:{})};
     // A failed receipt write must stop execution; do not replay an uncertain effect.
-    store.updateRunningTask(chatId,userMessage.id,activeTask);
+    store.updateRunningTask(chatId,userMessage.id,nextTask);
+    activeTask=nextTask;
   };
-  const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult)=>{
+  const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult,args?:Record<string,unknown>)=>{
+      const baseTask=name==='computer_search_files'&&args&&result.ok?noteFileSearch(activeTask,args,result):activeTask;
       evidence.record(name, result);
       if(result.ok){
         const data=result.data as {navigationVerified?:boolean;verified?:boolean;outcomeVerified?:boolean;coverage?:{distinctPages?:number}}|undefined;
         const flags=[data?.navigationVerified,data?.verified,data?.outcomeVerified];
         const pages=data?.coverage?.distinctPages;
         saveReceipt({tool:name,outcome:flags.includes(true)&&!flags.includes(false)?'verified':'reported',
-          pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined});
+          pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined},baseTask);
+      } else {
+        evidence.fail();
+        saveReceipt({tool:name,outcome:'failed'},baseTask);
       }
   };
   // A typed native action uses the existing verified handler and original request.
@@ -2982,8 +2996,7 @@ async function executeChatSend(
       const running=runningTraces.get(chatId);if(running){const updated=traceAddTool(running,{name,ok:result.ok,error:result.error,ts:Date.now(),durationMs:Date.now()-started});runningTraces.set(chatId,updated);emitTrace(updated);}
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
       const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
-      if(result.ok) recordEvidence(name,result);
-      else { evidence.fail(); saveReceipt({tool:name,outcome:'failed'}); }
+      recordEvidence(name,result,args);
       const issue=evidence.issue(chinese);
       const application = data?.application || semantic.nativeAction.application || '';
       let answer: string;
@@ -3632,6 +3645,8 @@ async function executeChatSend(
     const running=runningTraces.get(chatId);
     if(running) runningTraces.set(chatId,traceAddThinking(running,searchQuery?'\nRetrieved older same-chat exchanges.\n':'\nIncluded same-chat history with the current question.\n'));
   }
+  const textFollowUp=kind==='chat'&&semantic.intent==='question'&&
+    (semantic.contextScope==='recent'||semantic.contextScope==='search');
   const activeBrowser=source==='local'&&!remote&&!chat.projectId&&(kind==='web'||kind==='computer')&&
     permissions.canBrowseWeb&&permissions.canRunBrowser&&
     (semantic.contextScope==='recent'||semantic.contextScope==='task')&&!/https?:\/\//i.test(text)
@@ -3669,7 +3684,7 @@ async function executeChatSend(
     // Model fallback, if the heal switched models (v0.2.24).
     ...(conversationLanguage ? [{role:'system' as const, content:`Always reply in ${conversationLanguage} unless the current request specifies another output language.`}] : []),
     ...(healContext ? [{ role: 'system' as const, content: healContext }] : []),
-    ...(searchQuery && !followUp ? [
+    ...((searchQuery || textFollowUp) && !followUp ? [
       {role:'system' as const,content:'No usable matching exchange was recovered. Ask for a distinctive detail instead of guessing.'},
       {role:'user' as const,content:text},
     ] : followUp ? [
@@ -3728,7 +3743,7 @@ async function executeChatSend(
       },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer') ? text : undefined,
-      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
+      tools: searchQuery || textFollowUp || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
         .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
       onToken: (token) => {
@@ -3795,11 +3810,10 @@ async function executeChatSend(
           else browserOutcome=chineseAction?'已请求系统启动浏览器，尚未验证是否打开。'
             : 'I asked Windows to launch the browser. I could not verify that it opened.';
         }
-        recordEvidence(name,result);
-        if(name==='computer_search_files'){activeTask=noteFileSearch(activeTask,args,result);store.updateRunningTask(chatId,userMessage.id,activeTask);}
+        recordEvidence(name,result,args);
       },
-      onTraceEvent: (event) => {
-        if(!event.ok){
+      onTraceEvent: (event,handlerReceiptSaved) => {
+        if(!event.ok&&!handlerReceiptSaved){
           evidence.fail();
           const known=event.name==='web_current_page'||scopedNames.has(event.name)||ALL_TOOLS.some(tool=>tool.name===event.name);
           saveReceipt({tool:known?event.name:'unknown',outcome:'failed'});
@@ -4148,11 +4162,10 @@ app.on('before-quit', (event) => {
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();
   stopRemoteServer();
-  voiceSidecar.stop();
-  imageSidecar.stop();
   quittingDrain=(async()=>{
     const results=await Promise.allSettled([closeScopedToolProvider(),sharedResourceRuntime().shutdown(),
-      mailboxLane.shutdown(),scheduler?.shutdown(),wechatAdapter.stop(),terminateOcr(),...chatSettlements]);
+      mailboxLane.shutdown(),scheduler?.shutdown(),wechatAdapter.stop(),terminateOcr(),
+      Promise.resolve().then(()=>voiceSidecar.stop()),Promise.resolve().then(()=>imageSidecar.stop()),...chatSettlements]);
     if(results.some(result=>result.status==='rejected'))logSetup('Shutdown reported incomplete adapter cleanup.');
     // No lease is intentionally released before its callback settles. Provider
     // child-exit and hardware quiescence still require physical verification.

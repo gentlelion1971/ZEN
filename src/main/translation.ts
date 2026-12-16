@@ -88,16 +88,33 @@ export function targetLanguageValue(value:string):string|undefined{
 }
 
 // Parameter extraction only after the model selects translation. Never
-// scan the article or chat history for language names.
+// scan the article or chat history for language names. Both message edges
+// are checked independently: an instruction after a long article binds the
+// same target as one before it, and a colon inside the article's first
+// line must not suppress the trailing instruction (2026-12-16 regression).
 export function translationArguments(request:string):{language?:string;instruction?:string}{
   const text=request.trim();
+  if(!text)return {};
   const header=/^[^:：\n]{1,160}[:：]/u.exec(text)?.[0];
-  const edge=(header?header.slice(0,-1):text.slice(-160)).trim();
-  const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！]*$/iu.exec(edge)?.[1];
-  if(!target)return {};
-  const language=targetLanguageValue(target);
+  const firstLine=text.split('\n',1)[0].trim();
+  const lastLine=text.slice(text.lastIndexOf('\n')+1).trim();
+  const edgeTarget=(edge:string)=>{
+    const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
+    return target?targetLanguageValue(target):undefined;
+  };
+  const head=header?edgeTarget(header.slice(0,-1)):firstLine.length<=200?edgeTarget(firstLine):undefined;
+  const tail=lastLine.length<=200?edgeTarget(lastLine):edgeTarget(text.slice(-160));
+  // Conflicting edge targets are ambiguous; let the model decide instead
+  // of silently binding one of them.
+  if(head&&tail&&head!==tail)return {};
+  const language=head??tail;
   if(!language)return {};
-  return {language,instruction:header && text.slice(header.length).trim()?header:undefined};
+  if(header&&head&&text.slice(header.length).trim())return {language,instruction:header};
+  if(head&&firstLine.length<text.length&&text.slice(firstLine.length).trim())
+    return {language,instruction:firstLine};
+  if(tail&&lastLine.length<text.length&&text.slice(0,text.length-lastLine.length).trim())
+    return {language,instruction:lastLine};
+  return {language};
 }
 
 /** The instruction part of a translate request, in English or
