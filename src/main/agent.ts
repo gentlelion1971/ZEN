@@ -1,4 +1,5 @@
 import {toolEffect,type ActionEvidence} from './action-evidence.js';
+import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog} from './agent-context.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
@@ -221,6 +222,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let recoveryCount=0;
   let zeroToolReminder=false;
   let searchBindingRetries=0;
+  let iterationRetries=0;
+  let evidenceReminder=false;
   let reminder:string|undefined;
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
@@ -381,12 +384,23 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onThinking?.('Checking remaining steps against verified tool results.\n');
           return {kind:'continue'};
         }
+        // Model-driven browser iteration: a finish after browsing with no
+        // recorded finding gets one correction to record evidence or state
+        // exhausted coverage. The host then appends factual coverage, so a
+        // completion claim never silently covers unchecked candidates.
+        const browserTaskState=readingPage?peekBrowserTask(opts.chatId):undefined;
+        if(browserTaskState?.needsEvidenceToFinish()&&!evidenceReminder&&!toolsUnsupported){
+          evidenceReminder=true;
+          reminder='You browsed pages but recorded no finding. Before finishing, either continue browsing, call web_current_page action record with a finding claim and a verbatim evidence quote from an observed page, or finish by honestly stating that candidates/steps were exhausted and what remains unverified. Never claim unchecked candidates meet the requirements.';
+          opts.onThinking?.('No recorded evidence yet. Asking for a recorded finding or honest coverage before finishing.\n');
+          return {kind:'continue'};
+        }
         if (toolsUnsupported && opts.remote) {
           return {kind:"completed",value:stripToolError(
             `${content}\n\nNote: ${opts.remote.label} does not support tool calling, so I answered without using tools — I could not check email, calendar, or files with this model. Pick a model that supports function calling to use tools.`,
           )};
         }
-        return {kind:"completed",value:stripToolError(content)};
+        return {kind:"completed",value:stripToolError(browserTaskState&&browserTaskState.stepsUsed>0?content+'\n\n'+browserTaskState.coverageNote():content)};
       }
 
       if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
@@ -437,12 +451,15 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(prior.failures||prior.unverified.length)
             return {kind:"completed",value:"Stopped before a dependent action because a previous step failed or could not be verified."};
         }
-        if(!opts.remote&&effect&&completedCalls.has(signature)){
+        // web_current_page iteration is loop-guarded by the browser task
+        // state (identical action on the same page returns correctable
+        // feedback), so the generic repeat stops do not apply to it.
+        if(!opts.remote&&effect&&def.name!=='web_current_page'&&completedCalls.has(signature)){
           return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
-        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare','compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
+        if(readingPage&&def.name==='web_current_page'&&['compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
-        if(!opts.remote && failedCalls.has(signature))
+        if(!opts.remote && def.name!=='web_current_page' && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
           try{parseNativeAction({...args,name:def.name},opts.currentRequest??'');}
@@ -485,11 +502,17 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             // turn. Identical retries are already blocked above.
             if(!result.ok&&def.name==='web_current_page'&&result.error?.startsWith('Search query not bound')&&searchBindingRetries<2){
               searchBindingRetries++;
+            }else if(!result.ok&&def.name==='web_current_page'&&result.error?.startsWith('Browser iteration')&&iterationRetries<3){
+              // Loop/step/record validation: hand the specific reason back
+              // so the model chooses a different next step or finishes
+              // honestly. Identical retries stay blocked above.
+              iterationRetries++;
+              opts.onThinking?.('Browser step needs a different next action. Continuing iteration.\n');
             }else if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
             else{
             if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
-            observations++;
+            if(args.action!=='record')observations++;
             lastPageCall=signature;
             if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
             }

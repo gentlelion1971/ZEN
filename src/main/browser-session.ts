@@ -171,7 +171,13 @@ export class BrowserSession {
       if(!this.lastSearchPhrase||entry.phrase===this.lastSearchPhrase)rows.set(url,entry.offers);
     return rows;
   }
-  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;}
+  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;this.history=[];}
+  // Model-driven iteration history: pages the agent opened from, so the
+  // model can go back and try the next candidate. Host-owned; page
+  // scripts and browser history are never consulted. Cleared on a fresh
+  // search/reuse; detail offers above deliberately survive refinement
+  // and cross-site continuation (tagged by search phrase).
+  private history:string[]=[];
   private async paginate(expected:string,back:boolean){
     if(!back){
       const result=await nextResults(this,expected);
@@ -337,7 +343,7 @@ export class BrowserSession {
         session.close();
         throw Error('The verified browser tab changed.');
       }
-      if(!['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare','verify'].includes(action))
+      if(!['read','up','down','inspect','next','previous','search','refine','compare_first','open','open_listing','back','return_listing','compare','verify'].includes(action))
         throw Error('Unsupported page action.');
       if(action==='verify'){
         if(!session.shoppingConstraints)throw Error('No bound shopping constraints for this session.');
@@ -408,7 +414,7 @@ export class BrowserSession {
         if(!comparison.groups.length)throw Error('The observed listings do not share a comparable currency and size group.');
         return {...comparison,comparedListings:targets.length,shoppingContext:session.shoppingContext(),coverage:session.coverage()};
       }
-      if(action==='search'||action==='open_listing'||action==='return_listing'){
+      if(action==='search'||action==='open'||action==='open_listing'||action==='back'||action==='return_listing'){
         const revision=await session.checkpoint();
         const pages=session.context.pages();
         const page=pages[0];
@@ -418,24 +424,29 @@ export class BrowserSession {
           session.references.clear();
           return await searchSite(session,phrase);
         }
-        if(action==='return_listing'){
-          const target=session.listingReturn;
-          if(!target||!session.results.has(target))throw Error('No verified listing return page.');
+        if(action==='back'||action==='return_listing'){
+          const target=action==='back'?session.history.at(-1):session.listingReturn;
+          if(!target||new URL(target).origin!==session.origin)throw Error('No verified page to go back to.');
           session.references.clear();
           const result=await navigateVisible(session.context,target,session.signal,session,revision,expected);
-          session.listingReturn=undefined;
-          return {...result,returnedToResults:true};
+          if(action==='back')session.history.pop();
+          if(session.listingReturn===target)session.listingReturn=undefined;
+          return {...result,returnedToResults:true,canGoBack:session.history.length>0};
         }
         // Only follow an observed product link that still matches the live
         // anchor and structured offer. Do not execute page event handlers,
         // click arbitrary buttons, submit forms or carry URL parameters.
-        if(session.listingReturn)throw Error('Return to results before opening another listing.');
+        if(action==='open_listing'&&session.listingReturn)throw Error('Return to results before opening another listing.');
         const selected=reference?session.references.get(reference):undefined;
         session.references.clear();
         if(!selected)throw Error('Stale page reference.');
         const target=new URL(selected.href);
-        if(target.origin!==session.origin||target.username||target.password||target.search||target.hash||target.href===expected)
-          throw Error('Not a supported read-only listing address.');
+        // Read-only same-origin GET navigation to a link the host observed
+        // on the verified page. Listings keep the stricter no-query rule;
+        // general research links may carry their declared query.
+        if(target.origin!==session.origin||target.username||target.password||target.href===expected||
+           (action==='open_listing'&&(target.search||target.hash)))
+          throw Error('Not a supported read-only link address.');
         const matched=await page.evaluate(({address,selected})=>{
           if(location.href!==address)return false;
           const link=document.links[selected.index];
@@ -446,14 +457,16 @@ export class BrowserSession {
             getComputedStyle(link).visibility==='visible';
         },{address:expected,selected});
         const offers=await productObservations(page);
-        if(!matched||!offers.some(offer=>offer.url===target.href)||revision!==await session.checkpoint()||
+        if(!matched||(action==='open_listing'&&!offers.some(offer=>offer.url===target.href))||revision!==await session.checkpoint()||
            page.url()!==expected||session.context.pages().length!==1)
-          throw Error('The selected product listing could not be verified.');
+          throw Error('The selected link could not be verified.');
         const result=await navigateVisible(session.context,target.href,session.signal,session,revision,expected);
-        session.listingReturn=expected;
+        session.history.push(expected);
+        if(session.history.length>12)session.history.shift();
+        if(action==='open_listing'||offers.some(offer=>offer.url===target.href))session.listingReturn=expected;
         if(session.detailOffers.size<20||session.detailOffers.has(target.href))
           session.detailOffers.set(target.href,{offers:result.listedOffers,phrase:session.lastSearchPhrase});
-        return {...result,openedListing:true,canReturnToResults:true};
+        return {...result,openedListing:true,canReturnToResults:true,canGoBack:true};
       }
       if(action==='next'||action==='previous'){
         session.references.clear();
