@@ -123,6 +123,8 @@ test('real local browser: bound search, observed listing navigation, return, com
   assert.match(redirected.text,/Other/);
   assert.ok(requests.some(([,url])=>url==='/other'));
   session.close();
+  assert.equal(browserState(chat).mode,'closed');
+  browserControl(chat,'reopen','stop');
   assert.equal(browserState(chat),null);
   assert.equal((await invoke('read')).ok,false);
   // Real in-flight cancellation against a loopback-only delayed document.
@@ -142,6 +144,8 @@ test('real local browser: bound search, observed listing navigation, return, com
     assert.ok(requests.some(([,url])=>url==='/slow'));
     controller.abort();
     await rejection;
+    assert.equal(browserState(secondChat).mode,'closed');
+    browserControl(secondChat,'reopen','stop');
     assert.equal(browserState(secondChat),null);
   }finally{controller.abort();controller.signal.removeEventListener('abort',abort);}
 });
@@ -209,6 +213,8 @@ test('paused readers resume together, stop cancels all, and same-address replace
   session.finish();
   page={url:()=>origin+'/'};
   await assert.rejects(BrowserSession.currentPage(chat,session.id),/tab changed/);
+  assert.equal(browserState(chat).mode,'closed');
+  browserControl(chat,'reopen','stop');
   assert.equal(browserState(chat),null);
   const next=new BrowserSession(chat,origin,'msedge',{once(){},async close(){}},context);
   t.after(()=>next.close());
