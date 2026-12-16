@@ -153,3 +153,13 @@ test('runtime shutdown cancels queued mailbox reads and logical jobs', {timeout:
   await Promise.all([job,first,closing,mail.shutdown()]);
   assert.equal(mail.depth,0);
 });
+test('budget refresh requested while busy is applied when work drains',async()=>{
+  const runtime=new ResourceRuntime({...budget,gpuSlots:0,vramMiB:0}),hold=deferred(),entered=deferred();
+  const work=runtime.run({owner:'active',kind:'model'},async()=>{entered.resolve();await hold.promise;});await entered.promise;
+  assert.equal(runtime.refreshBudget(budget),false);
+  assert.equal(runtime.snapshot().budget.gpuSlots,0);
+  hold.resolve();await work;
+  assert.equal(runtime.snapshot().budget.gpuSlots,1);
+  assert.equal(await runtime.run({owner:'gpu',kind:'gpu'},()=>42),42);
+  await runtime.shutdown();
+});

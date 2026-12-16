@@ -45,11 +45,19 @@ export class ResourceRuntime {
   private readonly context = new AsyncLocalStorage<boolean>();
   private readonly closing = new AbortController();
   private readonly jobs = new Set<Promise<unknown>>();
+  private pendingBudget?: ResourceBudget;
   constructor(budget: ResourceBudget, private readonly maxQueued = 20) { this.admission = new ResourceAdmission(budget, maxQueued); }
   // Capacity can change only at an idle setup/settings checkpoint. Never
   // shrink or replace the allocator while a lease or waiter exists.
   refreshBudget(budget: ResourceBudget): boolean {
-    if (this.closed || this.jobs.size) return false;
+    if (this.closed) return false;
+    if (this.jobs.size) {
+      // Remember the newest survey instead of dropping it: it is applied
+      // as soon as the last lease/waiter settles, still never mid-flight.
+      this.pendingBudget = budget;
+      return false;
+    }
+    this.pendingBudget = undefined;
     this.admission = new ResourceAdmission(budget, this.maxQueued);
     return true;
   }
@@ -75,7 +83,13 @@ export class ResourceRuntime {
     const job = this.admission.run({owner: work.owner, resources, priority: work.priority, signal},
       () => this.context.run(true, () => runInProviderScope(signal, () => execute(signal))));
     this.jobs.add(job);
-    try { return await job; } finally { this.jobs.delete(job); }
+    try { return await job; } finally {
+      this.jobs.delete(job);
+      if (!this.closed && !this.jobs.size && this.pendingBudget) {
+        this.admission = new ResourceAdmission(this.pendingBudget, this.maxQueued);
+        this.pendingBudget = undefined;
+      }
+    }
   }
   // Never release on a timeout or signal alone. Non-cooperative work remains
   // owned until its adapter confirms settlement/cleanup.

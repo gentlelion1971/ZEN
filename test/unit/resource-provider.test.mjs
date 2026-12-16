@@ -59,3 +59,17 @@ test('shutdown reaches an implicit provider and waits for cleanup', {timeout:500
   await Promise.all([closing,rejected]);
   assert.equal(runtime.snapshot().active,0);
 });
+test('terminateOwnedChild resolves for an already-closed child', {timeout:5000}, async()=>{
+  const child=spawn(process.execPath,['-e',''],{stdio:'ignore',windowsHide:true});
+  await once(child,'close');
+  await terminateOwnedChild(child);
+});
+test('synchronous stop failure does not release before cleanup settles or mask abort', {timeout:5000}, async()=>{
+  const controller=new AbortController();
+  const work=withProviderCancellation(controller.signal,()=>{throw Error('stop failed');},async()=>{
+    controller.abort();
+    await new Promise(r=>setImmediate(r));
+    return 42;
+  });
+  await assert.rejects(work,{name:'AbortError'});
+});

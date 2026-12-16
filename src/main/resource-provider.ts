@@ -14,6 +14,9 @@ export async function runInProviderScope<T>(signal: AbortSignal, execute: () => 
 // A signal or successful kill request is not evidence of termination.
 // The caller must register this while the owned child is still tracked.
 export function terminateOwnedChild(child: ChildProcess): Promise<void> {
+  // The exact child may already have closed before ownership is handed
+  // here; its close event will not fire again, so do not wait for it.
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise(resolve => {
     const closed = () => { clearTimeout(escalate); resolve(); };
     child.once('close', closed);
@@ -35,15 +38,24 @@ export async function withProviderCancellation<T>(
   if (lease) signal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   signal?.throwIfAborted();
   let cleanup: Promise<void> | undefined;
-  const abort = () => { cleanup ??= stop(); };
+  // Capture a synchronous stop() failure as a rejected cleanup instead of
+  // throwing out of the abort event and releasing the lease early.
+  const abort = () => {
+    if (!cleanup) { cleanup = Promise.resolve().then(stop); cleanup.catch(() => {}); }
+  };
   signal?.addEventListener('abort', abort, { once: true });
+  let result: T;
   try {
-    const result = await run();
-    signal?.throwIfAborted();
-    return result;
-  } finally {
+    result = await run();
+  } catch (error) {
     signal?.removeEventListener('abort', abort);
-    if (cleanup) await cleanup;
-    signal?.throwIfAborted();
+    // Cleanup must settle before the lease is released, but its failure
+    // must not mask the operation/abort error already being reported.
+    if (cleanup) await cleanup.catch(() => {});
+    throw error;
   }
+  signal?.removeEventListener('abort', abort);
+  if (cleanup) await cleanup.catch(() => {});
+  signal?.throwIfAborted();
+  return result;
 }
