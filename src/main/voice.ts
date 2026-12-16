@@ -4,6 +4,7 @@
 // All code, comments, log messages and docs in this project are English only.
 
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
+import { terminateOwnedChild, withProviderCancellation } from './resource-provider.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {resolveDataDir} from './data-dir.js';
@@ -20,11 +21,11 @@ export class VoiceSidecar {
   private buffer = '';
   private queue: PendingRequest[] = [];
   private starting: Promise<void> | null = null;
-  isBusy(): boolean { return this.queue.length > 0; }
+  isBusy(): boolean { return !!this.stopping || this.queue.length > 0; }
 
   /** Start the sidecar if it is not already running. */
   start(): Promise<void> {
-    if (this.stopping) return this.stopping.then(() => this.start());
+    if (this.stopping) return Promise.reject(new Error('Provider is stopping.'));
     if (this.starting) return this.starting;
     if (this.child) return Promise.resolve();
     const startup = (async () => {
@@ -98,8 +99,10 @@ export class VoiceSidecar {
   }
 
   /** Transcribe an audio file to text. */
-  async transcribe(audioPath: string, model = 'tiny'): Promise<string> {
+  async transcribe(audioPath: string, model = 'tiny', signal?: AbortSignal): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     let res: { type?: string; text?: string };
     try {
       res = (await this.request({ type: 'transcribe', audioPath, model })) as {
@@ -113,11 +116,14 @@ export class VoiceSidecar {
       throw new Error(describeTranscribeError(e));
     }
     return res.text ?? '';
+    });
   }
 
   /** Synthesize speech to a wav file. Returns the wav path. */
-  async speak(text: string, voice = 'zh_CN-huayan-medium'): Promise<string> {
+  async speak(text: string, voice = 'zh_CN-huayan-medium', signal?: AbortSignal): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     const privateVoice=path.join(resolveDataDir(),'voice');
     fs.mkdirSync(privateVoice,{recursive:true});
     const outPath = path.join(privateVoice, `tts-${Date.now()}.wav`);
@@ -126,6 +132,7 @@ export class VoiceSidecar {
       audioPath?: string;
     };
     return res.audioPath ?? outPath;
+    });
   }
 
   stop(): Promise<void> {
@@ -133,9 +140,8 @@ export class VoiceSidecar {
     const child = this.child;
     if (!child) { this.starting = null; return Promise.resolve(); }
     // Keep ownership and pending requests until the exact child closes.
-    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    const closed = terminateOwnedChild(child);
     this.stopping = closed.finally(() => { this.stopping = null; });
-    try { child.kill(); } catch { /* No close evidence: retain ownership. */ }
     return this.stopping;
   }
 }
