@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import type { Memory, Project } from '../../../preload/preload.js';
+import type { ChatSummary, Memory, MemoryProposal, Project } from '../../../preload/preload.js';
 
+// SOUL / MEMORY cards (local Markdown files the user owns) plus the
+// extraction proposal queue: the model proposes, the user approves.
+// Nothing here is uploaded; files live in the private profile folder.
 export default function MemoryView() {
   const [globalMemories, setGlobalMemories] = useState<Memory[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -9,6 +12,15 @@ export default function MemoryView() {
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
   const [scope, setScope] = useState<'global' | 'project'>('global');
+  const [soul, setSoul] = useState('');
+  const [memoryMd, setMemoryMd] = useState('');
+  const [soulPath, setSoulPath] = useState('');
+  const [memoryPath, setMemoryPath] = useState('');
+  const [proposals, setProposals] = useState<MemoryProposal[]>([]);
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [chatId, setChatId] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const load = () => {
     // v0.2.32: a list IPC resolving null is an empty list, never a
@@ -19,6 +31,15 @@ export default function MemoryView() {
       const list = Array.isArray(p) ? p : [];
       setProjects(list);
       if (list.length > 0 && !projectId) setProjectId(list[0].id);
+    }).catch(() => undefined);
+    window.agent.soulMemory.get().then((f) => {
+      setSoul(f.soul); setMemoryMd(f.memory); setSoulPath(f.soulPath); setMemoryPath(f.memoryPath);
+    }).catch(() => undefined);
+    window.agent.soulMemory.proposals().then((v) => setProposals(Array.isArray(v) ? v : [])).catch(() => undefined);
+    window.agent.chats.list().then((c) => {
+      const list = Array.isArray(c) ? c : [];
+      setChats(list);
+      if (list.length > 0 && !chatId) setChatId(list[0].id);
     }).catch(() => undefined);
   };
 
@@ -47,6 +68,40 @@ export default function MemoryView() {
     }
   };
 
+  const saveFile = async (which: 'soul' | 'memory') => {
+    setBusy(true); setStatus('');
+    try {
+      const files = await window.agent.soulMemory.save(which, which === 'soul' ? soul : memoryMd);
+      setSoul(files.soul); setMemoryMd(files.memory);
+      setStatus(which === 'soul' ? 'SOUL.md saved.' : 'MEMORY.md saved.');
+    } catch (e) {
+      setStatus(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setBusy(false); }
+  };
+
+  const propose = async () => {
+    if (!chatId) return;
+    setBusy(true); setStatus('Asking the local model what is worth remembering…');
+    try {
+      const added = await window.agent.soulMemory.proposeFromChat(chatId);
+      setStatus(added.length ? `${added.length} new proposal(s) below — nothing is saved until you approve.` : 'No new durable memories found in that chat.');
+      load();
+    } catch (e) {
+      setStatus(`Extraction failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setBusy(false); }
+  };
+
+  const decide = async (id: string, approve: boolean) => {
+    setBusy(true);
+    try {
+      if (approve) await window.agent.soulMemory.approve(id);
+      else await window.agent.soulMemory.reject(id);
+      load();
+    } catch (e) {
+      setStatus(`Could not ${approve ? 'approve' : 'reject'}: ${e instanceof Error ? e.message : String(e)}`);
+    } finally { setBusy(false); }
+  };
+
   const table = (items: Memory[], s: 'global' | 'project') => (
     <table>
       <thead><tr><th>Key</th><th>Value</th><th /></tr></thead>
@@ -62,7 +117,44 @@ export default function MemoryView() {
   return (
     <div className="view">
       <h2>Memory</h2>
-      <p className="muted">Long-term facts the agent remembers and uses in every chat. Edit or delete anything here.</p>
+      <p className="muted">Your SOUL and MEMORY live as plain files on this computer only — never uploaded. Edit or delete anything here, or in any text editor.</p>
+      {status && <p className="muted">{status}</p>}
+      <div className="card">
+        <h3>SOUL — how ZEN should behave</h3>
+        <p className="muted">{soulPath}</p>
+        <textarea rows={8} value={soul} onChange={(e) => setSoul(e.target.value)} style={{ width: '100%' }} />
+        <button className="btn primary" disabled={busy} onClick={() => saveFile('soul')}>Save SOUL.md</button>
+      </div>
+      <div className="card">
+        <h3>MEMORY — curated long-term facts</h3>
+        <p className="muted">{memoryPath}</p>
+        <textarea rows={10} value={memoryMd} onChange={(e) => setMemoryMd(e.target.value)} style={{ width: '100%' }} />
+        <button className="btn primary" disabled={busy} onClick={() => saveFile('memory')}>Save MEMORY.md</button>
+      </div>
+      <div className="card">
+        <h3>Proposed memories — your approval required</h3>
+        <p className="muted">The local model can suggest durable facts from a chat. Nothing is remembered until you approve it here.</p>
+        <div className="field"><label>Chat</label>
+          <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
+            {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>
+        </div>
+        <button className="btn" disabled={busy || !chatId} onClick={propose}>Suggest memories from this chat</button>
+        {proposals.length === 0 ? <p className="muted">No pending proposals.</p> : (
+          <table>
+            <thead><tr><th>Proposal</th><th>Kind</th><th>Scope</th><th /></tr></thead>
+            <tbody>
+              {proposals.map((p) => (
+                <tr key={p.id}><td>{p.text}</td><td>{p.kind}</td><td>{p.scope}</td>
+                  <td>
+                    <button className="btn primary" disabled={busy} onClick={() => decide(p.id, true)}>Approve</button>{' '}
+                    <button className="btn danger" disabled={busy} onClick={() => decide(p.id, false)}>Reject</button>
+                  </td></tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
       <h3>Global memory</h3>
       {globalMemories.length === 0 ? <p className="muted">Nothing stored yet.</p> : table(globalMemories, 'global')}
       <h3>Project memory</h3>

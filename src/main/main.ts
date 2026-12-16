@@ -1883,6 +1883,28 @@ function registerIpc(): void {
     store.setMemory(scope, projectId, key, value),
   );
   ipcMain.handle('memories:delete', (_e, id: string) => store.deleteMemory(id));
+  // SOUL.md / MEMORY.md cards + extraction proposal queue (local only).
+  ipcMain.handle('soul-memory:get', () => readSoulMemory(dataDir()));
+  ipcMain.handle('soul-memory:save', (_e, which: 'soul' | 'memory', content: string) =>
+    writeSoulMemory(dataDir(), which, content));
+  ipcMain.handle('soul-memory:proposals', () => listProposals(dataDir()));
+  ipcMain.handle('soul-memory:propose-from-chat', async (_e, chatId: string) => {
+    const url = new URL(ollamaBaseUrl());
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('Memory extraction requires a local Ollama endpoint.');
+    const installed = await listOllamaModels();
+    const model = ['qwen3:8b', 'qwen2.5:7b', 'qwen3:4b', RESIDENT_MODEL].find((t) => installed.includes(t));
+    if (!model) throw new Error('No local model available');
+    const chat = store.listChats(undefined, true).find((c) => c.id === chatId);
+    const history = store.listMessages(chatId, 30).map((m) => `${m.role}: ${m.content.slice(0, 1800)}`).join('\n').slice(-18000);
+    const candidates = await extractProposals(ollamaBaseUrl(), model, history, AbortSignal.timeout(120000));
+    return queueProposals(dataDir(), candidates, chat?.projectId ? 'project' : 'global', chat?.projectId ?? null, chatId);
+  });
+  ipcMain.handle('soul-memory:approve', (_e, id: string) => {
+    const { proposal, appended } = approveProposal(dataDir(), id);
+    if (!appended && proposal.projectId) store.setMemory('project', proposal.projectId, proposal.kind, proposal.text);
+    return proposal;
+  });
+  ipcMain.handle('soul-memory:reject', (_e, id: string) => rejectProposal(dataDir(), id));
 
   // Tasks
   ipcMain.handle('tasks:list', (_e, projectId: string | null) => store.listTasks(projectId));
@@ -2408,6 +2430,7 @@ import { currentPhotoOperation, resolveBrowserRequest, resumePhotoTranslation, s
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
 import { AGENT_LOOP_SETTING, agentLoopDirectEnabled, directLoopEligible, directLoopPlan, DIRECT_LOOP_GUIDANCE } from './agent-loop-mode.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
+import { approveProposal, buildPersonalContext, extractProposals, listProposals, queueProposals, readSoulMemory, rejectProposal, writeSoulMemory } from './personal-memory.js';
 let startupProbe: AbortController | undefined;
 let residentTag: string | undefined;
 function startResident(): void {
@@ -3748,6 +3771,9 @@ async function executeChatSend(
     ...store.listMemories('global'),
     ...(chat.projectId ? store.listMemories('project', chat.projectId) : []),
   ];
+  // SOUL.md + cited, bounded memory retrieval (local files only).
+  // Project memories above are already scoped to this chat's project.
+  const personalContext = buildPersonalContext(text, readSoulMemory(dataDir()), memories);
   // The dedicated output folder (v0.2.23): the agent is told its path
   // so a created file goes somewhere real instead of an invented path.
   // If the folder cannot be resolved, the prompt line is omitted and
@@ -3790,7 +3816,8 @@ async function executeChatSend(
   const recentUserText=allPriorMessages.filter(m=>m.role==='user').slice(-6).map(m=>m.content.slice(0,500)).join('\n');
   const currentPage=activeBrowser?.mode==='idle'?currentPageTool(chatId,activeBrowser.id,recentUserText):undefined;
   const messages = [
-    { role: 'system' as const, content: buildSystemPrompt(memories, project ?? null, store.listAccounts().map((a) => ({ id: a.id, label: a.label, username: a.username })), permissions, modelLabel, outputFolder) },
+    { role: 'system' as const, content: buildSystemPrompt([], project ?? null, store.listAccounts().map((a) => ({ id: a.id, label: a.label, username: a.username })), permissions, modelLabel, outputFolder) },
+    ...(personalContext ? [{ role: 'system' as const, content: personalContext }] : []),
     {role: 'system' as const, content: 'Verified runtime identity. Use these facts for identity questions and never infer a version from history. ' + JSON.stringify({
       application: 'ZEN', version: app.getVersion(), answeringModel: model,
       selectedModel: resolved.ollamaTag ?? resolved.modelName ?? resolved.entry.label,
