@@ -2957,10 +2957,11 @@ async function executeChatSend(
   for(const detail of planningLog) recordTaskEvent(detail);
   const evidence = new ActionEvidence(semantic.requiredEffects);
   const saveReceipt=(receipt:ActionReceipt)=>{
-    activeTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
+    const nextTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
       ...(kind==='computer'||kind==='web'?{progress:evidence.snapshot()}:{})};
     // A failed receipt write must stop execution; do not replay an uncertain effect.
-    store.updateRunningTask(chatId,userMessage.id,activeTask);
+    store.updateRunningTask(chatId,userMessage.id,nextTask);
+    activeTask=nextTask;
   };
   const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult)=>{
       evidence.record(name, result);
