@@ -267,3 +267,39 @@ test('camera receipt binds one image and translation receives synthetic OCR cont
     }});
   assert.equal(result.translation,'夏季优惠 7.5%');
 });
+
+test('access challenges are detected deterministically without flagging normal pages',async()=>{
+  const {detectAccessChallenge,accessChallengeMessage}=await import('../../dist/main/browser-access.js');
+  assert.equal(detectAccessChallenge('Verify','Please verify you are human to continue.'),'captcha');
+  assert.equal(detectAccessChallenge('Security','Our systems detected unusual traffic from your network.'),'captcha');
+  assert.equal(detectAccessChallenge('Sign in','Enter the verification code from your authenticator app.'),'mfa');
+  assert.equal(detectAccessChallenge('Welcome','Please sign in to continue to your account.'),'login');
+  assert.equal(detectAccessChallenge('Fixture shop','Alpha shoes $22 size 7. Sign in for member prices.'),null);
+  assert.match(accessChallengeMessage('captcha'),/Take over/);
+});
+
+test('captcha fixture page is reported honestly and session survives for takeover',{timeout:60000},async t=>{
+  const server=createServer((req,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8');
+    res.end('<title>Security check</title><h1>Verify you are human</h1><p>Complete the CAPTCHA to continue.</p>');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const channel=process.platform==='win32'?'msedge':'chrome';
+  const browser=await chromium.launch({channel,headless:true,timeout:15000});
+  t.after(async()=>browser.close().catch(()=>{}));
+  const chat=randomUUID();
+  const session=await createScopedBrowserSession(chat,origin,channel,browser);
+  t.after(()=>session.close());
+  const nav=await navigateVisible(session.context,origin+'/',undefined,session,0);
+  assert.equal(nav.accessChallenge,'captcha');
+  assert.match(nav.text,/Take over/);
+  assert.deepEqual(nav.listedOffers,[]);
+  session.finish();
+  const read=await BrowserSession.currentPage(chat,session.id,undefined,'read');
+  assert.equal(read.accessChallenge,'captcha');
+  assert.deepEqual(read.links,[]);
+  assert.ok(browserState(chat),'session must survive so the user can take over');
+});

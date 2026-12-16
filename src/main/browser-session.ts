@@ -2,6 +2,7 @@ import {navigateVisible} from './browser-mcp.js';
 import {nextResults,searchSite} from './browser-search.js';
 import {productObservations,compareObservedOffers} from './product-observations.js';
 import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
+import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
 
@@ -250,6 +251,13 @@ export class BrowserSession {
         },{address:expected,selected});
         const listedOffers=await productObservations(page);
         if(page!==activePage())throw Error('The page changed during inspection.');
+        const accessChallenge=detectAccessChallenge(view.title,view.text);
+        if(accessChallenge){
+          session.references.clear();
+          return {title:view.title,text:accessChallengeMessage(accessChallenge),links:[],
+            moved:false,listedOffers:[],accessChallenge,
+            canReturnToResults:!!session.listingReturn,coverage:session.coverage()};
+        }
         const {anchors,...result}=view;
         session.references.clear();
         const prefix=randomUUID().slice(0,8);
