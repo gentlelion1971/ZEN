@@ -249,7 +249,7 @@ export function adjacentExchange(rows:ContentMessage[]){
   const [question,answer]=rows.slice(-2);
   if(question?.role!=='user'||answer?.role!=='assistant'||question.chatId!==answer.chatId)return;
   return [question,answer].map(row=>({
-    role:row.role,content:referenceExcerpt(conversationText(row),row.role==='assistant'?2600:600),
+    role:row.role,content:conversationText(row),
     attachmentIds:row.attachments?.slice(0,8).map(a=>a.attachmentId).filter(Boolean),
   }));
 }
