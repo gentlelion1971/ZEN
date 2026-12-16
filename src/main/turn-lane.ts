@@ -110,15 +110,16 @@ export class ResourceLane {
   get depth(){return this.owners.size+this.activeKeys.size+this.queue.length;}
   async submit(owner:string,execute:(signal:AbortSignal)=>Promise<void>){
     if(this.owners.has(owner))return 'duplicate';
-    if(this.closing.signal.aborted||this.owners.size>=this.capacity)return 'full';
+    if(this.resourceRuntime.closed||this.closing.signal.aborted||this.owners.size>=this.capacity)return 'full';
     this.owners.add(owner);
-    const job=Promise.resolve().then(()=>{this.closing.signal.throwIfAborted();return execute(this.closing.signal);});
+    const signal=AbortSignal.any([this.closing.signal,this.resourceRuntime.shutdownSignal]);
+    const job=Promise.resolve().then(()=>{signal.throwIfAborted();return execute(signal);});
     this.jobs.add(job);
     try{await job;return 'finished';}finally{this.owners.delete(owner);this.jobs.delete(job);}
   }
   async read<T>(key:string,execute:(signal:AbortSignal)=>Promise<T>,external?:AbortSignal):Promise<T>{
     this.resourceRuntime.assertUnleased();
-    const signal=external?AbortSignal.any([external,this.closing.signal]):this.closing.signal;
+    const signal=AbortSignal.any([this.closing.signal,this.resourceRuntime.shutdownSignal,...(external?[external]:[])]);
     signal.throwIfAborted();
     if(this.queue.length+this.activeKeys.size>=this.capacity)throw Error('I/O queue full');
     const job=new Promise<T>((resolve,reject)=>{
@@ -136,7 +137,7 @@ export class ResourceLane {
     try{return await job;}finally{this.jobs.delete(job);}
   }
   private drain(){
-    while(!this.closing.signal.aborted&&this.activeKeys.size<this.concurrency){
+    while(!this.resourceRuntime.closed&&!this.closing.signal.aborted&&this.activeKeys.size<this.concurrency){
       const i=this.queue.findIndex(e=>!this.activeKeys.has(e.key));if(i<0)return;
       this.queue.splice(i,1)[0].start();
     }

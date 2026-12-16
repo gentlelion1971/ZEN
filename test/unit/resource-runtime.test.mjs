@@ -137,3 +137,19 @@ test('runtime shutdown wakes paused turns without a separate lane stop', {timeou
   hold.resolve();await first;await closing;assert.equal(lane.depth,0);
   assert.equal(await lane.submit('late',async()=>{},()=>{}),'full');
 });
+
+test('runtime shutdown cancels queued mailbox reads and logical jobs', {timeout:5000}, async()=>{
+  const runtime=new ResourceRuntime(budget), mail=new ResourceLane(1,20,runtime);
+  const hold=deferred(), entered=deferred(), started=deferred();
+  const job=mail.submit('job',async signal=>{started.resolve(signal);await hold.promise;});
+  const first=mail.read('key',async()=>{entered.resolve();await hold.promise;});
+  await entered.promise;
+  const second=assert.rejects(mail.read('key',async()=>assert.fail()),{name:'AbortError'});
+  const closing=runtime.shutdown();
+  assert.ok((await started.promise).aborted);
+  await second;
+  assert.equal(await mail.submit('late',async()=>assert.fail()),'full');
+  hold.resolve();
+  await Promise.all([job,first,closing,mail.shutdown()]);
+  assert.equal(mail.depth,0);
+});

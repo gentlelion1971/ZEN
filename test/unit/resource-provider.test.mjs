@@ -44,3 +44,18 @@ test('provider result cannot outrun cancellation cleanup',async()=>{
   assert.equal(settled,false);
   release();await rejected;
 });
+
+test('shutdown reaches an implicit provider and waits for cleanup', {timeout:5000}, async()=>{
+  const runtime=new ResourceRuntime(budget);
+  const ready=Promise.withResolvers(), cleanup=Promise.withResolvers(), result=Promise.withResolvers();
+  const work=runtime.run({owner:'voice',kind:'cpu-media'},()=>
+    withProviderCancellation(undefined,()=>{result.resolve();return cleanup.promise;},()=>{ready.resolve();return result.promise;}));
+  const rejected=assert.rejects(work,{name:'AbortError'});
+  await ready.promise;
+  const closing=runtime.shutdown();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(runtime.snapshot().active,1);
+  cleanup.resolve();
+  await Promise.all([closing,rejected]);
+  assert.equal(runtime.snapshot().active,0);
+});

@@ -1,3 +1,4 @@
+import { runInProviderScope } from './resource-provider.js';
 import os from 'node:os';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ResourceAdmission, type ResourceBudget } from './resource-admission.js';
@@ -72,7 +73,7 @@ export class ResourceRuntime {
       gpuSlots: budget.gpuSlots, vramMiB: budget.vramMiB, modelSlots: 1,
     };
     const job = this.admission.run({owner: work.owner, resources, priority: work.priority, signal},
-      () => this.context.run(true, () => execute(signal)));
+      () => this.context.run(true, () => runInProviderScope(signal, () => execute(signal))));
     this.jobs.add(job);
     try { return await job; } finally { this.jobs.delete(job); }
   }
