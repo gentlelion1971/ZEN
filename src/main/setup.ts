@@ -685,7 +685,7 @@ async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   if (!packages.ok) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(packages.missing) };
   }
-  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition verified with a local sample.' };
+  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition and synthesis verified with local samples.' };
 }
 
 /** Run a command with its output captured (never stdio:'ignore'): stdout and
@@ -904,7 +904,7 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     logSetup(`Step 4/4 done: Piper voice models (${downloadedModels} downloaded, ${skippedModels} already present — skipped).`);
     // Final verification: never report success when a step actually failed.
     // A missing package or model file throws with exactly what is missing.
-    step(4,'Verifying local speech recognition. Missing Whisper weights may download.');
+    step(4,'Verifying local speech recognition and synthesis. Missing Whisper weights may download.');
     const status = await checkVoice(true);
     if (!status.ready) {
       throw new Error(`Voice install finished but verification failed: ${status.detail} See setup-log.txt in the app data folder.`);
