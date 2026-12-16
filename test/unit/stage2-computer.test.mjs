@@ -31,7 +31,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     const product=(name,price,path)=>({ '@type':'Product',name,size:'7',numberOfItems:1,offers:{'@type':'Offer',price,priceCurrency:'USD',url:path}});
     const a=product('Alpha shoes',22,'/alpha'),b=product('Beta shoes',17,'/beta');
     const metadata=products=>'<script type="application/ld+json">'+JSON.stringify(products)+'</script>';
-    if(url.pathname==='/results'&&url.searchParams.get('q')==='shoes size 7'){
+    if(url.pathname==='/results'&&url.searchParams.get('q')==='shoe size 7'){
       res.end('<title>Results</title>'+form+'<article><a href="/alpha">Alpha shoes</a> $22 size 7</article><article><a href="/beta">Beta shoes</a> $17 size 7</article><a href="/other">Unrelated</a>'+metadata([a,b]));
     }else if(url.pathname==='/alpha'||url.pathname==='/beta'){
       const item=url.pathname==='/alpha'?a:b;
@@ -64,7 +64,7 @@ test('real local browser: bound search, observed listing navigation, return, com
   const searched=await invoke('search',{query:'size 7 shoes'});
   assert.equal(searched.ok,true,searched.error);
   assert.equal(searched.data.searchVerified,true);
-  assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoes+size+7');
+  assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoe+size+7');
   let view=await invoke('read');
   assert.equal(view.ok,true,view.error);
   const first=view.data.links.find(x=>x.label==='Alpha shoes');
@@ -92,7 +92,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     observed.push(detail.data.listedOffers[0]);
     const back=await invoke('return_listing');
     assert.equal(back.ok,true,back.error);
-    assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoes+size+7');
+    assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoe+size+7');
   }
   assert.deepEqual(observed.map(x=>[x.name,x.size,x.currency,x.price]),[['Alpha shoes','7','USD',22],['Beta shoes','7','USD',17]]);
   assert.ok(observed[1].price<observed[0].price);

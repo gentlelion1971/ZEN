@@ -1,5 +1,6 @@
 import type {BrowserSession} from './browser-session.js';
 import {navigateVisible} from './browser-mcp.js';
+import {editDistance} from './shopping-constraints.js';
 
 // The model must bind the public search phrase before seeing any page data.
 // Never copy the full request, a URL, or a string taken from page content.
@@ -33,7 +34,13 @@ export function boundSearch(value:unknown,request:string,url:string,recentUserTe
   for(const token of searchTokens(value as string)){
     if(token.length>32)fail();
     if(FILLER.has(token))continue;
-    const form=[...variants(token)].find(candidate=>(available.get(candidate)??0)>0);
+    // One-edit misspelling tolerance ("sneeker" typed, "sneaker" queried):
+    // the model may normalize an obvious typo in a search phrase. This
+    // only widens the phrase binding, never the destination binding.
+    const form=[...variants(token)].find(candidate=>(available.get(candidate)??0)>0)
+      ?? (token.length>=5 ? [...available.keys()].find(candidate=>
+          candidate.length>=5 && (available.get(candidate)??0)>0 && editDistance(token,candidate)<=1)
+        : undefined);
     if(!form)fail();
     available.set(form!,available.get(form!)!-1);
   }

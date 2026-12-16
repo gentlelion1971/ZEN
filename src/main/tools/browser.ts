@@ -10,7 +10,7 @@ import type { Browser, Locator, Page } from 'playwright';
 import playwright from 'playwright';
 import {BrowserSession,createScopedBrowserSession,takeSavedBrowserContext} from '../browser-session.js';
 import {navigateVisible} from '../browser-mcp.js';
-import {boundHomepage,validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
+import {namedSiteHomepage,validateBrowserArguments,validateBrowserChoice} from '../browser-launch.js';
 import {systemBrowserSpecs} from '../browser-setup.js';
 import fs from 'node:fs';
 
@@ -623,7 +623,7 @@ export const browserTools: ToolDefinition[] = [
       const denied = gateBrowse(ctx);
       if (denied) return { ok: false, error: denied };
       const literals=ctx.browserRequest?.match(/https?:\/\/[^\s<>"'，。]+/gi);
-      const homepage=ctx.browserRequest?boundHomepage(ctx.browserRequest):undefined;
+      const homepage=ctx.browserRequest?namedSiteHomepage(ctx.browserRequest):undefined;
       const bound=literals?.length===1?literals[0]:homepage;
       const url = toStringArg(args.url)||bound||'';
       const urlError = requireHttpUrl(url);
@@ -632,7 +632,11 @@ export const browserTools: ToolDefinition[] = [
         const request=ctx.browserRequest;
         if(args.siteQuery!==undefined&&(!request||!bound||url!==bound))
           return {ok:false,error:'Site search needs one bound address.'};
-        const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url,ctx.browserRecentUserText??'');
+        const boundQuery=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url,ctx.browserRecentUserText??'');
+        // Host builds the phrase from bound constraints so size/gender are
+        // never dropped and max budget never becomes a search keyword.
+        const constraints=parseShoppingConstraints([ctx.browserRecentUserText??'',request??'']);
+        const query=boundQuery&&hasShoppingConstraints(constraints)?shoppingQuery(constraints,boundQuery):boundQuery;
         const data=request && (literals?.length||homepage)
           ? await visibleLookup(ctx,url,request,query)
           : await browserService.fetchPageText(url);

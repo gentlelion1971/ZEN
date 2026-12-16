@@ -1,5 +1,5 @@
 // These are effects from a structured plan, never keywords matched against user text.
-export const effects = ['launch','open','navigate','move','type','key','focus','click','window','submit'] as const;
+export const effects = ['launch','open','navigate','search','move','type','key','focus','click','window','submit'] as const;
 export type ActionEffect = typeof effects[number];
 
 export function requestedEffects(input: unknown): ActionEffect[] {
@@ -25,7 +25,7 @@ const labels: Record<ActionEffect, [string,string]> = {
   launch:['app launch','启动应用'], open:['opening the item','打开项目'], navigate:['page load','加载网页'],
   move:['cursor position','鼠标位置'], type:['text entry','输入文字'], key:['keystroke','按键'],
   focus:['window focus','窗口焦点'], click:['control activation','激活控件'], window:['window change','窗口更改'],
-  submit:['form submission','提交表单'],
+  submit:['form submission','提交表单'], search:['site search','站内搜索'],
 };
 
 // Do not persist tool arguments, typed text or destinations. Match repeated effects
@@ -44,10 +44,21 @@ export class ActionEvidence {
   }
 
   record(name: string, result: unknown) {
-    const r = result as {ok?: boolean; data?: {navigationVerified?: boolean; outcomeVerified?: boolean; verified?: boolean}};
+    const r = result as {ok?: boolean; data?: {navigationVerified?: boolean; outcomeVerified?: boolean; verified?: boolean; searchVerified?: boolean}};
     if (!r?.ok) return; // Denied and failed calls are counted by the trace callback.
     this.calls++;
     const data = r.data;
+    // A verified site search also proves navigation, but navigation alone
+    // never proves the search: a shopping turn that only opened the
+    // homepage keeps 'search' pending and cannot pass the gate.
+    if (data?.searchVerified === true) {
+      for (const done of ['search', 'navigate'] as ActionEffect[]) {
+        const at = this.remaining.indexOf(done);
+        if (at >= 0) this.remaining.splice(at, 1);
+        if (!this.verified.includes(done)) this.verified.push(done);
+      }
+      return;
+    }
     const navigation=name==='computer_open'||name==='web_lookup'||name==='web_current_page';
     const effect = navigation && typeof data?.navigationVerified === 'boolean'
       ? 'navigate' : toolEffect(name);

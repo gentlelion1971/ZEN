@@ -73,6 +73,21 @@ export function boundHomepage(request:string,site?:string):string|undefined {
   return `https://www.${quoted}.com/`;
 }
 
+// Host-side named-site detection for a request that itself names the site
+// ("... on walmart.com", "... on walmart"): a bare hostname token, or a
+// known homepage brand, binds to that homepage. Used to offer site search
+// and to recognize shopping tasks; destination validation for a proposed
+// action still goes through boundHomepage/validateBrowserArguments.
+export function namedSiteHomepage(request:string):string|undefined {
+  const known=boundHomepage(request);
+  if(known)return known;
+  if(/https?:\/\//i.test(request)||request.includes('@'))return;
+  const hosts=[...request.matchAll(/\b(?:www\.)?([a-z0-9][a-z0-9-]{1,62})\.com\b/gi)]
+    .map(m=>m[1].toLowerCase()).filter(brand=>!genericSiteWords.has(brand));
+  if(new Set(hosts).size!==1)return;
+  return boundHomepage(request,hosts[0]);
+}
+
 export class UnrequestedBrowser extends Error {
   constructor() {
     super('I didn’t open anything. I can explain concepts, translate text, analyze photos, draw pictures, and help with desktop tasks. To open a website, include its full URL.');
