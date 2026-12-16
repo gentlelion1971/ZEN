@@ -56,7 +56,12 @@ export class BrowserSession {
   readonly id=randomUUID();
   mode:Mode='running';
   private controller=new AbortController();
-  private wake?:()=>void;
+  private readonly waiters=new Set<()=>void>();
+  private wake(){
+    for(const resolve of this.waiters)resolve();
+    this.waiters.clear();
+  }
+  private verifiedPage?:import('playwright').Page;
   private timer?:NodeJS.Timeout;
   private busy=true;
   private inFlight=false;
@@ -112,10 +117,16 @@ export class BrowserSession {
     signal?.throwIfAborted();
     session.busy=true;
     session.mode='running';
-    session.changed();
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
+      session.changed();
+      session.signal.throwIfAborted();
+      const pagesAtStart=session.context.pages();
+      if(pagesAtStart.length!==1||pagesAtStart[0]!==session.verifiedPage||pagesAtStart[0].url()!==expected){
+        session.close();
+        throw Error('The verified browser tab changed.');
+      }
       if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action))
         throw Error('Unsupported page action.');
       if(action==='compare'){
@@ -283,7 +294,7 @@ export class BrowserSession {
     sessions.delete(this.chat);
     this.controller.abort();
     clearTimeout(this.timer);
-    this.wake?.();
+    this.wake();
     publish(this.chat,null);
     void this.browser.close().catch(()=>{});
   }
@@ -299,7 +310,7 @@ export class BrowserSession {
     else if(command==='resume'&&(this.mode==='manual'||this.mode==='paused')){
       this.manualPending=false;
       this.mode=this.busy?'running':'idle';
-      this.wake?.();
+      this.wake();
     }else return;
     this.references.clear();
     this.revision++;
@@ -308,8 +319,7 @@ export class BrowserSession {
   async checkpoint(){
     while(this.mode==='manual'||this.mode==='paused'){
       this.signal.throwIfAborted();
-      await new Promise<void>(resolve=>{this.wake=resolve;});
-      this.wake=undefined;
+      await new Promise<void>(resolve=>this.waiters.add(resolve));
     }
     this.signal.throwIfAborted();
     return this.revision;
@@ -336,12 +346,20 @@ export class BrowserSession {
   async observe<T>(read:()=>Promise<T>){
     for(;;){
       const version=await this.checkpoint();
+      if(version!==this.revision)continue;
+      this.signal.throwIfAborted();
       const observation=await read();
-      if(version===await this.checkpoint())return observation;
+      await this.checkpoint();
+      this.signal.throwIfAborted();
+      if(version===this.revision)return observation;
     }
   }
   remember(verifiedUrl:string){
     this.signal.throwIfAborted();
+    const pages=this.context.pages();
+    if(pages.length!==1||pages[0].url()!==verifiedUrl||new URL(verifiedUrl).origin!==this.origin)
+      throw Error('The verified browser page changed.');
+    this.verifiedPage=pages[0];
     this.verifiedUrl=verifiedUrl;
     this.results.add(verifiedUrl);
   }
