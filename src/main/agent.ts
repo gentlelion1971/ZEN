@@ -373,14 +373,18 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
         // One correction per newly verified prefix. A proposal or a
         // discovery receipt alone never authorizes another action.
-        if(!opts.remote&&!readingPage&&!toolsUnsupported&&progress?.pending.length&&
+        // Also while reading a page: opening a homepage verifies navigate
+        // but leaves a pending search, which must continue in this turn
+        // (web_current_page search), not end as "website loaded".
+        if(!opts.remote&&!toolsUnsupported&&progress?.pending.length&&
+           (!readingPage||progress.pending.includes('search'))&&
            !progress.failures&&!progress.unverified.length&&progress.verified.length>0&&
            progress.verified.length>lastRecovery&&recoveryCount<2){
           lastRecovery=progress.verified.length;
           recoveryCount++;
           reminder='The current task is incomplete. Verified effects: '+JSON.stringify(progress.verified)+
             '. Pending effects: '+JSON.stringify(progress.pending)+
-            '. Continue only steps explicitly authorized by the current request. Never repeat finished steps. If blocked, explain what is missing.';
+            '. Continue only steps explicitly authorized by the current request. Never repeat finished steps. If a search is pending on the open page, call web_current_page action search now with the user constraints. If blocked, explain what is missing.';
           opts.onThinking?.('Checking remaining steps against verified tool results.\n');
           return {kind:'continue'};
         }

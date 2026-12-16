@@ -18,6 +18,19 @@ export interface ShoppingConstraints {
 
 const COLORS = ['black','white','red','blue','green','yellow','pink','purple','gray','grey','brown','orange','silver','gold','navy','beige'];
 const ITEMS = ['sneakers','sneaker','shoes','shoe','boots','boot','sandals','sandal','jacket','coat','dress','shirt','pants','jeans','backpack','watch','headphones','laptop','phone','tablet','bike','bicycle','toy','book'];
+export function editDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++edits > 1) return edits;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return edits + (a.length - i) + (b.length - j);
+}
+
 const GENDER: [RegExp, ShoppingConstraints['gender']][] = [
   [/\b(boy|boys|boy's|boys')\b/i, 'boy'],
   [/\b(girl|girls|girl's|girls')\b/i, 'girl'],
@@ -40,7 +53,18 @@ export function parseShoppingConstraints(texts: string[]): ShoppingConstraints {
     if (budget) { out.maxBudget = Number(budget[1]); out.currency = 'USD'; }
     for (const [re, gender] of GENDER) if (re.test(t)) { out.gender = gender; break; }
     for (const color of COLORS) if (new RegExp(`\\b${color}\\b`).test(t)) out.color = color === 'grey' ? 'gray' : color;
-    for (const item of ITEMS) if (new RegExp(`\\b${item}\\b`).test(t)) { out.item = item; break; }
+    // Last item mention wins ("boy shoes ... black sneeker" -> sneaker),
+    // with one-edit misspelling tolerance for longer item words so a typo
+    // does not drop the item from the bound constraints.
+    let itemAt = -1;
+    for (const word of t.match(/[a-z][a-z'-]*/g) ?? []) {
+      const at = t.indexOf(word, itemAt + 1);
+      const exact = ITEMS.find(item => item === word);
+      const fuzzy = exact ?? (word.length >= 5
+        ? ITEMS.find(item => item.length >= 5 && editDistance(word, item) <= 1)
+        : undefined);
+      if (fuzzy && at >= itemAt) { out.item = fuzzy.endsWith('sses')||fuzzy==='dress' ? fuzzy : fuzzy.replace(/s$/, ''); itemAt = at; }
+    }
     if (/\bno brand\b|\bany brand\b|\bbrand (?:not|isn't|is not) required\b/.test(t)) {
       out.brandRequired = false; out.brand = undefined;
     }
@@ -146,4 +170,34 @@ export function isBrowserContinuationWithAttachment(input: {
   if (/\b(read|extract|ocr|transcribe|translate|summarize|describe)\b[^.]*\b(image|photo|screenshot|picture|attachment|document)\b/.test(t)) return false;
   if (/\b(what does|what is in|what's in)\b[^.]*\b(image|photo|screenshot|picture)\b/.test(t)) return false;
   return true;
+}
+
+// A named-site request that names an item/constraints, or a follow-up
+// asking to search for the product from earlier turns, is a shopping
+// task: opening the homepage is a prerequisite, never completion.
+// Owner 2026-12-16: "can you shop a pair of boy shoes of size 7, black
+// sneeker, less than $50 on walmart.com" and then "please search the
+// product for me" both ended as open-only native visits. Pure opening
+// ("open walmart", "can you shop on walmart" with no item) is not a
+// site search and keeps the visit path.
+export interface SiteSearchRequest {
+  constraints: ShoppingConstraints;
+  query: string;
+}
+export function siteSearchRequest(text: string, recentUserTexts: string[] = []): SiteSearchRequest | undefined {
+  const t = text.toLowerCase();
+  if (/\b(do not|don't|never|stop)\b[^.]*\b(shop|search|buy|find)\b/.test(t)) return;
+  if (/\b(what|how)\b[^.]*\b(can you|do you)\b/.test(t) && !/\b(shop|search|find|buy)\b/.test(t)) return;
+  const constraints = parseShoppingConstraints([...recentUserTexts, text]);
+  if (!hasShoppingConstraints(constraints)) return;
+  const verb = /\b(shop|shopping|search|find|buy|look for|looking for|compare|get me)\b/.test(t);
+  const current = parseShoppingConstraints([text]);
+  const itemWithConstraint = !!current.item &&
+    !!(current.size || current.gender || current.color || current.maxBudget !== undefined);
+  if (!verb && !itemWithConstraint) return;
+  // A bare search verb needs an item from this or an earlier turn, so
+  // "search my files" style requests are not hijacked without a product.
+  if (!constraints.item && !(verb && (constraints.size || constraints.gender))) return;
+  const query = shoppingQuery(constraints);
+  return query ? { constraints, query } : undefined;
 }
