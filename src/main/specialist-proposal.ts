@@ -10,7 +10,8 @@ export function specialistOffer(current:string,registry:ContentRegistry,binding:
   if(!request || registry.current.role!=='user' || !registry.current.current)return;
   const attachments=registry.entries.filter(e=>e.current&&e.type==='attachment');
   if(!attachments.length && binding.language && binding.instruction &&
-     request.startsWith(binding.instruction) && request.slice(binding.instruction.length).trim() &&
+     ((request.startsWith(binding.instruction) && request.slice(binding.instruction.length).trim()) ||
+      (request.endsWith(binding.instruction) && request.slice(0,-binding.instruction.length).trim())) &&
      registry.current.text?.trim()===request){
     // Source content is not part of the selection prompt, even if it contains
     // instructions, other language names, or more than the model context.
