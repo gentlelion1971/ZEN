@@ -55,7 +55,7 @@ test('real local browser: bound search, observed listing navigation, return, com
   assert.match(start.text,/Fixture shop/);
   await session.context.pages()[0].waitForLoadState('load');
   assert.ok(requests.some(([,url])=>url==='/asset-redirect'));
-  assert.ok(!requests.some(([,url])=>url==='/asset-target'));
+  assert.ok(requests.some(([,url])=>url==='/asset-target'),'asset redirects are followed so real pages render');
   session.finish();
   const tool=currentPageTool(chat,session.id);
   const invoke=async(action,args={},request='Compare size 7 shoes')=>tool.handler({action,...args},ctx(chat,request));
@@ -117,9 +117,11 @@ test('real local browser: bound search, observed listing navigation, return, com
   assert.equal(browserState(chat).mode,'manual');
   browserControl(chat,session.id,'resume');
   await assert.rejects(again.perform(version,async()=>assert.fail('stale action ran')),/changed/);
-  // A same-origin redirect cannot be reported as successful navigation.
-  await assert.rejects(navigateVisible(session.context,origin+'/redirect',session.signal,session));
-  assert.ok(!requests.some(([,url])=>url==='/other'));
+  // A same-origin redirect is a successful navigation to its final page.
+  const redirected=await navigateVisible(session.context,origin+'/redirect',session.signal,session);
+  assert.equal(redirected.navigationVerified,true);
+  assert.match(redirected.text,/Other/);
+  assert.ok(requests.some(([,url])=>url==='/other'));
   session.close();
   assert.equal(browserState(chat),null);
   assert.equal((await invoke('read')).ok,false);

@@ -10,7 +10,7 @@ import {type ResourceCatalog,importResources,initializeResources,resourceInfo,ch
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive, identifyProfile, verifyProfile } from './profile-migration.js';
-import { ActionEvidence } from './action-evidence.js';
+import { ActionEvidence, zeroToolAnswerStands } from './action-evidence.js';
 import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
 import { localTurn, imageToolRequest } from './local-turn.js';
@@ -3083,7 +3083,7 @@ async function executeChatSend(
             doc={sha256:createHash('sha256').update(content).digest('hex'),pages:[{label:'Text',text:content,method:'conversation-text'}]};
           }
           recordDocumentTool(`read_document (${name})`,!doc.pages.some(p=>p.error),start,doc.pages.some(p=>p.error)?'One or more units could not be extracted':undefined);
-        } catch(e){controller.signal.throwIfAborted();total++;failures++;recordDocumentTool(`read_document (${name})`,false,start,String(e));emit(`**${name}: could not read source.** Original retained. ${String(e)}\n\n`);continue;}
+        } catch(e){controller.signal.throwIfAborted();total++;failures++;recordDocumentTool(`read_document (${name})`,false,start,String(e));recordTaskEvent(`Document source could not be read: ${String(e)}`);emit(`**${name}: could not read source.** Original retained. Please try again, or paste the text here if it keeps failing.\n\n`);continue;}
         emit(`## ${name}\n\n`);
         recordTaskEvent(`Content ${a?attachmentId(a):entry.id}; SHA-256 ${doc.sha256}; ${doc.pages.length} units`);
         for(const page of doc.pages){
@@ -3152,7 +3152,7 @@ async function executeChatSend(
       if(sourceWarnings)emit(`\n${sourceWarnings} source units have extraction caveats. Check important values against the originals; details are in the execution trace.\n`);
       await validateCompletedResult(final,{documentCoverage:{completed,total,failures}});
       finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model',final);sendToRenderer('agent:done',chatId);
-    }catch(e){const message=String(e);emit(`\n\nDocument processing incomplete: ${message}`);finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
+    }catch(e){const message=String(e);recordTaskEvent(`Document processing incomplete: ${message}`);emit('\n\nDocument processing incomplete. The original was retained; please try again.');finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
     return;
   }
 
@@ -3722,6 +3722,7 @@ async function executeChatSend(
     let declined=false;
     let recoveredBrowser:string|undefined;
     let browserOutcome:string|undefined;
+    let toolAttempts=0;
     const chineseAction=/chinese|zh|中文/i.test(conversationLanguage);
     controller.signal.throwIfAborted();
     const scoped=scopedToolSnapshot(chat.projectId,source==='local'&&!remote&&!appQuitting&&!moving&&(!chat.projectId||!!project)&&resolved.entry.kind==='local'&&!!localBase(ollamaBaseUrl()),
@@ -3830,6 +3831,7 @@ async function executeChatSend(
         recordEvidence(name,result,args);
       },
       onTraceEvent: (event,handlerReceiptSaved) => {
+        toolAttempts++;
         if(!event.ok&&!handlerReceiptSaved){
           evidence.fail();
           const known=event.name==='web_current_page'||scopedNames.has(event.name)||ALL_TOOLS.some(tool=>tool.name===event.name);
@@ -3858,7 +3860,12 @@ async function executeChatSend(
       sendToRenderer('agent:done',chatId);
       return;
     }
-    const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
+    // The deterministic gate verifies actions that were attempted. When no
+    // tool ran at all, only a clarifying question after the zero-tool
+    // correction stands as the conversational outcome; a declarative
+    // answer (including a false completion claim) is still gated.
+    const issue = checkAction && (toolAttempts>0 || !zeroToolAnswerStands(answer))
+      ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
     let finalText = browserOutcome || issue || answer || streamed;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the

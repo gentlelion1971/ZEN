@@ -81,3 +81,12 @@ export class ActionEvidence {
     return parts.join('\n');
   }
 }
+
+// After the one bounded zero-tool correction, a text answer may stand as
+// the conversational outcome only when it asks for the missing detail
+// (which item, which app, which editor). A declarative answer on an
+// action plan with pending effects - above all a completion claim with
+// no tool evidence - must still go through the deterministic gate.
+export function zeroToolAnswerStands(answer: string): boolean {
+  return /[?\uFF1F]/.test(answer);
+}

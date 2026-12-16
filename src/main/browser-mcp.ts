@@ -71,11 +71,23 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       if(pages.length!==1)throw Error('The browser did not reach a single page.');
       const page=pages[0];
       const observed=page.url();
-      if(observed!==new URL(url).href)throw Error('Navigation did not reach the exact requested address.');
+      // Real sites redirect (homepages, locale and sign-in hops). A final
+      // address on the same authorized origin is a successful navigation;
+      // a different origin never is, and the route guard already aborts
+      // off-origin top-level hops.
+      if(new URL(observed).origin!==new URL(url).origin)
+        throw Error('Navigation left the authorized site.');
       if(!loaded||observed.split('#')[0]!==loaded.split('#')[0])
         throw Error('The requested page did not return a successful response.');
       const title=await page.title();
       const text=await page.locator('body').innerText({timeout:4000});
+      // Never report a blank page as verified. A bot wall or sign-in page
+      // has text and is surfaced by access-challenge detection below; a
+      // truly empty render is an honest failure, not a success.
+      if(!text.trim()&&!title.trim()){
+        const rendered=await page.evaluate(()=>!!document.querySelector('img,canvas,video,svg,input,button,a'));
+        if(!rendered)throw Error('The page loaded blank; nothing rendered. The site may be blocking this browser session.');
+      }
       const listedOffers=await productObservations(page);
       signal?.throwIfAborted();
       if(page.url()!==observed)throw Error('The page changed while it was being read.');

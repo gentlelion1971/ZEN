@@ -16,8 +16,13 @@ export const safeStorage = {
   },
 };
 
+// Per-process directories: node --test runs test files in parallel
+// processes, and a shared output folder let one file's cleanup delete
+// another file's in-flight artifacts (CI race, 2026-12-16).
 export const app = {
-  getPath: (name) => (name === 'userData' ? '/tmp/zen-test-user-data' : '/tmp/zen-test'),
+  getPath: (name) => (name === 'userData'
+    ? `/tmp/zen-test-user-data-${process.pid}`
+    : `/tmp/zen-test-${process.pid}`),
   getAppPath: () => '/tmp/zen-test-app',
   getVersion: () => '0.2.0',
 };

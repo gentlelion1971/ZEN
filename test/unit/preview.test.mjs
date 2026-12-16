@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {ActionEvidence} from '../../dist/main/action-evidence.js';
+import {ActionEvidence,zeroToolAnswerStands} from '../../dist/main/action-evidence.js';
 import {importProfile,previousProfiles} from '../../dist/main/profile-migration.js';
 
 function fixture(t) {
@@ -89,4 +89,11 @@ test('launching a browser does not establish requested navigation',()=>{
   const evidence = new ActionEvidence(['navigate']);
   evidence.record('computer_launch_app',{ok:true,data:{application:'Edge'}});
   assert.match(evidence.issue(false),/No successful call for: page load/);
+});
+
+test('zero-tool answer stands only as a clarifying question',()=>{
+  assert.equal(zeroToolAnswerStands('What would you like to buy?'),true);
+  assert.equal(zeroToolAnswerStands('Which app should I open？'),true);
+  assert.equal(zeroToolAnswerStands('I typed the requested text successfully.'),false);
+  assert.equal(zeroToolAnswerStands('Yes, I can do that.'),false);
 });
