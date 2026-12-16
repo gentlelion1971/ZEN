@@ -219,6 +219,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let lastRecovery=-1;
   let recoveryCount=0;
   let zeroToolReminder=false;
+  let searchBindingRetries=0;
   let reminder:string|undefined;
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
@@ -477,12 +478,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           const verifiedOpen=result.ok&&page?.navigationVerified===true&&!!opts.browserRequest&&
             ['computer_open','web_lookup'].includes(def.name);
           if(def.name==='web_current_page'||(scopedLookup&&def.name==='web_lookup')||verifiedOpen){
-            if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
+            // A rejected search phrase ran nothing and changed nothing:
+            // hand the specific binding error back so the model can retry
+            // once or twice with a corrected query instead of ending the
+            // turn. Identical retries are already blocked above.
+            if(!result.ok&&def.name==='web_current_page'&&result.error?.startsWith('Search query not bound')&&searchBindingRetries<2){
+              searchBindingRetries++;
+            }else if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
+            else{
             if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
             observations++;
             lastPageCall=signature;
             if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
+            }
           }
           if(!opts.remote&&effect&&result.ok)completedCalls.add(signature);
           if(!opts.remote&&opts.progress&&effect){

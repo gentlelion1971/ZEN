@@ -1,4 +1,4 @@
-import {boundSearch,publicSearchTarget,searchSite} from '../browser-search.js';
+import {boundSearch,publicSearchTarget,searchSite,SEARCH_BINDING_ERROR} from '../browser-search.js';
 // Browser tools: web lookup, web search, form filling/submission, price comparison.
 // Uses Playwright Chromium for page loads and form automation, and the
 // DuckDuckGo Lite page (no API key) for web search.
@@ -536,10 +536,10 @@ export async function openVerifiedBrowserDestination(ctx:ToolContext,url:string,
 }
 
 // A turn-scoped capability. The model receives no session or chat identifier.
-export function currentPageTool(chat:string,id:string):ToolDefinition{
+export function currentPageTool(chat:string,id:string,recentUserText=''):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Use for every follow-up on the already-open visible site, including searching it for an item: action search with query quoted from the current request reuses this window. Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    description:'Use for every follow-up on the already-open visible site, including searching it for an item: action search with a query assembled only from words and numbers the user typed in this chat (item, size, budget across recent messages) reuses this window; never add details the user did not provide. Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search the same way. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
     parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
@@ -551,10 +551,10 @@ export function currentPageTool(chat:string,id:string):ToolDefinition{
         return {ok:false,error:'This turn cannot access the requested browser action.'};
       try{
         if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
-        const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,''):undefined;
+        const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,'',recentUserText):undefined;
         ctx.onProgress?.(action==='compare'?'Comparing the observed product metadata.':action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
         return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};
-      }catch{return {ok:false,error:'The page, reference or requested action could not be verified.'};}
+      }catch(error){return {ok:false,error:error instanceof Error&&error.message.startsWith(SEARCH_BINDING_ERROR)?error.message:'The page, reference or requested action could not be verified.'};}
     }
   };
 }
