@@ -20,6 +20,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     requests.push([req.method,req.url]);
     const url=new URL(req.url,'http://127.0.0.1');
     if(req.method!=='GET'){res.writeHead(405).end();return;}
+    if(url.pathname==='/asset-redirect'){res.writeHead(302,{location:'/asset-target'}).end();return;}
     if(url.pathname==='/redirect'){res.writeHead(302,{location:'/other'}).end();return;}
     if(url.pathname==='/slow'){
       const timer=setTimeout(()=>{if(!res.destroyed)res.end('<title>Late page</title>');},4000);
@@ -35,7 +36,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     }else if(url.pathname==='/alpha'||url.pathname==='/beta'){
       const item=url.pathname==='/alpha'?a:b;
       res.end('<title>'+item.name+'</title><h1>'+item.name+'</h1><p>Verified detail size 7 $'+item.offers.price+'</p>'+metadata([item]));
-    }else if(url.pathname==='/')res.end('<title>Fixture shop</title>'+form+'<h1>Fixture shop</h1>');
+    }else if(url.pathname==='/')res.end('<title>Fixture shop</title>'+form+'<h1>Fixture shop</h1><img src="/asset-redirect">');
     else res.end('<title>Other</title><h1>Other</h1>');
   });
   server.listen(0,'127.0.0.1');
@@ -52,6 +53,9 @@ test('real local browser: bound search, observed listing navigation, return, com
   const start=await navigateVisible(session.context,origin+'/',session.signal,session);
   assert.equal(start.navigationVerified,true);
   assert.match(start.text,/Fixture shop/);
+  await session.context.pages()[0].waitForLoadState('load');
+  assert.ok(requests.some(([,url])=>url==='/asset-redirect'));
+  assert.ok(!requests.some(([,url])=>url==='/asset-target'));
   session.finish();
   const tool=currentPageTool(chat,session.id);
   const invoke=async(action,args={},request='Compare size 7 shoes')=>tool.handler({action,...args},ctx(chat,request));
@@ -187,4 +191,115 @@ test('nonboolean receipt and read-only observation cannot satisfy a desktop effe
   evidence.record('web_current_page',{ok:true,data:{text:'observed'}});
   assert.match(evidence.issue(false),/unverified: window focus/);
   assert.match(evidence.issue(false),/No successful call for: text entry/);
+});
+
+test('paused readers resume together, stop cancels all, and same-address replacement tabs are rejected',{timeout:3000},async t=>{
+  const chat=randomUUID(),origin='https://fixture.invalid';
+  let page={url:()=>origin+'/'};
+  const context={pages:()=>[page],once(){},on(){}};
+  const session=new BrowserSession(chat,origin,'msedge',{once(){},async close(){}},context);
+  t.after(()=>session.close());
+  session.remember(page.url());
+  session.control('pause');
+  const waiting=[session.checkpoint(),session.checkpoint()];
+  session.control('resume');
+  assert.deepEqual(await Promise.all(waiting),[2,2]);
+  session.finish();
+  page={url:()=>origin+'/'};
+  await assert.rejects(BrowserSession.currentPage(chat,session.id),/tab changed/);
+  assert.equal(browserState(chat),null);
+  const next=new BrowserSession(chat,origin,'msedge',{once(){},async close(){}},context);
+  t.after(()=>next.close());
+  next.control('pause');
+  const stopped=[next.checkpoint(),next.checkpoint()];
+  next.close();
+  for(const result of await Promise.allSettled(stopped))assert.equal(result.status,'rejected');
+});
+
+test('owner changes block keys and terminate text before the second burst',async()=>{
+  let owner='123456',bursts=0;
+  const adapter=createDesktopAdapter('linux',async(_,args)=>{
+    if(args[0]==='getactivewindow')return '123';
+    if(args[0]==='getwindowpid')return owner;
+    if(args[0]==='type'){bursts++;owner='654321';return '';}
+    assert.fail('unexpected dispatch');
+  });
+  await assert.rejects(adapter.type('123','abcdefghijklmnop',undefined,123456),/identity changed/);
+  assert.equal(bursts,1);
+  await assert.rejects(adapter.key('123','Tab',undefined,123456),/Invalid input target/);
+  await assert.rejects(adapter.control('123','restore',undefined,123456),/identity changed/);
+});
+
+test('Windows control validates owner before dispatch and during bounded state readback',async()=>{
+  const pid=process.pid+1;
+  const adapter=createDesktopAdapter('win32',async(_,args)=>{
+    const script=Buffer.from(args.at(-1),'base64').toString('utf16le');
+    const dispatch=script.indexOf('[OBDesktop]::ShowWindowAsync($h,');
+    const guard='$observedOwner -ne '+pid;
+    assert.ok(script.indexOf(guard)>=0 && script.indexOf(guard)<dispatch);
+    assert.ok(script.lastIndexOf(guard)>dispatch);
+    assert.match(script,/Window state not verified/);
+    assert.ok(script.includes('AddSeconds(2)'));
+    return '';
+  });
+  for(const op of ['minimize','maximize','restore'])await adapter.control('123',op,undefined,pid);
+});
+
+test('camera receipt binds one image and translation receives synthetic OCR content',async()=>{
+  const {CameraTurn}=await import('../../dist/main/camera-turn.js');
+  const {createHash}=await import('node:crypto');
+  const {translateTextChunked}=await import('../../dist/main/translation.js');
+  const camera=new CameraTurn(),bytes=Buffer.from('synthetic-camera-fixture');
+  const image={kind:'image',sha256:createHash('sha256').update(bytes).digest('hex')};
+  const ocrText='Summer savings 7.5%';
+  const capture=()=>camera.remember(bytes.toString('base64'),{visionRefused:true,description:'',ocrText,model:'fixture'},12);
+  const old=capture(),id=capture();
+  assert.equal(camera.take(old,[image]),undefined);
+  const receipt=camera.take(id,[image]);
+  assert.equal(receipt.ocr,true);
+  assert.ok(receipt.answer.endsWith(ocrText));
+  assert.equal(camera.take(id,[image]),undefined);
+  const result=await translateTextChunked({model:'fixture',targetLanguage:'Chinese',text:ocrText,
+    chat:async messages=>{
+      assert.ok(messages[1].content.includes(ocrText));
+      assert.ok(!messages[1].content.includes('translate this photo'));
+      return '夏季优惠 7.5%';
+    }});
+  assert.equal(result.translation,'夏季优惠 7.5%');
+});
+
+test('access challenges are detected deterministically without flagging normal pages',async()=>{
+  const {detectAccessChallenge,accessChallengeMessage}=await import('../../dist/main/browser-access.js');
+  assert.equal(detectAccessChallenge('Verify','Please verify you are human to continue.'),'captcha');
+  assert.equal(detectAccessChallenge('Security','Our systems detected unusual traffic from your network.'),'captcha');
+  assert.equal(detectAccessChallenge('Sign in','Enter the verification code from your authenticator app.'),'mfa');
+  assert.equal(detectAccessChallenge('Welcome','Please sign in to continue to your account.'),'login');
+  assert.equal(detectAccessChallenge('Fixture shop','Alpha shoes $22 size 7. Sign in for member prices.'),null);
+  assert.match(accessChallengeMessage('captcha'),/Take over/);
+});
+
+test('captcha fixture page is reported honestly and session survives for takeover',{timeout:60000},async t=>{
+  const server=createServer((req,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8');
+    res.end('<title>Security check</title><h1>Verify you are human</h1><p>Complete the CAPTCHA to continue.</p>');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const channel=process.platform==='win32'?'msedge':'chrome';
+  const browser=await chromium.launch({channel,headless:true,timeout:15000});
+  t.after(async()=>browser.close().catch(()=>{}));
+  const chat=randomUUID();
+  const session=await createScopedBrowserSession(chat,origin,channel,browser);
+  t.after(()=>session.close());
+  const nav=await navigateVisible(session.context,origin+'/',undefined,session,0);
+  assert.equal(nav.accessChallenge,'captcha');
+  assert.match(nav.text,/Take over/);
+  assert.deepEqual(nav.listedOffers,[]);
+  session.finish();
+  const read=await BrowserSession.currentPage(chat,session.id,undefined,'read');
+  assert.equal(read.accessChallenge,'captcha');
+  assert.deepEqual(read.links,[]);
+  assert.ok(browserState(chat),'session must survive so the user can take over');
 });

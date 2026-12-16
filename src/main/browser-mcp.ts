@@ -1,4 +1,5 @@
 import {productObservations} from './product-observations.js';
+import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js';
 // Microsoft Playwright's local MCP server ships in the pinned playwright-core.
 // Keep the transport private. Only navigation is exposed here, never arbitrary
 // MCP requests, script evaluation, file operations or a debugging port.
@@ -80,6 +81,10 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
       if(page.url()!==observed)throw Error('The page changed while it was being read.');
       const reported=new URL(observed);
       reported.search='';reported.hash='';
+      const accessChallenge=detectAccessChallenge(title,text);
+      if(accessChallenge)
+        return {navigationVerified:true,url:reported.href,title:title.slice(0,200),
+          text:accessChallengeMessage(accessChallenge),listedOffers:[],accessChallenge};
       return {navigationVerified:true,url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
     };
     const observation=await (session?session.observe(read):read());

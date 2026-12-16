@@ -2,6 +2,7 @@ import {navigateVisible} from './browser-mcp.js';
 import {nextResults,searchSite} from './browser-search.js';
 import {productObservations,compareObservedOffers} from './product-observations.js';
 import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
+import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
 
@@ -25,7 +26,7 @@ export function closeBrowsers(chat?:string){
 
 // Shared by production and disposable fixtures. Block direct off-origin
 // requests, non-read methods, downloads, service workers and sockets. Refuse
-// document redirects; this is not a network sandbox for subresource redirects.
+// redirects for every intercepted HTTP request, including subresources.
 export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
   const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
   try{
@@ -35,9 +36,9 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
       if(!['GET','HEAD'].includes(request.method())||url.origin!==origin||url.username||url.password)
         return route.abort();
       // Playwright's route handler is not guaranteed to intercept every
-      // redirect hop. Refuse redirects on document navigation before the
+      // redirect hop. Refuse redirects on every intercepted request before the
       // browser follows them, including same-origin destination changes.
-      if(request.isNavigationRequest()){
+      {
         try{
           const response=await route.fetch({maxRedirects:0,timeout:15000});
           try{
@@ -46,7 +47,6 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
           }finally{await response.dispose();}
         }catch{await route.abort().catch(()=>{});return;}
       }
-      return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
     return new BrowserSession(chat,origin,channel,browser,context);
@@ -57,7 +57,12 @@ export class BrowserSession {
   readonly id=randomUUID();
   mode:Mode='running';
   private controller=new AbortController();
-  private wake?:()=>void;
+  private readonly waiters=new Set<()=>void>();
+  private wake(){
+    for(const resolve of this.waiters)resolve();
+    this.waiters.clear();
+  }
+  private verifiedPage?:import('playwright').Page;
   private timer?:NodeJS.Timeout;
   private busy=true;
   private inFlight=false;
@@ -113,10 +118,16 @@ export class BrowserSession {
     signal?.throwIfAborted();
     session.busy=true;
     session.mode='running';
-    session.changed();
     const stop=()=>session.close();
     signal?.addEventListener('abort',stop,{once:true});
     try{
+      session.changed();
+      session.signal.throwIfAborted();
+      const pagesAtStart=session.context.pages();
+      if(pagesAtStart.length!==1||pagesAtStart[0]!==session.verifiedPage||pagesAtStart[0].url()!==expected){
+        session.close();
+        throw Error('The verified browser tab changed.');
+      }
       if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action))
         throw Error('Unsupported page action.');
       if(action==='compare'){
@@ -240,6 +251,13 @@ export class BrowserSession {
         },{address:expected,selected});
         const listedOffers=await productObservations(page);
         if(page!==activePage())throw Error('The page changed during inspection.');
+        const accessChallenge=detectAccessChallenge(view.title,view.text);
+        if(accessChallenge){
+          session.references.clear();
+          return {title:view.title,text:accessChallengeMessage(accessChallenge),links:[],
+            moved:false,listedOffers:[],accessChallenge,
+            canReturnToResults:!!session.listingReturn,coverage:session.coverage()};
+        }
         const {anchors,...result}=view;
         session.references.clear();
         const prefix=randomUUID().slice(0,8);
@@ -284,7 +302,7 @@ export class BrowserSession {
     sessions.delete(this.chat);
     this.controller.abort();
     clearTimeout(this.timer);
-    this.wake?.();
+    this.wake();
     publish(this.chat,null);
     void this.browser.close().catch(()=>{});
   }
@@ -300,7 +318,7 @@ export class BrowserSession {
     else if(command==='resume'&&(this.mode==='manual'||this.mode==='paused')){
       this.manualPending=false;
       this.mode=this.busy?'running':'idle';
-      this.wake?.();
+      this.wake();
     }else return;
     this.references.clear();
     this.revision++;
@@ -309,8 +327,7 @@ export class BrowserSession {
   async checkpoint(){
     while(this.mode==='manual'||this.mode==='paused'){
       this.signal.throwIfAborted();
-      await new Promise<void>(resolve=>{this.wake=resolve;});
-      this.wake=undefined;
+      await new Promise<void>(resolve=>this.waiters.add(resolve));
     }
     this.signal.throwIfAborted();
     return this.revision;
@@ -337,12 +354,20 @@ export class BrowserSession {
   async observe<T>(read:()=>Promise<T>){
     for(;;){
       const version=await this.checkpoint();
+      if(version!==this.revision)continue;
+      this.signal.throwIfAborted();
       const observation=await read();
-      if(version===await this.checkpoint())return observation;
+      await this.checkpoint();
+      this.signal.throwIfAborted();
+      if(version===this.revision)return observation;
     }
   }
   remember(verifiedUrl:string){
     this.signal.throwIfAborted();
+    const pages=this.context.pages();
+    if(pages.length!==1||pages[0].url()!==verifiedUrl||new URL(verifiedUrl).origin!==this.origin)
+      throw Error('The verified browser page changed.');
+    this.verifiedPage=pages[0];
     this.verifiedUrl=verifiedUrl;
     this.results.add(verifiedUrl);
   }
