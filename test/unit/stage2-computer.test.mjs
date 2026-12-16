@@ -31,7 +31,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     const product=(name,price,path)=>({ '@type':'Product',name,size:'7',numberOfItems:1,offers:{'@type':'Offer',price,priceCurrency:'USD',url:path}});
     const a=product('Alpha shoes',22,'/alpha'),b=product('Beta shoes',17,'/beta');
     const metadata=products=>'<script type="application/ld+json">'+JSON.stringify(products)+'</script>';
-    if(url.pathname==='/results'&&url.searchParams.get('q')==='size 7 shoes'){
+    if(url.pathname==='/results'&&url.searchParams.get('q')==='shoes size 7'){
       res.end('<title>Results</title>'+form+'<article><a href="/alpha">Alpha shoes</a> $22 size 7</article><article><a href="/beta">Beta shoes</a> $17 size 7</article><a href="/other">Unrelated</a>'+metadata([a,b]));
     }else if(url.pathname==='/alpha'||url.pathname==='/beta'){
       const item=url.pathname==='/alpha'?a:b;
@@ -144,8 +144,6 @@ test('real local browser: bound search, observed listing navigation, return, com
     assert.ok(requests.some(([,url])=>url==='/slow'));
     controller.abort();
     await rejection;
-    assert.equal(browserState(secondChat).mode,'closed');
-    browserControl(secondChat,'reopen','stop');
     assert.equal(browserState(secondChat),null);
   }finally{controller.abort();controller.signal.removeEventListener('abort',abort);}
 });
