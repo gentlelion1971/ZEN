@@ -24,7 +24,7 @@ fs.statfsSync = () => ({ bavail: 100, bsize: 1024 * 1024 * 1024 });
 
 function cleanupOutputFolder() {
   try { fs.rmSync(resolveOutputFolder().folder, { recursive: true, force: true }); } catch { /* gone */ }
-  try { fs.rmSync(path.join('/tmp/zen-test-user-data', 'output-folder.json'), { force: true }); } catch { /* gone */ }
+  try { fs.rmSync(path.join(`/tmp/zen-test-user-data-${process.pid}`, 'output-folder.json'), { force: true }); } catch { /* gone */ }
 }
 
 // A long previous-assistant translation, including CJK text.

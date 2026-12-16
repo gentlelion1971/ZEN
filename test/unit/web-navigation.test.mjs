@@ -192,3 +192,50 @@ test('finished navigation is idle, manual only on explicit takeover',()=>{
     assert.equal(browserState(chat).mode,'idle');
   }finally{session.close();}
 });
+
+// 2026-12-16 owner regression: desktop capability questions routed
+// computer/small, ran zero tools and ended in the gate refusal.
+test('desktop capability questions answer conversationally, never as computer actions',async()=>{
+  const old=globalThis.fetch;
+  try{
+    for(const request of ['can open any app on this desktop?',
+      'this is a window desktop, what can you do with the desktop?']){
+      let calls=0;
+      globalThis.fetch=async()=>{calls++;return reply(
+        {intent:'question',kind:'computer',effort:'small',contextScope:'standalone',requiredEffects:[]});};
+      const p=await semanticPlan('http://localhost','mock',request,'','',signal);
+      assert.equal(p.kind,'chat',request);
+      assert.equal(p.intent,'question',request);
+      assert.deepEqual(p.requiredEffects,[],request);
+      assert.equal(p.nativeAction,undefined,request);
+      assert.equal(calls,1,request);
+    }
+  }finally{globalThis.fetch=old;}
+});
+
+test('zero-tool computer plan gets one correction, then a capability answer stands',async()=>{
+  const request='can open any app on this desktop?';
+  const old=globalThis.fetch;
+  let calls=0;
+  try{
+    globalThis.fetch=async(_url,opts)=>{
+      calls++;
+      if(calls===2)assert.ok(JSON.stringify(JSON.parse(opts.body).messages).includes('No tool ran yet'));
+      return new Response(JSON.stringify({message:{role:'assistant',
+        content:calls===1?'Yes!':'Yes. I can open installed apps and websites, and control the browser with your approval; you can take over at any time. Which app should I open?'},
+        done:true})+'\n',{status:200});
+    };
+    const answer=await runAgentTurn({model:'fixture',chatId:'desktop-capability-fixture',projectId:null,
+      permissions:MAIN_CHAT_PERMISSIONS,messages:[{role:'user',content:request}],
+      currentRequest:request,
+      tools:[{name:'computer_launch_app',description:'Launch an app',
+        parameters:{type:'object',properties:{application:{type:'string'}},required:['application']},
+        requiresConfirmation:true,handler:async()=>({ok:true,data:{}})}],
+      progress:()=>({verified:[],pending:['launch'],unverified:[],failures:0}),
+      recoverBrowser:async()=>undefined,
+      onToken:()=>{},requestConfirmation:async()=>false});
+    assert.equal(calls,2);
+    assert.match(answer,/take over/);
+    assert.match(answer,/Which app/);
+  }finally{globalThis.fetch=old;}
+});

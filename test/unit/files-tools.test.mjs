@@ -37,7 +37,7 @@ function cleanupOutputFolder() {
     // Already gone.
   }
   try {
-    fs.rmSync(path.join('/tmp/zen-test-user-data', 'output-folder.json'), { force: true });
+    fs.rmSync(path.join(`/tmp/zen-test-user-data-${process.pid}`, 'output-folder.json'), { force: true });
   } catch {
     // Already gone.
   }

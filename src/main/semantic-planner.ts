@@ -210,6 +210,14 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  if(scope==='standalone' && i.intent==='question' && i.kind==='web' && !firstInput.currentAttachments.length)
    return {...parseSemanticPlan(JSON.stringify({kind:'web',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='question' && !['file','vision','computer'].includes(i.kind) && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta};
+ // A standalone capability question about the computer/desktop ("can you
+ // open any app on this desktop?", "what can you do with the desktop?")
+ // names no concrete action or effect to execute. Answer it conversationally
+ // with what ZEN can open/control and its approval/takeover limits, instead
+ // of stranding a computer action plan with zero tools in the gate.
+ if(scope==='standalone' && i.intent==='question' && i.kind==='computer' && i.effort==='small' &&
+    !i.nativeAction && !requiredEffects.length && !firstInput.currentAttachments.length)
+   return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta,kind:'chat',requiredEffects:[]};
  // A read-only recent text question with an already-bound adjacent exchange
  // needs no second parameter-selection inference. Keep attachment/translation
  // and ambiguous tasks on their existing source-validation path.
