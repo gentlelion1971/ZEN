@@ -1,6 +1,6 @@
 import {ollamaBadRequest} from './ollama.js';
 import {defaultBrowser,UnrequestedBrowser} from './browser-launch.js';
-import {targetLanguageValue,translationArguments} from './translation.js';
+import {targetLanguageValue,translationArguments,translationEdges} from './translation.js';
 import {effects, requestedEffects, type ActionEffect} from './action-evidence.js';
 import {browserRequest,browserRequestSchema,nativeActionSchema,parseNativeAction,type NativeAction} from './native-action.js';
 import type { TaskKind } from './orchestrator.js';
@@ -274,7 +274,7 @@ export async function semanticPlan(base:string,model:string,current:string,previ
    !i.nativeAction&&!requiredEffects.length&&!firstInput.currentAttachments.length;
  if(scope==='standalone' && (i.kind==='chat'||i.kind==='computer') && !incoherentComputer && i.intent!=='preference' && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:i.kind,effort:i.effort})),...initialMeta};
  const translation=i.kind==='translate';
- const args=translationArguments(current);
+ const args=translationEdges(current);
  // A colon-delimited standalone source is already unambiguous. Preserve
  // the full original bytes even if the model only saw a shortened preview.
  if(translation && registry && scope==='standalone' && i.intent==='action' &&
@@ -321,7 +321,12 @@ export async function semanticPlan(base:string,model:string,current:string,previ
   }
   if(details.kind==='translate'){
     if(photoTask)details.language=translationArguments(current).language||details.language?.trim();
-    else if(args.language)details.language=args.language;
+    else if(details.sourceRefs?.length===1 && details.sourceRefs[0]==='current-message' &&
+            !firstInput.currentAttachments.length){
+      if(args.conflict)throw new TranslationClarification('Which of the two target languages should I use?');
+      if(args.language)details.language=args.language;
+      if(args.instruction)details.instruction=args.instruction;
+    } else if(args.language)details.language=args.language;
     if(!details.language?.trim()){
       const image=priorPhoto??registry?.entries.find(e=>e.current&&e.attachment?.kind==='image');
       const bound=image&&(!!priorPhoto||firstInput.currentAttachments.length===1)&&

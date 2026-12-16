@@ -48,14 +48,11 @@ import json
 import os
 import sys
 import tempfile
-import urllib.request
 import wave
 
 DEFAULT_VOICE = "zh_CN-huayan-medium"
 FALLBACK_VOICE = "en_US-lessac-medium"
 DEFAULT_STT_MODEL = "tiny"
-
-PIPER_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 
 # Known Piper voices: voice id -> HuggingFace repo sub-path (without the
 # file name) and the file stem. Both the .onnx model and the .onnx.json
@@ -125,7 +122,7 @@ def _models_search_dirs():
 
 
 # ---------------------------------------------------------------------------
-# Piper voice files: find locally, download on demand.
+# Piper voice files are provisioned only by explicit setup.
 # ---------------------------------------------------------------------------
 
 def _voice_file_paths(directory, voice_id):
@@ -144,57 +141,21 @@ def _find_voice_files(voice_id):
     return None
 
 
-def _download_file(url, dest_path):
-    """Download a URL to dest_path (via a temp file, then renamed)."""
-    tmp_path = dest_path + ".tmp"
-    log("Downloading %s ..." % url)
-    request = urllib.request.Request(url, headers={"User-Agent": "ZENVoice/1.0"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        if response.status != 200:
-            raise RuntimeError("Download failed (HTTP %s): %s" % (response.status, url))
-        with open(tmp_path, "wb") as out_file:
-            while True:
-                chunk = response.read(1024 * 256)
-                if not chunk:
-                    break
-                out_file.write(chunk)
-    os.replace(tmp_path, dest_path)
-    log("Downloaded %s" % dest_path)
-
-
 def ensure_voice_files(voice_id):
-    """Make sure a voice's .onnx and .onnx.json exist; download if missing.
-
-    Returns (onnx_path, config_path). Raises RuntimeError with a clear
-    message when the voice is unknown or the download fails (e.g. offline).
-    """
+    """A live request must never initiate a download."""
     if voice_id not in KNOWN_VOICES:
-        known = ", ".join(sorted(KNOWN_VOICES))
-        raise RuntimeError("Unknown voice: %s (known voices: %s)" % (voice_id, known))
-
+        raise RuntimeError("Unknown voice. Choose an installed voice in Settings.")
     found = _find_voice_files(voice_id)
-    if found is not None:
-        return found
-
-    target_dir = models_dir()
-    os.makedirs(target_dir, exist_ok=True)
-    info = KNOWN_VOICES[voice_id]
-    onnx_path, config_path = _voice_file_paths(target_dir, voice_id)
-    for suffix in (".onnx", ".onnx.json"):
-        url = PIPER_BASE_URL + info["repo_path"] + "/" + info["file_stem"] + suffix
-        dest = os.path.join(target_dir, info["file_stem"] + suffix)
-        if not os.path.isfile(dest):
-            _download_file(url, dest)
-    if not (os.path.isfile(onnx_path) and os.path.isfile(config_path)):
-        raise RuntimeError("Voice files missing after download: %s" % voice_id)
-    return onnx_path, config_path
+    if found is None:
+        raise RuntimeError("Local Piper files are missing. Repair Voice in Settings.")
+    return found
 
 
 # ---------------------------------------------------------------------------
 # Speech-to-text (faster-whisper, loaded lazily).
 # ---------------------------------------------------------------------------
 
-def _get_stt_model(model_size, *, allow_download=True):
+def _get_stt_model(model_size, *, allow_download=False):
     if model_size in _stt_models:
         return _stt_models[model_size]
     from faster_whisper import WhisperModel
@@ -246,29 +207,37 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
     """
     if not audio_path:
         raise ValueError("transcribe: 'audioPath' is required")
-    if not os.path.isfile(audio_path):
-        raise FileNotFoundError("The microphone recording is no longer available.")
+    try:
+        size = os.path.getsize(audio_path)
+    except OSError as exc:
+        raise FileNotFoundError("Recording unavailable. Check microphone access and record again.") from exc
+    if not size:
+        raise ValueError("The microphone recording is empty. Check microphone permissions and record again.")
 
     # Check the capture before loading weights or attempting a model download.
     # Keep recording paths and raw native exceptions out of the UI protocol.
     try:
         samples = _decode_recording(audio_path)
+    except ImportError as exc:
+        raise RuntimeError("Audio decoder unavailable. Repair Voice in Settings to restore PyAV.") from exc
     except Exception as exc:
-        raise RuntimeError("The audio recording could not be decoded. Check the recording format and voice installation.") from exc
+        raise RuntimeError("Recording could not be decoded. Record again or repair Voice in Settings.") from exc
     if not samples.size or not samples.any():
         raise RuntimeError("The recording was silent. Check the selected microphone and its input level.")
+    if samples.size < 1600:
+        raise RuntimeError("Recording is too short. Record a longer phrase and try again.")
     try:
-        model = _get_stt_model(model_size or DEFAULT_STT_MODEL)
+        model = _get_stt_model(model_size or DEFAULT_STT_MODEL, allow_download=False)
     except Exception as exc:
-        raise RuntimeError("The speech model could not be loaded. Check the voice model installation in Settings.") from exc
+        raise RuntimeError("Local speech model unavailable. Repair Voice in Settings to install or restore Whisper.") from exc
     try:
         # Let Whisper detect the spoken language for each recording.
         segments, info = model.transcribe(samples)
         text = "".join(segment.text for segment in segments).strip()
     except Exception as exc:
-        raise RuntimeError("Speech recognition failed after the recording was decoded.") from exc
+        raise RuntimeError("Speech recognition failed. Record again or repair Voice in Settings.") from exc
     if not text:
-        raise RuntimeError("No speech was recognized in the recording.")
+        raise RuntimeError("No speech was recognized. Check the microphone and speak again.")
     language = getattr(info, "language", None) or "unknown"
     return text, language
 
@@ -337,9 +306,9 @@ def speak(text, voice_id, out_path):
     last_error = None
     try:
         voice = _get_tts_voice(voice_id)
-    except Exception as exc:  # missing files, download failure, load failure
+    except Exception as exc:  # missing files or load failure
         last_error = exc
-        log("Could not load voice %s: %s" % (voice_id, exc))
+        log("Could not load voice %s (%s)" % (voice_id, type(exc).__name__))
 
     if voice is None and _is_ascii_only(text) and voice_id != FALLBACK_VOICE:
         log("Falling back to %s for ASCII-only text" % FALLBACK_VOICE)
@@ -350,8 +319,8 @@ def speak(text, voice_id, out_path):
 
     if voice is None:
         raise RuntimeError(
-            "Could not load voice %s: %s" % (voice_id, last_error)
-        )
+            "The local voice could not be loaded. Repair Voice in Settings."
+        ) from last_error
 
     parent = os.path.dirname(os.path.abspath(out_path))
     if parent:
@@ -371,10 +340,10 @@ def speak(text, voice_id, out_path):
             with open(out_path, "wb") as wav_file:
                 voice.synthesize(text, wav_file)
     except Exception as exc:
-        raise RuntimeError("Speech synthesis failed: %s" % exc) from exc
+        raise RuntimeError("Speech synthesis failed. Repair Voice in Settings.") from exc
     if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 44:
         # 44 bytes is just an empty wav header: no audio was produced.
-        raise RuntimeError("Speech synthesis produced no audio for %r" % text)
+        raise RuntimeError("Speech synthesis produced no audio. Repair Voice in Settings.")
     return out_path
 
 

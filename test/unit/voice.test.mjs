@@ -27,7 +27,8 @@ import {
   setupLogPath,
   sidecarScriptCandidates,
 } from '../../dist/main/setup.js';
-import { describeTranscribeError } from '../../dist/main/voice.js';
+import { spawn } from 'node:child_process';
+import { VoiceSidecar, describeTranscribeError } from '../../dist/main/voice.js';
 
 test('resolveTtsVoice: explicit voice wins over the saved setting', () => {
   assert.equal(resolveTtsVoice('en_US-lessac-medium', 'zh_CN-huayan-medium'), 'en_US-lessac-medium');
@@ -267,4 +268,91 @@ test('describeTranscribeError: the PyAV 19 metadata_errors TypeError becomes pla
   assert.match(msg, /Reinstall the voice engine/);
   assert.doesNotMatch(msg, /metadata_errors|TypeError|rec-1\.webm/);
   assert.equal(describeTranscribeError(new Error('Audio file not found: x.webm')), 'Audio file not found: x.webm');
+});
+
+// Exercise actual stdio, process exit and restart. No microphone or weights.
+function voiceFixture(t, mode, deadlines = { startup: 5000, operation: 3000 }) {
+  const children = [];
+  const program = `
+    const mode = process.argv[1];
+    const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const req = JSON.parse(line);
+      if (req.type === 'ping') {
+        if (mode !== 'hang-start') send({type:'pong', ready:mode !== 'unready', stt:true});
+      } else if (mode === 'hang') {
+        process.stderr.write('received');
+      } else if (mode === 'exit') {
+        process.exit(1);
+      } else if (mode === 'invalid') {
+        process.stdout.write('not-json\\n');
+      } else if (mode === 'wrong') {
+        send({type:'spoken'});
+      } else if (mode === 'empty') {
+        send({type:'transcript', text:'   '});
+      } else if (mode === 'large') {
+        process.stdout.write('x'.repeat(1024*1024+1));
+      } else {
+        const bytes = Buffer.from(JSON.stringify({type:'transcript',text:'中文 ' + req.audioPath}) + '\\n');
+        const cut = bytes.indexOf(Buffer.from('中'))+1;
+        process.stdout.write(bytes.subarray(0,cut));
+        setImmediate(() => process.stdout.write(bytes.subarray(cut)));
+      }
+    });
+  `;
+  class Fixture extends VoiceSidecar {
+    launch() {
+      const child = spawn(process.execPath, ['-e', program, children.length ? 'healthy' : mode],
+        { windowsHide: true, stdio: 'pipe' });
+      children.push(child);
+      return child;
+    }
+  }
+  const engine = new Fixture(deadlines);
+  t.after(() => engine.stop());
+  return { engine, children };
+}
+
+for (const [mode, detail] of [
+  ['hang-start', /startup timed out/], ['hang', /transcription timed out/],
+  ['exit', /exited/], ['invalid', /Invalid voice/], ['wrong', /Invalid voice/],
+  ['large', /Invalid voice/], ['unready', /Invalid voice/],
+]) {
+  test('voice retires ' + mode + ' before a fresh request', { timeout: 20000 }, async t => {
+    const {engine, children} = voiceFixture(t, mode, {
+      startup: mode === 'hang-start' ? 2000 : 5000, operation: mode === 'hang' ? 500 : 5000,
+    });
+    const results = await Promise.allSettled([engine.transcribe('one'), engine.transcribe('two')]);
+    for (const result of results) {
+      assert.equal(result.status, 'rejected');
+      assert.match(result.reason.message, detail);
+    }
+    assert.equal(children.length, 1);
+    assert.ok(children[0].exitCode !== null || children[0].signalCode !== null);
+    assert.equal(await engine.transcribe('retry'), '中文 retry');
+    assert.equal(children.length, 2);
+    assert.equal(engine.isBusy(), false);
+  });
+}
+
+test('voice rejects a blank transcript rather than returning an empty composer update', async t => {
+  const {engine} = voiceFixture(t, 'empty');
+  await assert.rejects(engine.transcribe('sample'), /microphone/);
+});
+
+test('voice keeps concurrent replies ordered across split UTF-8 frames', async t => {
+  const {engine, children} = voiceFixture(t, 'healthy');
+  assert.deepEqual(await Promise.all(['a','b','c'].map(name => engine.transcribe(name))),
+    ['中文 a', '中文 b', '中文 c']);
+  assert.equal(children.length, 1);
+});
+
+test('voice cancellation closes the old child before retry', { timeout: 15000 }, async t => {
+  const {engine, children} = voiceFixture(t, 'hang');
+  const controller = new AbortController();
+  const pending = engine.transcribe('cancel', 'tiny', controller.signal);
+  children[0].stderr.once('data', () => controller.abort());
+  await assert.rejects(pending, /exited|abort/i);
+  assert.ok(children[0].exitCode !== null || children[0].signalCode !== null);
+  assert.equal(await engine.transcribe('new'), '中文 new');
 });

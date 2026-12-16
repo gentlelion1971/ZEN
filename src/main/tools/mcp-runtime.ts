@@ -7,7 +7,7 @@ export type McpScope = string | null;
 export type McpStatus = { state: 'off' | 'connecting' | 'ready' | 'closing' | 'failed'; projectId: McpScope; tools: string[] };
 export const localMcpToolName = 'mcp_8_zenlocal_runtime_info';
 type OpenConnection = typeof openApprovedMcpConnection;
-const validScope = (id: unknown): id is McpScope => id === null || (typeof id === 'string' && id.length > 0 && id.length <= 128 && !/[\x00-\x1f]/.test(id));
+const validScope = (id: unknown): id is McpScope => id === null || (typeof id === 'string' && id.trim().length > 0 && id.length <= 128 && !/[\x00-\x1f]/.test(id));
 
 /** One trusted bundled server, one explicitly approved scope at a time.
  * No configuration from the model or remote clients; no persisted grants.
@@ -56,7 +56,7 @@ export class McpRuntime {
       // A concurrent revoke waits for opening and owns late cleanup.
       this.connection = c;
       if (!current()) return;
-      if (c.tools.length !== 1 || c.tools[0].name !== localMcpToolName) {
+      if (c.closed || c.tools.length !== 1 || c.tools[0].name !== localMcpToolName) {
         await c.close();
         this.connection = undefined;
         throw Error('Unexpected MCP catalog.');

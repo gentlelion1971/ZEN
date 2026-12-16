@@ -93,20 +93,27 @@ export function targetLanguageValue(value:string):string|undefined{
 // same target as one before it, and a colon inside the article's first
 // line must not suppress the trailing instruction (2026-12-16 regression).
 export function translationArguments(request:string):{language?:string;instruction?:string}{
+  const binding=translationEdges(request);
+  return binding.conflict?{}:binding;
+}
+
+export function translationEdges(request:string):{language?:string;instruction?:string;conflict?:boolean}{
   const text=request.trim();
   if(!text)return {};
   const header=/^[^:：\n]{1,160}[:：]/u.exec(text)?.[0];
   const firstLine=text.split('\n',1)[0].trim();
   const lastLine=text.slice(text.lastIndexOf('\n')+1).trim();
   const edgeTarget=(edge:string)=>{
-    const target=/(?:\b(?:into|to)\s+|成|為|为|至)([a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
+    const target=/(?:\b(?:into|to)\s+|成|為|为|至)((?:traditional|simplified)\s+chinese|[a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
+    if(target && /^(?:traditional\s+chinese|繁[體体]中文)$/iu.test(target))return 'Traditional Chinese';
+    if(target && /^(?:simplified\s+chinese|简体中文|簡體中文)$/iu.test(target))return 'Simplified Chinese';
     return target?targetLanguageValue(target):undefined;
   };
   const head=header?edgeTarget(header.slice(0,-1)):firstLine.length<=200?edgeTarget(firstLine):undefined;
-  const tail=lastLine.length<=200?edgeTarget(lastLine):edgeTarget(text.slice(-160));
+  const tail=lastLine.length<=200?edgeTarget(lastLine):undefined;
   // Conflicting edge targets are ambiguous; let the model decide instead
   // of silently binding one of them.
-  if(head&&tail&&head!==tail)return {};
+  if(head&&tail&&head!==tail)return {conflict:true};
   const language=head??tail;
   if(!language)return {};
   if(header&&head&&text.slice(header.length).trim())return {language,instruction:header};

@@ -39,9 +39,13 @@ export class Scheduler {
     if(this.mailbox.resourceRuntime!==this.runtime)throw Error('Scheduler and mailbox must share resource runtime');
   }
 
+  // Detached jobs may be between leases when the runtime starts draining.
+  private readonly onRuntimeShutdown = () => this.stop();
+
   start(): void {
     if (this.timer || this.runtime.closed) return;
     if(this.controller.signal.aborted){if(this.isBusy())return;this.controller=new AbortController();}
+    this.runtime.shutdownSignal.addEventListener('abort', this.onRuntimeShutdown, { once: true });
     this.timer = setInterval(() => {
       void this.tick().catch((e) => console.error('[scheduler]', e));
     }, 60_000);
@@ -49,6 +53,7 @@ export class Scheduler {
   }
 
   stop(): void {
+    this.runtime.shutdownSignal.removeEventListener('abort', this.onRuntimeShutdown);
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.controller.abort();

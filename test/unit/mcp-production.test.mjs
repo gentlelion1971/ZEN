@@ -81,3 +81,34 @@ test('production SDK stdio read through actual Agent Runner; denial, approval an
     await checkExited();
   } finally {globalThis.fetch=originalFetch;channel.unsubscribe(watch);await runtime.shutdown()}
 });
+
+test('settings require explicit consent and revoke if a project disappears during discovery', async () => {
+  let consent = 'yes', exists = true, opens = 0, closes = 0;
+  const runtime = new McpRuntime(async () => {
+    opens++;
+    exists = false;
+    return {closed:false, tools:[{name:localMcpToolName}], async close(){ closes++; }};
+  });
+  const settings = createMcpSettingsHandlers({
+    projectExists: id => id === 'fixture' && exists, confirmEnable: async () => consent,
+  }, {status:async()=>runtime.status(), enable:id=>runtime.enable(id), revoke:()=>runtime.revoke()});
+  assert.equal((await settings.enable('fixture')).state, 'off');
+  assert.equal(opens, 0);
+  consent = true;
+  assert.equal((await settings.enable('fixture')).state, 'off');
+  assert.equal(opens, 1);
+  assert.equal(closes, 1);
+  assert.deepEqual(runtime.toolsForProject('fixture'), []);
+});
+
+test('empty scope and already closed discovery never expose a grant', async () => {
+  let closes = 0;
+  const runtime = new McpRuntime(async () => ({
+    closed:true, tools:[{name:localMcpToolName}], async close(){ closes++; },
+  }));
+  await assert.rejects(runtime.enable('   '));
+  assert.equal((await runtime.enable('fixture')).state, 'failed');
+  assert.deepEqual(runtime.toolsForProject('fixture'), []);
+  assert.equal(closes, 1);
+  await runtime.shutdown();
+});
