@@ -107,6 +107,10 @@ test('visible browser renders cross-origin subresources, agent stays scoped', {t
   assert.equal(browserState(chat).mode,'manual');
   browserControl(chat,session.id,'resume');
   assert.ok(['idle','running'].includes(browserState(chat).mode));
+  // Plain close preserves the page for one-click reopen; explicit stop clears it.
   session.close();
+  assert.equal(browserState(chat).mode,'closed');
+  assert.equal(browserState(chat).reopenUrl,origin+'/home');
+  browserControl(chat,'reopen','stop');
   assert.equal(browserState(chat),null);
 });

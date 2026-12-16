@@ -40,7 +40,12 @@ export function browserState(chat:string){
 }
 export function browserControl(chat:string,id:string,command:string){
   const session=sessions.get(chat);
-  if(!session||session.id!==id)return;
+  if(!session||session.id!==id){
+    // Explicit stop after the window already closed clears the saved
+    // reopen context too; the reopen card's id is 'reopen'.
+    if(command==='stop'&&id==='reopen'){shoppingCarry.delete(chat);savedContexts.delete(chat);publish(chat,browserState(chat));}
+    return;
+  }
   if(command==='stop'){const active=session.isBusy;shoppingCarry.delete(chat);session.close();
     // Explicit stop also clears the saved reopen context close() just wrote.
     savedContexts.delete(chat);publish(chat,browserState(chat));return active;}
