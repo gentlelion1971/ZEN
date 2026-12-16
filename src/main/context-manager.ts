@@ -50,6 +50,8 @@ export function workingHistory<T extends ContentMessage>(history:T[],scope:Conte
  if(scope==='standalone')return [];
  const ids=new Set(task&&scope==='task'?[...task.requestIds,task.lastResultId]:[]);
  const recent=history.filter(m=>m.role==='user'||m.role==='assistant').slice(-4);
+ // A bounded history must not begin with an orphaned assistant response.
+ while(recent[0]?.role==='assistant')recent.shift();
  const older=history.filter(m=>ids.has(m.id)&&!recent.some(r=>r.id===m.id)).slice(-2);
  let remaining=4200;const out:T[]=[];
  for(const m of [...older,...recent].reverse()){if(remaining<200)break;const content=excerpt(conversationText(m),Math.min(1000,remaining));remaining-=content.length;out.push({...m,content,attachments:[]} as T);}
@@ -253,7 +255,7 @@ function referenceExcerpt(text:string,limit:number){
 // Built only from the active local chat, never from global search results.
 export function adjacentExchange(rows:ContentMessage[]){
   const [question,answer]=rows.slice(-2);
-  if(question?.role!=='user'||answer?.role!=='assistant'||question.chatId!==answer.chatId)return;
+  if(question?.role!=='user'||answer?.role!=='assistant'||question.chatId!==answer.chatId||question.id===answer.id)return;
   return [question,answer].map(row=>({
     role:row.role,content:conversationText(row),
     attachmentIds:row.attachments?.slice(0,8).map(a=>a.attachmentId).filter(Boolean),
