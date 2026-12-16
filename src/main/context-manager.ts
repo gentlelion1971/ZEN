@@ -118,6 +118,12 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const encode=()=>JSON.stringify({recalled,history:updates.length
     ? [history[0],...updates.map(content=>({role:'user',content})),...history.slice(1)]
     : history,request,replyLanguage:replyLanguage||'match user'});
+  // If the exact adjacent pair fits by itself, prefer it over any lossy
+  // shortening of that pair. Older recalled material is optional.
+  if(adjacent?.length===2 && Buffer.byteLength(encode())>budget){
+    const exact=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
+    if(Buffer.byteLength(exact)<=budget)return exact;
+  }
   // Shorten excerpts before dropping older exchanges to preserve
   // the last user prompt and its response. Never shorten the new question.
   const lastUser=history.map(m=>m.role).lastIndexOf('user');
