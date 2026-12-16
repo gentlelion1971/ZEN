@@ -141,7 +141,10 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
   function close(): Promise<void> {
     ready = false;
     lifecycle.abort();
-    if (!closing) closing = Promise.resolve().then(() => endpoint?.close()).then(() => undefined);
+    if (!closing) closing = Promise.resolve().then(() => endpoint?.close()).then(() => undefined).catch(error => {
+      closing = undefined;
+      throw error;
+    });
     return closing;
   }
   function invalidate() { void close().catch(() => {}); }
@@ -151,7 +154,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
       if (!ready || busy || !endpoint || !discovered.has(request.name) || !authorized(server)) {
         throw Error('MCP connection unavailable or unauthorized.');
       }
-      const callSignal = AbortSignal.any([callerSignal, lifecycle.signal]);
+      const callSignal = AbortSignal.any([callerSignal, lifecycle.signal, AbortSignal.timeout(TIMEOUT)]);
       callSignal.throwIfAborted();
       busy = true;
       try {
