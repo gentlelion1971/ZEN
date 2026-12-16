@@ -18,6 +18,7 @@ export interface HostResources {
   platform: string;
   now: number;
   survey?: unknown;
+  freeRamBytes?: number;
 }
 
 // Only native RAM/CPU capacity and a recent, same-platform hardware survey
@@ -26,6 +27,7 @@ export interface HostResources {
 export function resourceBudget(host: HostResources): ResourceBudget {
   const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
   const total = positive(host.ramBytes) ? Math.floor(host.ramBytes / MiB) : 0;
+  const available = host.freeRamBytes === undefined ? total : positive(host.freeRamBytes) ? Math.min(total, Math.floor(host.freeRamBytes / MiB)) : 0;
   const cpuSlots = positive(host.parallelism) ? Math.min(2, host.parallelism) : 1;
   const survey = host.survey as {os?: {platform?: string}; surveyedAt?: string; gpus?: {vramBytes?: unknown}[]} | null | undefined;
   const age = host.now - Date.parse(survey?.surveyedAt ?? '');
@@ -33,7 +35,7 @@ export function resourceBudget(host: HostResources): ResourceBudget {
   const vram = survey?.os?.platform === host.platform && age >= 0 && age <= 7 * 86400000 &&
     Array.isArray(gpu) && gpu.length === 1 && positive(gpu[0]?.vramBytes) ? Math.floor(gpu[0].vramBytes / MiB) : 0;
   const vramMiB = Math.max(0, vram - Math.max(1024, Math.ceil(vram / 4)));
-  return {cpuSlots, ramMiB: Math.max(0, total - Math.max(2048, Math.ceil(total / 4))),
+  return {cpuSlots, ramMiB: Math.max(0, Math.min(available - 1024, total - Math.max(2048, Math.ceil(total / 4)))),
     gpuSlots: vramMiB > 0 ? 1 : 0, vramMiB, modelSlots: 1};
 }
 
@@ -85,7 +87,7 @@ let shared: ResourceRuntime | undefined;
 // Call once after opening the store, before dispatch, with the existing cached
 // survey. Lazy fallback is CPU-only/unknown GPU, never probes external tools.
 function nativeBudget(survey?: unknown): ResourceBudget {
-  return resourceBudget({parallelism: os.availableParallelism(), ramBytes: os.totalmem(),
+  return resourceBudget({parallelism: os.availableParallelism(), ramBytes: os.totalmem(), freeRamBytes: os.freemem(),
     platform: process.platform, now: Date.now(), survey});
 }
 export function sharedResourceRuntime(survey?: unknown): ResourceRuntime {
