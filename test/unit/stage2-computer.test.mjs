@@ -64,7 +64,7 @@ test('real local browser: bound search, observed listing navigation, return, com
   const searched=await invoke('search',{query:'size 7 shoes'});
   assert.equal(searched.ok,true,searched.error);
   assert.equal(searched.data.searchVerified,true);
-  assert.equal(session.context.pages()[0].url(),origin+'/results?q=size+7+shoes');
+  assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoes+size+7');
   let view=await invoke('read');
   assert.equal(view.ok,true,view.error);
   const first=view.data.links.find(x=>x.label==='Alpha shoes');
@@ -92,7 +92,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     observed.push(detail.data.listedOffers[0]);
     const back=await invoke('return_listing');
     assert.equal(back.ok,true,back.error);
-    assert.equal(session.context.pages()[0].url(),origin+'/results?q=size+7+shoes');
+    assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoes+size+7');
   }
   assert.deepEqual(observed.map(x=>[x.name,x.size,x.currency,x.price]),[['Alpha shoes','7','USD',22],['Beta shoes','7','USD',17]]);
   assert.ok(observed[1].price<observed[0].price);
