@@ -127,3 +127,13 @@ test('native available RAM caps the admission envelope',()=>{
   assert.equal(resourceBudget({...host,freeRamBytes:512*2**20}).ramMiB,0);
   assert.equal(resourceBudget({...host,freeRamBytes:0}).ramMiB,0);
 });
+
+test('runtime shutdown wakes paused turns without a separate lane stop', {timeout:5000}, async()=>{
+  const runtime=new ResourceRuntime(budget),lane=new TurnLane(()=>{},runtime),hold=deferred(),entered=deferred();
+  const first=lane.submit('first',async()=>{entered.resolve();await hold.promise;},()=>{});await entered.promise;
+  const second=lane.submit('paused',async()=>assert.fail('paused work ran'),()=>{});
+  assert.ok(lane.setPaused('paused','paused',true));await tick();
+  const closing=runtime.shutdown();assert.equal(await second,'cancelled');
+  hold.resolve();await first;await closing;assert.equal(lane.depth,0);
+  assert.equal(await lane.submit('late',async()=>{},()=>{}),'full');
+});
