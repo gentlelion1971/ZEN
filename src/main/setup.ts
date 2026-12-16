@@ -483,6 +483,41 @@ export function missingPiperModelFiles(modelsDir: string): string[] {
   return piperModelFileNames().filter((name) => !fs.existsSync(path.join(modelsDir, name)));
 }
 
+/** Piper model files that are missing OR corrupt: absent, zero-size
+ *  (truncated/interrupted download), or a config that no longer parses.
+ *  Existence alone used to count as installed, so a corrupt model was
+ *  skipped by every repair run and voice could never recover. Pure,
+ *  unit-tested. */
+export function invalidPiperModelFiles(modelsDir: string): string[] {
+  return piperModelFileNames().filter((name) => {
+    const file = path.join(modelsDir, name);
+    try {
+      if (!fs.statSync(file).size) return true;
+      if (name.endsWith('.json')) JSON.parse(fs.readFileSync(file, 'utf8'));
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** Core files of the CPython 3.12 embeddable Windows build. An interrupted
+ *  extraction can leave python.exe in place with its DLLs or stdlib zip
+ *  missing; existence of python.exe alone must not count as installed. */
+export const PORTABLE_PYTHON_CORE_FILES = [
+  'python.exe', 'pythonw.exe', 'python3.dll', 'python312.dll',
+  'python312.zip', 'python312._pth', 'vcruntime140.dll', 'vcruntime140_1.dll',
+] as const;
+
+/** Portable Python core files missing or zero-size in the given dir
+ *  (pure, unit-tested). Empty means the bootstrap extraction completed. */
+export function portablePythonMissingFiles(pyDir: string): string[] {
+  return PORTABLE_PYTHON_CORE_FILES.filter((name) => {
+    try { return !fs.statSync(path.join(pyDir, name)).size; }
+    catch { return true; }
+  });
+}
+
 /** Human-readable summary of what is missing from a partial voice install,
  *  naming each missing piece so the user knows what "Install again" will do
  *  (pure, unit-tested). */
@@ -675,11 +710,13 @@ async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   }
 
   const missing: string[] = [];
-  const pythonExe = path.join(voicePythonDir(), 'python.exe');
-  if (entry.kind==='python'&&!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
+  if (entry.kind==='python') {
+    const incomplete = portablePythonMissingFiles(voicePythonDir());
+    if (incomplete.length) missing.push(`portable Python (incomplete: ${incomplete.join(', ')})`);
+  }
   if (!fs.existsSync(entry.path)) missing.push('voice sidecar script (voice.py)');
   const modelsDir = path.join(voiceDataDir(), 'models');
-  missing.push(...missingPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f}`));
+  missing.push(...invalidPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f} (missing or corrupt)`));
   if (missing.length > 0) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(missing) };
   }
@@ -811,12 +848,21 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
   try {
     // 1. Embeddable Python.
     const zipPath = path.join(stage, 'python-embed.zip');
-    if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
+    // An interrupted extraction leaves python.exe behind with core files
+    // missing; re-extract over the top (Expand-Archive -Force restores the
+    // core files and preserves installed packages and voice-active.txt).
+    const incomplete = portablePythonMissingFiles(pyDir);
+    if (incomplete.length) {
+      if (incomplete.length < PORTABLE_PYTHON_CORE_FILES.length) {
+        logSetup(`Portable Python is incomplete (missing: ${incomplete.join(', ')}) — repairing by re-extracting.`);
+      }
       step(1, 'Downloading portable Python…');
       await downloadFile(PYTHON_EMBED_URL, zipPath, onProgress, 'voice', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'portable Python (python-3.12.10-embed-amd64.zip)' });
       step(1, 'Extracting portable Python…');
       fs.mkdirSync(pyDir, { recursive: true });
       await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g,"''")}' -DestinationPath '${pyDir.replace(/'/g,"''")}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+      const stillMissing = portablePythonMissingFiles(pyDir);
+      if (stillMissing.length) throw Error(`Portable Python extraction is still incomplete (missing: ${stillMissing.join(', ')}).`);
       logSetup('Step 1/4 done: portable Python downloaded and extracted.');
     } else {
       step(1, 'Portable Python already downloaded — skipping.', 1);
@@ -837,7 +883,8 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
     const pythonExe = path.join(pyDir, 'python.exe');
     // 2. pip.
     const getPip = path.join(pyDir, 'get-pip.py');
-    if (!fs.existsSync(path.join(pyDir, 'Scripts', 'pip.exe'))) {
+    const pipExe = path.join(pyDir, 'Scripts', 'pip.exe');
+    if (!fs.existsSync(pipExe) || !fs.statSync(pipExe).size) {
       step(2, 'Downloading get-pip.py…');
       await downloadFile(GET_PIP_URL, getPip, onProgress, 'voice', { step: 2, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'get-pip.py' });
       step(2, 'Installing pip…');
@@ -907,10 +954,14 @@ async function repairVoice(onProgress: (p: SetupProgress) => void): Promise<void
     // 4. Piper voice models.
     let skippedModels = 0;
     let downloadedModels = 0;
+    const invalidModels = new Set(invalidPiperModelFiles(modelsDir));
     for (const voice of PIPER_VOICES) {
       for (const [url, name] of [[voice.onnx, `${voice.id}.onnx`], [voice.json, `${voice.id}.onnx.json`]] as const) {
         const dest = path.join(modelsDir, name);
-        if (!fs.existsSync(dest)) {
+        if (invalidModels.has(name)) {
+          // Missing or corrupt: download to staging, validate, then rename
+          // over the destination so a failed download never destroys the
+          // existing file and a corrupt file never blocks repair forever.
           step(4, `Downloading voice model ${name}…`);
           const staging = fs.mkdtempSync(path.join(modelsDir, '.download-'));
           try {
