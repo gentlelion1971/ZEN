@@ -133,6 +133,23 @@ export interface Memory {
   value: string;
 }
 
+export interface SoulMemoryFiles {
+  soul: string;
+  memory: string;
+  soulPath: string;
+  memoryPath: string;
+}
+
+export interface MemoryProposal {
+  id: string;
+  text: string;
+  kind: 'fact' | 'preference' | 'relationship' | 'decision';
+  scope: 'global' | 'project';
+  projectId: string | null;
+  sourceChatId: string | null;
+  createdAt: string;
+}
+
 /** A scheduled job, as listed in Settings (v0.2.28). Mirror of the
  *  main-process list shape — keep the two in sync. */
 export interface ScheduledJob {
@@ -452,6 +469,16 @@ const api = {
     set: (scope: 'global' | 'project', projectId: string | null, key: string, value: string): Promise<void> =>
       ipcRenderer.invoke('memories:set', scope, projectId, key, value),
     remove: (id: string): Promise<void> => ipcRenderer.invoke('memories:delete', id),
+  },
+  soulMemory: {
+    get: (): Promise<SoulMemoryFiles> => ipcRenderer.invoke('soul-memory:get'),
+    save: (which: 'soul' | 'memory', content: string): Promise<SoulMemoryFiles> =>
+      ipcRenderer.invoke('soul-memory:save', which, content),
+    proposals: (): Promise<MemoryProposal[]> => ipcRenderer.invoke('soul-memory:proposals'),
+    proposeFromChat: (chatId: string): Promise<MemoryProposal[]> =>
+      ipcRenderer.invoke('soul-memory:propose-from-chat', chatId),
+    approve: (id: string): Promise<MemoryProposal> => ipcRenderer.invoke('soul-memory:approve', id),
+    reject: (id: string): Promise<void> => ipcRenderer.invoke('soul-memory:reject', id),
   },
   tasks: {
     list: (projectId?: string | null): Promise<TaskItem[]> => ipcRenderer.invoke('tasks:list', projectId ?? null),
