@@ -1,4 +1,5 @@
 // Real production MCP server + unchanged confirmation-aware runner.
+import * as diagnostics from 'node:diagnostics_channel';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { McpRuntime, localMcpToolName } from '../../dist/main/tools/mcp-runtime.js';
@@ -8,6 +9,25 @@ import { MAIN_CHAT_PERMISSIONS } from '../../dist/main/tools/types.js';
 
 test('production SDK stdio read through actual Agent Runner; denial, approval and revoke', {timeout:30000}, async()=>{
   const runtime=new McpRuntime();
+  const children = [];
+  const channel = diagnostics.channel('child_process');
+  const watch = ({process: child}) => child.once('spawn', () => {
+    if (child.spawnargs.some(arg => arg.endsWith('mcp-local-server.js'))) children.push(child);
+  });
+  channel.subscribe(watch);
+  const checkLive = count => {
+    assert.equal(children.length, count);
+    const child = children.at(-1);
+    assert.equal(child.spawnfile, process.execPath);
+    assert.ok(child.pid && child.exitCode === null && child.signalCode === null);
+  };
+  const checkExited = async () => {
+    const child = children.at(-1);
+    for (let i=0; i<100 && child.exitCode === null && child.signalCode === null; i++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(child.exitCode !== null || child.signalCode !== null, 'MCP child survived cleanup');
+  };
   const originalFetch=globalThis.fetch;
   let requests=0, confirmed=0, results=[], allow=false, setupApproved=false;
   const settings=createMcpSettingsHandlers({projectExists:()=>false,confirmEnable:async()=>setupApproved},
@@ -16,8 +36,10 @@ test('production SDK stdio read through actual Agent Runner; denial, approval an
   try {
     assert.equal(runtime.status().state,'off');
     assert.equal((await settings.enable(null)).state,'off');
+    assert.equal(children.length, 0);
     setupApproved=true;
     assert.equal((await settings.enable(null)).state,'ready');
+    checkLive(1);
     // Fixture model only. The server transport and Agent Runner are real.
     globalThis.fetch=async(url,options)=>{
       assert.match(String(url),/\/api\/chat$/);
@@ -51,5 +73,11 @@ test('production SDK stdio read through actual Agent Runner; denial, approval an
     const [stale]=runtime.toolsForProject(null);await settings.revoke();
     assert.deepEqual(runtime.toolsForProject(null),[]);
     assert.equal((await stale.handler({}, {projectId:null})).ok,false);
-  } finally {globalThis.fetch=originalFetch;await runtime.shutdown()}
+    await checkExited();
+    assert.equal((await runtime.enable(null)).state,'ready');
+    checkLive(2);
+    assert.equal((await stale.handler({}, {projectId:null})).ok,false);
+    assert.equal((await runtime.shutdown()).state,'off');
+    await checkExited();
+  } finally {globalThis.fetch=originalFetch;channel.unsubscribe(watch);await runtime.shutdown()}
 });

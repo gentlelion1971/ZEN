@@ -77,3 +77,23 @@ test('pre-aborted open does not allocate or start endpoint', async () => {
   const f = fixture(), c = new AbortController(); c.abort();
   await assert.rejects(f.open(c.signal)); assert.deepEqual(f.calls, []);
 });
+
+test('failed cleanup can be retried without reopening or exposing tools', async () => {
+  const f = fixture(); let attempts = 0;
+  f.endpoint.close = async () => { if (++attempts === 1) throw Error('cleanup failed'); };
+  const c = await f.open();
+  await assert.rejects(c.close(), /cleanup failed/);
+  assert.equal(c.closed, true);
+  assert.equal((await c.tools[0].handler({ query: 'hello' }, ctx)).ok, false);
+  await c.close(); await c.close();
+  assert.equal(attempts, 2);
+});
+test('invalidation during discovery cannot publish a ready connection', async () => {
+  const f = fixture();
+  f.endpoint.listTools = async () => {
+    f.invalidate();
+    return { tools: [{ name: 'lookup', inputSchema: schema }] };
+  };
+  await assert.rejects(f.open(), /discovery failed/);
+  assert.equal(f.calls.filter(x => x === 'close').length, 1);
+});
