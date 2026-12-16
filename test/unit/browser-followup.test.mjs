@@ -102,5 +102,7 @@ test('follow-up search reuses session, mutating page retries, click takes over',
   await assert.rejects(navigateVisible(session.context,origin+'/unavailable',session.signal,session),
     /successful response|could not verify navigation/);
   session.close();
-  assert.equal(browserState(chat),null);
+  // Closed sessions preserve place/context and offer one-click reopen.
+  assert.equal(browserState(chat).mode,'closed');
+  assert.ok(browserState(chat).reopenUrl);
 });

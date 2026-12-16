@@ -1,4 +1,4 @@
-type BrowserState={id:string;mode:'running'|'paused'|'manual'|'idle'}|null;
+type BrowserState={id:string;mode:'running'|'paused'|'manual'|'idle'|'closed';origin?:string;closesAt?:number;closingSoon?:boolean;hasTaskContext?:boolean;reopenUrl?:string}|null;
 export interface PersonalSkill { id:string; name:string; description:string; steps:string[]; version:number; }
 // Preload bridge: exposes a safe, typed API to the renderer as window.agent.
 // The renderer never touches Node or Electron directly.

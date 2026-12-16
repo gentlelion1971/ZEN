@@ -3,26 +3,52 @@ import {nextResults,searchSite,sortResultsByPrice} from './browser-search.js';
 import {productObservations,compareObservedOffers} from './product-observations.js';
 import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
 import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js';
+import {verifyOffer,type ShoppingConstraints,type ObservedOfferEvidence} from './shopping-constraints.js';
 import type {Browser, BrowserContext} from 'playwright';
 import {randomUUID} from 'node:crypto';
 
 type Mode='running'|'paused'|'manual'|'idle';
+// Root cause of "the browser disappears on its own" (owner 2026-12-16):
+// the idle timer armed in every non-running mode, including manual/paused
+// while the user controlled the window awaiting Resume. Auto-close now
+// applies only to agent-idle sessions with no active task/shopping
+// context, warns first, and any interaction or chat message resets it.
+let idleCloseMs=5*60_000;
+export function setBrowserIdleCloseMsForTest(ms:number){idleCloseMs=ms;}
+export interface SavedBrowserContext{origin:string;url:string;channel:string;constraints?:ShoppingConstraints}
+const savedContexts=new Map<string,SavedBrowserContext>();
+export function takeSavedBrowserContext(chat:string){
+  const saved=savedContexts.get(chat);savedContexts.delete(chat);return saved;
+}
+export function touchBrowser(chat:string){sessions.get(chat)?.touch();}
 const sessions=new Map<string,BrowserSession>();
 // When the user moves the same shopping task to another named site, the
 // old session closes (new origin, new authority) but the shopping context
 // - search phrase and observed detail offers - carries to the new session
 // so constraints and cross-site comparison survive. Explicit stop clears it.
-const shoppingCarry=new Map<string,{phrase:string;detailOffers:Map<string,{offers:Record<string,unknown>[];phrase:string}>;resultsOffers:Record<string,unknown>[]}>();
+const shoppingCarry=new Map<string,{phrase:string;detailOffers:Map<string,{offers:Record<string,unknown>[];phrase:string}>;resultsOffers:Record<string,unknown>[];constraints?:ShoppingConstraints}>();
 let publish:(chat:string,state:ReturnType<typeof browserState>)=>void=()=>{};
 export function onBrowserState(callback:typeof publish){publish=callback;}
 export function browserState(chat:string){
   const session=sessions.get(chat);
-  return session?{id:session.id,mode:session.mode,origin:session.origin}:null;
+  if(session)return {id:session.id,mode:session.mode as string,origin:session.origin,
+    closesAt:session.closesAt,closingSoon:session.closingSoon,
+    hasTaskContext:!!session.shoppingConstraints,reopenUrl:undefined as string|undefined};
+  const saved=savedContexts.get(chat);
+  return saved?{id:'reopen',mode:'closed',origin:saved.origin,closesAt:undefined as number|undefined,
+    closingSoon:false,hasTaskContext:!!saved.constraints,reopenUrl:saved.url}:null;
 }
 export function browserControl(chat:string,id:string,command:string){
   const session=sessions.get(chat);
-  if(!session||session.id!==id)return;
-  if(command==='stop'){const active=session.isBusy;shoppingCarry.delete(chat);session.close();return active;}
+  if(!session||session.id!==id){
+    // Explicit stop after the window already closed clears the saved
+    // reopen context too; the reopen card's id is 'reopen'.
+    if(command==='stop'&&id==='reopen'){shoppingCarry.delete(chat);savedContexts.delete(chat);publish(chat,browserState(chat));}
+    return;
+  }
+  if(command==='stop'){const active=session.isBusy;shoppingCarry.delete(chat);session.close();
+    // Explicit stop also clears the saved reopen context close() just wrote.
+    savedContexts.delete(chat);publish(chat,browserState(chat));return active;}
   else if(command==='pause'||command==='manual'||command==='resume')session.control(command);
 }
 export function closeBrowsers(chat?:string){
@@ -101,6 +127,10 @@ export class BrowserSession {
   }
   private verifiedPage?:import('playwright').Page;
   private timer?:NodeJS.Timeout;
+  private warningTimer?:NodeJS.Timeout;
+  closesAt?:number;
+  closingSoon=false;
+  touch(){if(this.mode==='idle')this.changed();}
   private busy=true;
   private inFlight=false;
   private manualPending=false;
@@ -109,6 +139,9 @@ export class BrowserSession {
   coverage(){
     return {distinctPages:this.results.size,scope:'Observed pages only. Up to five structured offers per page. No guarantee of complete coverage.'};
   }
+  // Shopping constraints bound from user text, carried across turns in this
+  // session so refinements and corrections never drop size/budget/gender.
+  shoppingConstraints?:ShoppingConstraints;
   private previousResults:string[]=[];
   private listingReturn?:string;
   // Shopping context survives refinement and cross-site continuation so
@@ -128,6 +161,7 @@ export class BrowserSession {
   }
   shoppingContext(){
     return {searchPhrase:this.lastSearchPhrase||undefined,origin:this.origin,
+      constraints:this.shoppingConstraints,
       observedListings:this.lastResultsOffers.length,
       observedDetailPages:this.detailOffers.size};
   }
@@ -157,7 +191,115 @@ export class BrowserSession {
     this.previousResults.pop();
     return {...result,canReturn:this.previousResults.length>0};
   }
+  // Deep interactive shopping verification: like a human, open each
+  // candidate product, read its detail page, check size/gender/price/
+  // availability against the bound constraints, record verified matches,
+  // reject with reasons, return to results and move to the next candidate.
+  // Bounded (8 candidates or 3 verified matches). Read-only navigation
+  // only: no purchase, no add-to-cart, no form submission. Size is read
+  // from observed options/content, never guessed or selected via POST.
+  private async verifyShopping(expected:string,constraints:ShoppingConstraints,progress?:(s:string)=>void){
+    const page=this.context.pages()[0];
+    if(!page||this.context.pages().length!==1||page.url()!==expected)throw Error('The active browser page changed.');
+    const revision=await this.checkpoint();
+    const candidates=await page.evaluate(()=>{
+      const seen=new Set<string>();const out:{href:string;label:string;card:string;sponsored:boolean}[]=[];
+      for(const link of document.links){
+        if(out.length>=24)break;
+        if(!(link instanceof HTMLAnchorElement)||link.origin!==location.origin||link.hasAttribute('download'))continue;
+        const href=link.href;if(seen.has(href)||href===location.href)continue;
+        const card=link.closest<HTMLElement>('article,li,tr,[role="listitem"],[data-testid*="item"],[class*="product"]')??link.parentElement;
+        const text=(card?.innerText??link.innerText).trim().replace(/\s+/g,' ');
+        if(!/\$\s?\d/.test(text)||text.length<8)continue;
+        seen.add(href);
+        out.push({href,label:link.innerText.trim().replace(/\s+/g,' ').slice(0,120),
+          card:text.slice(0,600),sponsored:/\bsponsored\b/i.test(text)});
+      }
+      return out;
+    });
+    // Organic results first; sponsored listings are checked only after and
+    // always labeled, never treated as organic rank.
+    const ordered=[...candidates.filter(c=>!c.sponsored),...candidates.filter(c=>c.sponsored)];
+    const verified:Record<string,unknown>[]=[];const rejected:Record<string,unknown>[]=[];
+    const unverified:Record<string,unknown>[]=[];
+    let checked=0;let stopped='';
+    for(const candidate of ordered){
+      if(checked>=8||verified.length>=3)break;
+      this.signal.throwIfAborted();
+      if(await this.checkpoint()!==revision){stopped='Browser control changed during verification.';break;}
+      checked++;
+      progress?.(`Checking candidate ${checked} of up to 8: ${candidate.label||candidate.href}`);
+      let detail:ObservedOfferEvidence;
+      try{
+        const target=new URL(candidate.href);
+        if(target.origin!==this.origin||target.username||target.password)throw Error('off-origin');
+        await navigateVisible(this.context,candidate.href,this.signal,this,revision,expected);
+        const offers=await productObservations(page);
+        const dom=await page.evaluate(()=>{
+          const text=(document.body?.innerText??'').replace(/\s+/g,' ');
+          const title=(document.querySelector('h1')?.textContent??document.title).trim().replace(/\s+/g,' ').slice(0,200);
+          const priceMatch=text.match(/\$\s?(\d{1,6}(?:\.\d{2})?)/);
+          const sizes=new Set<string>();
+          for(const el of document.querySelectorAll('button,a,label,option,[role="option"],[role="radio"]')){
+            const label=(el.textContent??'').trim();
+            const m=label.match(/^(?:size\s*)?(\d+(?:\.\d+)?[a-z]?)$/i);
+            if(m&&!(el as HTMLButtonElement).disabled&&el.getAttribute('aria-disabled')!=='true')sizes.add(m[1]);
+          }
+          const sizeText=text.match(/\bsizes?\s*[:\-]?\s*([\d.,\s\/-]{2,80})/i);
+          if(sizeText)for(const s of sizeText[1].match(/\d+(?:\.\d+)?/g)??[])sizes.add(s);
+          return {title,text:text.slice(0,6000),price:priceMatch?Number(priceMatch[1]):undefined,
+            sizesAvailable:[...sizes].slice(0,40)};
+        });
+        const challenge=detectAccessChallenge(dom.title,dom.text);
+        if(challenge){stopped=accessChallengeMessage(challenge);break;}
+        const structured=offers.find(o=>typeof o.price==='number');
+        detail={title:dom.title,url:candidate.href,sponsored:candidate.sponsored,
+          price:(structured?.price as number|undefined)??dom.price,
+          currency:(structured?.currency as string|undefined)??(dom.price!==undefined?'USD':undefined),
+          sizesAvailable:dom.sizesAvailable.length?dom.sizesAvailable
+            :(typeof structured?.size==='string'?[structured.size]:[]),
+          genderText:dom.text.slice(0,2000),colorText:dom.text.slice(0,2000),
+          brandText:typeof structured?.brand==='string'?structured.brand:undefined,
+          availability:typeof structured?.availability==='string'?structured.availability
+            :(/out of stock|sold out/i.test(dom.text)?'OutOfStock':/in stock|add to cart/i.test(dom.text)?'InStock':undefined)};
+        if(this.detailOffers.size<20||this.detailOffers.has(candidate.href))
+          this.detailOffers.set(candidate.href,{offers,phrase:this.lastSearchPhrase});
+      }catch(error){
+        if(this.signal.aborted)throw error;
+        rejected.push({url:candidate.href,label:candidate.label,sponsored:candidate.sponsored,
+          reasons:['detail page could not be verified: '+(error instanceof Error?error.message:String(error))]});
+        // Page may have moved; return to results before the next candidate.
+        if(page.url()!==expected){
+          try{await navigateVisible(this.context,expected,this.signal,this,revision);}catch{stopped='Could not return to the results page.';break;}
+        }
+        continue;
+      }
+      const verdict=verifyOffer(constraints,detail);
+      const record={...detail,status:verdict.status,reasons:verdict.reasons,missing:verdict.missing};
+      if(verdict.status==='verified')verified.push(record);
+      else if(verdict.status==='rejected')rejected.push(record);
+      else unverified.push(record);
+      progress?.(`Candidate ${checked}: ${verdict.status}${verdict.reasons.length?' ('+verdict.reasons.join('; ')+')':''}`);
+      if(page.url()!==expected){
+        await navigateVisible(this.context,expected,this.signal,this,revision);
+        if(page.url()!==expected){stopped='Could not return to the results page.';break;}
+      }
+    }
+    this.references.clear();
+    return {constraints,verifiedMatches:verified,rejected,unverified,
+      coverage:{candidatesObserved:candidates.length,candidatesChecked:checked,
+        bound:'Up to 8 candidates or 3 verified matches, whichever comes first.',
+        note:'Verified means every stated constraint was evidenced on the detail page. Sponsored listings are labeled and checked after organic results. Prices/availability are as observed; taxes and shipping not included.'},
+      ...(stopped?{stopped}:{}),returnedToResults:page.url()===expected};
+  }
   private references=new Map<string,{index:number;label:string;href:string}>();
+  static bindShopping(chat:string,id:string,constraints:ShoppingConstraints){
+    const session=sessions.get(chat);
+    if(!session||session.id!==id)throw Error('The browser session changed.');
+    session.shoppingConstraints={...session.shoppingConstraints,...constraints,
+      brandRequired:constraints.brandRequired||session.shoppingConstraints?.brandRequired||false};
+    return session.shoppingConstraints;
+  }
   static validateContinuation(chat:string,id:string,request:string){
     const session=sessions.get(chat);
     if(!session||session.id!==id)throw Error('The browser session changed.');
@@ -172,7 +314,12 @@ export class BrowserSession {
       validateBrowserChoice(request,label);
     }
   }
-  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string,options?:{count?:number}){
+  // options carries compare_first count and/or the verify progress
+  // callback; a bare progress function is also accepted.
+  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string,
+    options?:{count?:number;progress?:(s:string)=>void}|((s:string)=>void)){
+    const progress=typeof options==='function'?options:options?.progress;
+    const count=typeof options==='object'?options.count:undefined;
     const session=sessions.get(chat);
     if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
       throw Error('The browser is no longer available for this request.');
@@ -190,8 +337,12 @@ export class BrowserSession {
         session.close();
         throw Error('The verified browser tab changed.');
       }
-      if(!['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare'].includes(action))
+      if(!['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare','verify'].includes(action))
         throw Error('Unsupported page action.');
+      if(action==='verify'){
+        if(!session.shoppingConstraints)throw Error('No bound shopping constraints for this session.');
+        return await session.verifyShopping(expected,session.shoppingConstraints,progress);
+      }
       if(action==='compare'){
         return await session.observe(async()=>{
           const pages=session.context.pages();
@@ -227,7 +378,7 @@ export class BrowserSession {
         // "Compare the first three": host opens the first N observed
         // listing detail pages itself (verified same-origin, no query),
         // records their structured offers, returns to results, compares.
-        const count=Math.min(5,Math.max(2,options?.count??3));
+        const compareCount=Math.min(5,Math.max(2,count??3));
         const targets:string[]=[];
         for(const offer of session.lastResultsOffers){
           const url=typeof offer.url==='string'?offer.url:undefined;
@@ -235,7 +386,7 @@ export class BrowserSession {
           const parsed=new URL(url);
           if(parsed.origin!==session.origin||parsed.username||parsed.password||parsed.search||parsed.hash)continue;
           targets.push(url);
-          if(targets.length>=count)break;
+          if(targets.length>=compareCount)break;
         }
         if(targets.length<2)throw Error('Fewer than two observed listings with detail pages to compare. Search first.');
         const resultsUrl=session.lastResultsUrl||expected;
@@ -413,7 +564,7 @@ export class BrowserSession {
       });
     });
     const carry=shoppingCarry.get(chat);
-    if(carry){shoppingCarry.delete(chat);this.lastSearchPhrase=carry.phrase;this.detailOffers=carry.detailOffers;this.lastResultsOffers=carry.resultsOffers;}
+    if(carry){shoppingCarry.delete(chat);this.lastSearchPhrase=carry.phrase;this.detailOffers=carry.detailOffers;this.lastResultsOffers=carry.resultsOffers;this.shoppingConstraints=carry.constraints;}
     this.changed();
   }
   get isBusy(){return this.busy;}
@@ -430,17 +581,33 @@ export class BrowserSession {
   }
   get signal(){return this.controller.signal;}
   private changed(){
-    clearTimeout(this.timer);
-    if(this.mode!=='running')this.timer=setTimeout(()=>this.close(),5*60_000);
+    clearTimeout(this.timer);clearTimeout(this.warningTimer);
+    this.closesAt=undefined;this.closingSoon=false;
+    // Never auto-close while the user controls the window (manual/paused),
+    // while ZEN is running, or while a shopping/task context is active.
+    if(this.mode==='idle'&&!this.shoppingConstraints){
+      this.closesAt=Date.now()+idleCloseMs;
+      const warnIn=Math.max(0,idleCloseMs-Math.min(60_000,idleCloseMs/2));
+      this.warningTimer=setTimeout(()=>{
+        if(this.mode==='idle'&&!this.shoppingConstraints&&!this.signal.aborted){
+          this.closingSoon=true;publish(this.chat,browserState(this.chat));
+        }
+      },warnIn);
+      this.timer=setTimeout(()=>{
+        if(this.mode==='idle'&&!this.shoppingConstraints)this.close();
+      },idleCloseMs);
+    }
     publish(this.chat,browserState(this.chat));
   }
   close(){
     if(this.signal.aborted)return;
     sessions.delete(this.chat);
+    if(this.verifiedUrl)savedContexts.set(this.chat,{origin:this.origin,url:this.verifiedUrl,
+      channel:this.channel,constraints:this.shoppingConstraints});
     this.controller.abort();
-    clearTimeout(this.timer);
+    clearTimeout(this.timer);clearTimeout(this.warningTimer);
     this.wake();
-    publish(this.chat,null);
+    publish(this.chat,browserState(this.chat));
     void this.browser.close().catch(()=>{});
   }
   control(command:'pause'|'manual'|'resume'){
@@ -519,8 +686,8 @@ export class BrowserSession {
     if(!session)return;
     if(session.busy||session.mode!=='idle')throw Error('Resume or stop the current browser session first.');
     if(session.origin!==origin||session.channel!==channel){
-      if(session.lastSearchPhrase||session.detailOffers.size)
-        shoppingCarry.set(chat,{phrase:session.lastSearchPhrase,detailOffers:new Map(session.detailOffers),resultsOffers:session.lastResultsOffers});
+      if(session.lastSearchPhrase||session.detailOffers.size||session.shoppingConstraints)
+        shoppingCarry.set(chat,{phrase:session.lastSearchPhrase,detailOffers:new Map(session.detailOffers),resultsOffers:session.lastResultsOffers,constraints:session.shoppingConstraints});
       session.close();return;
     }
     session.references.clear();

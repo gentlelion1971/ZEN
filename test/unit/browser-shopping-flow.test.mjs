@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import playwright from 'playwright';
-import {BrowserSession,browserState,createScopedBrowserSession} from '../../dist/main/browser-session.js';
+import {BrowserSession,browserControl,browserState,createScopedBrowserSession} from '../../dist/main/browser-session.js';
 import {navigateVisible} from '../../dist/main/browser-mcp.js';
 import {searchSite} from '../../dist/main/browser-search.js';
 const {chromium}=playwright;
@@ -111,6 +111,8 @@ test('refine cheaper, compare first three, cross-site carry-over',{timeout:12000
   assert.ok(urls.some(u=>u.startsWith(originA)),'site A offers still compared');
   assert.ok(urls.some(u=>u.startsWith(originB)),'site B offers compared');
   assert.equal(comparedB.groups[0].lowestListedPrice,25,'best value across both sites');
-  session.close();
+  // Explicit stop clears both the cross-site carry and the saved reopen
+  // context (a plain close would preserve the page for one-click reopen).
+  browserControl(chat,session.id,'stop');
   assert.equal(browserState(chat),null);
 });
