@@ -4148,11 +4148,10 @@ app.on('before-quit', (event) => {
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();
   stopRemoteServer();
-  voiceSidecar.stop();
-  imageSidecar.stop();
   quittingDrain=(async()=>{
     const results=await Promise.allSettled([closeScopedToolProvider(),sharedResourceRuntime().shutdown(),
-      mailboxLane.shutdown(),scheduler?.shutdown(),wechatAdapter.stop(),terminateOcr(),...chatSettlements]);
+      mailboxLane.shutdown(),scheduler?.shutdown(),wechatAdapter.stop(),terminateOcr(),
+      Promise.resolve().then(()=>voiceSidecar.stop()),Promise.resolve().then(()=>imageSidecar.stop()),...chatSettlements]);
     if(results.some(result=>result.status==='rejected'))logSetup('Shutdown reported incomplete adapter cleanup.');
     // No lease is intentionally released before its callback settles. Provider
     // child-exit and hardware quiescence still require physical verification.
