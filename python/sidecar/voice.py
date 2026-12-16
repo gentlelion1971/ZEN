@@ -194,7 +194,7 @@ def ensure_voice_files(voice_id):
 # Speech-to-text (faster-whisper, loaded lazily).
 # ---------------------------------------------------------------------------
 
-def _get_stt_model(model_size):
+def _get_stt_model(model_size, *, allow_download=True):
     if model_size in _stt_models:
         return _stt_models[model_size]
     from faster_whisper import WhisperModel
@@ -213,6 +213,8 @@ def _get_stt_model(model_size):
         except (OSError, ValueError):
             continue
     else:
+        if not allow_download:
+            raise RuntimeError("Local Whisper snapshot is incomplete")
         snapshot = download_model(model_size, cache_dir=managed)
     model = WhisperModel(snapshot, device="cpu", compute_type="int8", local_files_only=True)
     _stt_models[model_size] = model
@@ -528,7 +530,7 @@ def main(argv=None):
         if ok:
             stage = "speech model"
             try:
-                _get_stt_model(DEFAULT_STT_MODEL)
+                _get_stt_model(DEFAULT_STT_MODEL, allow_download="--provision" in argv)
                 stage = "speech decoding and recognition"
                 text, _ = transcribe(argv[argv.index("--check-speech") + 1])
                 words = set(text.lower().replace(".", "").split())

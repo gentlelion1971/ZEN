@@ -3,7 +3,7 @@ import unittest
 import tempfile
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import voice
 
 
@@ -40,6 +40,25 @@ class VoiceReadinessTests(unittest.TestCase):
                 else:
                     voice.verify_speech_output()
                     self.assertEqual([c.args[0] for c in load.call_args_list], list(voice.KNOWN_VOICES))
+
+    def test_offline_cache_miss_never_attempts_network_and_reuses_complete_snapshot(self):
+        whisper = Mock()
+        utils = Mock()
+        with tempfile.TemporaryDirectory() as root, patch.dict("sys.modules", {
+            "faster_whisper": whisper, "faster_whisper.utils": utils
+        }), patch.object(voice, "models_dir", return_value=root), patch.object(voice, "_stt_models", {}):
+            utils.download_model.return_value = root
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                voice._get_stt_model("tiny", allow_download=False)
+            self.assertEqual(utils.download_model.call_count, 2)
+            whisper.WhisperModel.assert_not_called()
+            for name in ("config.json", "model.bin", "tokenizer.json"):
+                Path(root, name).write_bytes(b"fixture")
+            utils.download_model.side_effect = [OSError("managed cache missing"), root]
+            model = voice._get_stt_model("tiny", allow_download=False)
+            self.assertIs(model, whisper.WhisperModel.return_value)
+            self.assertTrue(all(c.kwargs["local_files_only"] for c in utils.download_model.call_args_list))
+            whisper.WhisperModel.assert_called_once_with(root, device="cpu", compute_type="int8", local_files_only=True)
 
     def test_candidate_is_private_until_pointer_switch(self):
         with tempfile.TemporaryDirectory(prefix="ZEN 中文 ") as root:
