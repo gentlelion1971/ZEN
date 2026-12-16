@@ -68,7 +68,7 @@ export function plannerCandidates(installed:string[],preferred:string,selected:s
 export function linkedChat(rows:ContentMessage[],task?:ActiveTask) {
  if(task?.kind!=='chat'||task.status!=='done'||!task.lastResultId||
     rows.at(-1)?.id!==task.lastResultId||rows.at(-1)?.role!=='assistant')return;
- const first=rows.find(row=>row.id===task.requestIds[0] && row.role==='user');
+ const first=rows.find(row=>row.id===task.requestIds[0] && row.role==='user' && row.chatId===rows.at(-1)?.chatId);
  if(!first||first.attachments?.length)return;
  return {first,task};
 }
@@ -123,7 +123,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   // If the exact adjacent pair fits by itself, prefer it over any lossy
   // shortening of that pair. Older recalled material is optional.
   if(adjacent?.length===2 && Buffer.byteLength(encode())>budget){
-    const exact=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
+    const exact=JSON.stringify({history:adjacent.map(({role,content})=>({role,content})),request,replyLanguage:replyLanguage||'match user'});
     if(Buffer.byteLength(exact)<=budget)return exact;
   }
   // Shorten excerpts before dropping older exchanges to preserve
@@ -135,7 +135,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
     recalled=recalled.map(m=>({...m,content:excerpt(m.content,200)}));
   }
   if(adjacent && history.length<=2 && !updates.length && !recalled?.length && Buffer.byteLength(encode())>budget){
-    const pair=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
+    const pair=JSON.stringify({history:adjacent.map(({role,content})=>({role,content})),request,replyLanguage:replyLanguage||'match user'});
     if(Buffer.byteLength(pair)<=budget)return pair;
   }
   for(let limit=512;Buffer.byteLength(encode())>budget;limit=Math.floor(limit/2)){

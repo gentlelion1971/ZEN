@@ -2452,8 +2452,9 @@ async function handleChatSendInner(
   onCommitted?.(userMessage.id);
   const count=attachmentInputs.length;
   startupProbe?.abort();
-  const outcome=await turnLane.submit(chatId,async(leaseSignal)=>{
-    if(!store.startSubmission(userMessage.id))return;
+  let outcome:Awaited<ReturnType<typeof turnLane.submit>>;
+  try { outcome=await turnLane.submit(chatId,async(leaseSignal)=>{
+    if(!store.startSubmission(chatId,userMessage.id))return;
     const controller=abortControllers.begin(chatId);
     const relay=()=>controller.abort(leaseSignal.reason);
     if(leaseSignal.aborted)relay();else leaseSignal.addEventListener('abort',relay,{once:true});
@@ -2491,6 +2492,13 @@ async function handleChatSendInner(
       }finally{leaseSignal.removeEventListener('abort',relay);abortControllers.end(chatId,controller);}
     }
   },()=>sendToRenderer('agent:thinking',chatId,'Waiting for the current local task to finish.\n'),userMessage.id);
+  } catch (error) {
+    // Unexpected admission errors must not strand a committed queued receipt
+    // or let a restart silently replay it. Active owners settle themselves.
+    store.stopQueuedSubmission(chatId,userMessage.id);
+    sendToRenderer('agent:error',chatId,error instanceof Error?error.message:String(error));
+    return;
+  }
   if(outcome!=='finished'){
     store.stopQueuedSubmission(chatId,userMessage.id);
     sendToRenderer('agent:done',chatId);
@@ -2598,7 +2606,7 @@ async function executeChatSend(
     previousTask.progress.verified?.length===0 && previousTask.progress.unverified?.length===0 && previousTask.progress.failures===0;
   if (source==='local' && !chat.projectId && resolved.entry.kind==='local' && !hasCurrentAttachment && (!previousTask || emptyComputerTurn || previousTask.status==='done' || previousTask.kind==='image' && previousTask.status!=='running') && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true') {
     const proposal = await localTurn({
-      base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk},
+      base:ollamaBaseUrl(),resident:preferredPlanner==='automatic'?(residentTag ?? RESIDENT_MODEL):frontDesk,identity:{appVersion:app.getVersion(),selectedModel:frontDesk,selectedDefaultModel:model},
       text,language:conversationLanguage,signal:controller.signal,
       allowBrowser:process.platform==='win32'&&permissions.canRunBrowser&&permissions.canBrowseWeb,
       adjacent:linkedExchange(adjacent,conversationRows(),previousTask), candidates:()=>recallCandidates(historyForSearch()),
@@ -2632,7 +2640,8 @@ async function executeChatSend(
         if(direct.recallIds?.length){directTask.recallIds=direct.recallIds;directTask.recallOffsets=direct.recallOffsets;}
         controller.signal.throwIfAborted();
         store.completeDirectTurn(chatId,userMessage.id,direct.answer,directTask);
-        getTraceStore().recordTurn(trace);emitTrace(trace);
+        try{getTraceStore().recordTurn(trace);emitTrace(trace);}
+        catch(e){logSetup('Trace publication failed: '+String(e));}
         sendToRenderer('agent:token',chatId,direct.answer);sendToRenderer('agent:done',chatId);
       } catch(e){sendToRenderer('agent:error',chatId,String(e));}
       return;
@@ -2838,8 +2847,9 @@ async function executeChatSend(
   let pendingImageTask:ImageTask|undefined;
   const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string): void => {
     if(settled)return;
-    if(controller.signal.aborted && outcome==='done')outcome='stopped';
+    if(controller.signal.aborted && outcome!=='stopped'){outcome='stopped';error=undefined;}
     if(!reply&&createdFiles.length)reply=outcome==='stopped'?'Stopped after producing the attached files.':'Files produced before the turn ended.';
+    if(outcome==='stopped'&&!reply)reply='Stopped before completion. Check any recorded prior effects before retrying.';
     activeTask=store.settleTurn(chatId,userMessage.id,activeTask,outcome,error,reply,id=>{
       attachCreatedFiles(id);
       if(pendingImageTask)store.setSetting(imageTaskKey(chatId),JSON.stringify(pendingImageTask));
@@ -3635,6 +3645,8 @@ async function executeChatSend(
     const running=runningTraces.get(chatId);
     if(running) runningTraces.set(chatId,traceAddThinking(running,searchQuery?'\nRetrieved older same-chat exchanges.\n':'\nIncluded same-chat history with the current question.\n'));
   }
+  const textFollowUp=kind==='chat'&&semantic.intent==='question'&&
+    (semantic.contextScope==='recent'||semantic.contextScope==='search');
   const activeBrowser=source==='local'&&!remote&&!chat.projectId&&(kind==='web'||kind==='computer')&&
     permissions.canBrowseWeb&&permissions.canRunBrowser&&
     (semantic.contextScope==='recent'||semantic.contextScope==='task')&&!/https?:\/\//i.test(text)
@@ -3672,7 +3684,7 @@ async function executeChatSend(
     // Model fallback, if the heal switched models (v0.2.24).
     ...(conversationLanguage ? [{role:'system' as const, content:`Always reply in ${conversationLanguage} unless the current request specifies another output language.`}] : []),
     ...(healContext ? [{ role: 'system' as const, content: healContext }] : []),
-    ...(searchQuery && !followUp ? [
+    ...((searchQuery || textFollowUp) && !followUp ? [
       {role:'system' as const,content:'No usable matching exchange was recovered. Ask for a distinctive detail instead of guessing.'},
       {role:'user' as const,content:text},
     ] : followUp ? [
@@ -3731,7 +3743,7 @@ async function executeChatSend(
       },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer') ? text : undefined,
-      tools: searchQuery || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
+      tools: searchQuery || textFollowUp || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
         .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
       onToken: (token) => {

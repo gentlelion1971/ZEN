@@ -1,6 +1,6 @@
 import {fitAdjacent} from './context-manager.js';
 // ZEN: a tool-free semantic front desk. No action execution and no model-name guesses.
-export type FastIdentity = {appVersion:string; selectedModel:string};
+export type FastIdentity = {appVersion:string; selectedModel:string; selectedDefaultModel?:string};
 export type FastResponse = {answer:string; model:string; elapsedMs:number; linkedReply?:boolean; identity?:boolean; diagnostics?:boolean};
 export type WarmModel = {model:string; contextLength:number};
 const format={type:'object',required:['mode'],properties:{mode:{enum:['respond','delegate','identity']},answer:{type:'string'},language:{enum:['en','zh']}},additionalProperties:false};
@@ -65,8 +65,8 @@ export async function fastResponse(base:string,model:string,request:string,langu
         {role:'user',content:JSON.stringify({request,adjacent,replyLanguage:language||'match user'})}],options:{num_ctx:contextLength,num_predict:192,temperature:0}}),
     });
     if(!response.ok||signal.aborted)return null;
-    const result=await response.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string};
-    if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return null;
+    const result=await response.json() as {message?:{content?:string;tool_calls?:unknown[]};done?:boolean;done_reason?:string;error?:string};
+    if(deadline.aborted||result.error||result.message?.tool_calls?.length||result.done!==true||result.done_reason==='length')return null;
     const decision=JSON.parse(result.message?.content??'') as {mode?:string;answer?:unknown;query?:unknown;language?:string};
     const elapsedMs=Math.round(performance.now()-started);
     if(capability && decision?.mode==='delegate' && 'tool' in decision){
@@ -103,7 +103,7 @@ export async function fastResponse(base:string,model:string,request:string,langu
     }
     if(decision?.mode==='identity'&&identity&&Object.keys(decision).every(key=>key==='mode'||key==='language'||key==='answer')){
       const zh=decision.language==='zh'||/^(zh|Chinese|中文)/i.test(language);
-      const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedModel}.`;
+      const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedDefaultModel??identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedDefaultModel??identity.selectedModel}.`;
       return {answer,model,elapsedMs,identity:true};
     }
     const linkedReply=decision?.mode==='follow_up' && !!adjacent?.length && !!capability?.recent && Object.keys(decision).length===2;

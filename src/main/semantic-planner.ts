@@ -196,6 +196,14 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  if(scope==='standalone' && i.intent==='question' && i.kind==='web' && !firstInput.currentAttachments.length)
    return {...parseSemanticPlan(JSON.stringify({kind:'web',effort:i.effort})),...initialMeta};
  if(scope==='standalone' && i.intent==='question' && !['file','vision','computer'].includes(i.kind) && !firstInput.currentAttachments.length)return {...parseSemanticPlan(JSON.stringify({kind:'chat',effort:i.effort})),...initialMeta};
+ // A read-only recent text question with an already-bound adjacent exchange
+ // needs no second parameter-selection inference. Keep attachment/translation
+ // and ambiguous tasks on their existing source-validation path.
+ if(scope==='recent' && i.intent==='question' && i.kind==='chat' && adjacent?.length===2 &&
+    !firstInput.currentAttachments.length && !recentPhotos.length && !recentText.length &&
+    !i.nativeAction && !requiredEffects.length && !i.continuation &&
+    adjacent[0].role==='user' && adjacent[1].role==='assistant')
+   return {...initialMeta,kind:'chat',effort:i.effort,sourceMode:'none',sourceRefs:[]};
  // A model-selected single recent text reference needs no second planner
  // pass. The host supplies the original source and explicit target.
  if(registry&&scope==='recent'&&i.intent==='action'&&i.kind==='translate'&&explicitTarget.language&&
