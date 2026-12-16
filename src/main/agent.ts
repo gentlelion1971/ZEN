@@ -262,8 +262,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
     try{
-      recordToolResult(def.name,result.ok,result.error,Date.now()-start);
+      // Persist successful handler evidence before publishing diagnostic events.
+      // A trace callback must not prevent durable recording of an actual effect.
       opts.onToolResult?.(def.name,args,result);
+      recordToolResult(def.name,result.ok,result.error,Date.now()-start);
     }finally{
       if(opts.onCreatedFile)for(const file of ctx.createdFiles.splice(0))opts.onCreatedFile(file);
     }
