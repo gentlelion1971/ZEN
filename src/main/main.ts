@@ -10,7 +10,7 @@ import {type ResourceCatalog,importResources,initializeResources,resourceInfo,ch
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive, identifyProfile, verifyProfile } from './profile-migration.js';
-import { ActionEvidence } from './action-evidence.js';
+import { ActionEvidence, zeroToolAnswerStands } from './action-evidence.js';
 import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
 import { localTurn, imageToolRequest } from './local-turn.js';
@@ -3861,10 +3861,11 @@ async function executeChatSend(
       return;
     }
     // The deterministic gate verifies actions that were attempted. When no
-    // tool ran at all, the model answer (capability reply or clarifying
-    // question, after the zero-tool correction) is the outcome; a gate
-    // refusal must never replace it for a benign request.
-    const issue = checkAction && toolAttempts>0 ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
+    // tool ran at all, only a clarifying question after the zero-tool
+    // correction stands as the conversational outcome; a declarative
+    // answer (including a false completion claim) is still gated.
+    const issue = checkAction && (toolAttempts>0 || !zeroToolAnswerStands(answer))
+      ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
     let finalText = browserOutcome || issue || answer || streamed;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the
