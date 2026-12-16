@@ -101,7 +101,7 @@ export async function fastResponse(base:string,model:string,request:string,langu
       capability.recent();
       return null;
     }
-    if(decision?.mode==='identity'&&identity&&Object.keys(decision).every(key=>key==='mode'||key==='language')){
+    if(decision?.mode==='identity'&&identity&&Object.keys(decision).every(key=>key==='mode'||key==='language'||key==='answer')){
       const zh=decision.language==='zh'||/^(zh|Chinese|中文)/i.test(language);
       const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedModel}.`;
       return {answer,model,elapsedMs,identity:true};
