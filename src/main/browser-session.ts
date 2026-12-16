@@ -12,7 +12,7 @@ let publish:(chat:string,state:ReturnType<typeof browserState>)=>void=()=>{};
 export function onBrowserState(callback:typeof publish){publish=callback;}
 export function browserState(chat:string){
   const session=sessions.get(chat);
-  return session?{id:session.id,mode:session.mode}:null;
+  return session?{id:session.id,mode:session.mode,origin:session.origin}:null;
 }
 export function browserControl(chat:string,id:string,command:string){
   const session=sessions.get(chat);
@@ -63,6 +63,17 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
       return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
+    // The visible window is not locked: the user can click and type in it
+    // at any time. That interaction is a takeover whether or not they
+    // pressed the Take over button first, so it switches the session to
+    // manual/paused and ZEN waits for Resume. Page scripts calling this
+    // binding can only pause the agent, never gain authority.
+    await context.exposeBinding('__zenUserInteraction',()=>{sessions.get(chat)?.userInteraction();});
+    await context.addInitScript(()=>{
+      const notify=()=>{(window as unknown as {__zenUserInteraction?:()=>void}).__zenUserInteraction?.();};
+      addEventListener('pointerdown',notify,true);
+      addEventListener('keydown',notify,true);
+    });
     // Popups opened by page scripts are closed in agent mode; a human in
     // manual mode may need one (for example an OAuth window).
     let firstPage=true;
@@ -306,12 +317,29 @@ export class BrowserSession {
     sessions.set(chat,this);
     browser.once('disconnected',()=>this.close());
     context.once('close',()=>this.close());
-    context.on('page',page=>page.once('close',()=>{
-      if(!context.pages().some(p=>!p.isClosed()))this.close();
-    }));
+    context.on('page',page=>{
+      page.once('close',()=>{
+        if(!context.pages().some(p=>!p.isClosed()))this.close();
+      });
+      page.on('framenavigated',frame=>{
+        if(!frame.parentFrame()&&!this.inFlight&&this.mode==='idle'&&frame.url()!==this.verifiedUrl)
+          this.userInteraction();
+      });
+    });
     this.changed();
   }
   get isBusy(){return this.busy;}
+  userInteraction(){
+    if(this.signal.aborted||this.inFlight||this.mode!=='idle')return;
+    this.references.clear();
+    this.revision++;
+    // Only idle interaction is unambiguously the user: while ZEN is
+    // running, synthetic input events from its own actions look the same.
+    // A user navigation after ZEN finishes still lands here via idle.
+    if(this.mode!=='idle')return;
+    this.mode='manual';
+    this.changed();
+  }
   get signal(){return this.controller.signal;}
   private changed(){
     clearTimeout(this.timer);
