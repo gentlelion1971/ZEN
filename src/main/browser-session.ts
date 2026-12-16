@@ -25,7 +25,7 @@ export function closeBrowsers(chat?:string){
 
 // Shared by production and disposable fixtures. Block direct off-origin
 // requests, non-read methods, downloads, service workers and sockets. Refuse
-// document redirects; this is not a network sandbox for subresource redirects.
+// redirects for every intercepted HTTP request, including subresources.
 export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
   const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
   try{
@@ -35,9 +35,9 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
       if(!['GET','HEAD'].includes(request.method())||url.origin!==origin||url.username||url.password)
         return route.abort();
       // Playwright's route handler is not guaranteed to intercept every
-      // redirect hop. Refuse redirects on document navigation before the
+      // redirect hop. Refuse redirects on every intercepted request before the
       // browser follows them, including same-origin destination changes.
-      if(request.isNavigationRequest()){
+      {
         try{
           const response=await route.fetch({maxRedirects:0,timeout:15000});
           try{
@@ -46,7 +46,6 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
           }finally{await response.dispose();}
         }catch{await route.abort().catch(()=>{});return;}
       }
-      return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
     return new BrowserSession(chat,origin,channel,browser,context);
