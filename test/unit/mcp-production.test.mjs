@@ -2,7 +2,7 @@
 import * as diagnostics from 'node:diagnostics_channel';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { McpRuntime, localMcpToolName } from '../../dist/main/tools/mcp-runtime.js';
+import { McpRuntime, localMcpToolName, localMcpToolNames } from '../../dist/main/tools/mcp-runtime.js';
 import { createMcpSettingsHandlers } from '../../dist/main/tools/mcp-settings.js';
 import { runAgentTurn } from '../../dist/main/agent.js';
 import { MAIN_CHAT_PERMISSIONS } from '../../dist/main/tools/types.js';
@@ -40,6 +40,14 @@ test('production SDK stdio read through actual Agent Runner; denial, approval an
     setupApproved=true;
     assert.equal((await settings.enable(null)).state,'ready');
     checkLive(1);
+    assert.deepEqual(runtime.status().tools,[...localMcpToolNames]);
+    const resources=runtime.toolsForProject(null).find(t=>t.name!==localMcpToolName);
+    const resourceResult=await resources.handler({},{projectId:null});
+    assert.equal(resourceResult.ok,true);
+    assert.equal(resourceResult.data.source,'untrusted_mcp_server');
+    const resourceData=JSON.parse(resourceResult.data.text);
+    assert.ok(resourceData.cpuCount>0&&resourceData.totalMemoryBytes>0);
+    assert.equal('hostname' in resourceData,false);
     // Fixture model only. The server transport and Agent Runner are real.
     globalThis.fetch=async(url,options)=>{
       assert.match(String(url),/\/api\/chat$/);
@@ -87,7 +95,7 @@ test('settings require explicit consent and revoke if a project disappears durin
   const runtime = new McpRuntime(async () => {
     opens++;
     exists = false;
-    return {closed:false, tools:[{name:localMcpToolName}], async close(){ closes++; }};
+    return {closed:false, tools:localMcpToolNames.map(name=>({name})), async close(){ closes++; }};
   });
   const settings = createMcpSettingsHandlers({
     projectExists: id => id === 'fixture' && exists, confirmEnable: async () => consent,
@@ -104,7 +112,7 @@ test('settings require explicit consent and revoke if a project disappears durin
 test('empty scope and already closed discovery never expose a grant', async () => {
   let closes = 0;
   const runtime = new McpRuntime(async () => ({
-    closed:true, tools:[{name:localMcpToolName}], async close(){ closes++; },
+    closed:true, tools:localMcpToolNames.map(name=>({name})), async close(){ closes++; },
   }));
   await assert.rejects(runtime.enable('   '));
   assert.equal((await runtime.enable('fixture')).state, 'failed');
