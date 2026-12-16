@@ -77,3 +77,33 @@ test('revocation while a tool is running withholds the result and closes once',a
   const result=await pending;assert.equal(result.ok,false);assert.equal(result.data,undefined);
   assert.equal(counts().closes,1);assert.deepEqual(runtime.toolsForProject(null),[]);
 });
+
+test('late open keeps a failed close retryable for concurrent revocations', async () => {
+  let attempts = 0;
+  const {promise, resolve} = Promise.withResolvers();
+  const runtime = new McpRuntime(async () => {
+    resolve();
+    return { tools: [{name:localMcpToolName}], closed:false,
+      async close() { if (++attempts === 1) throw Error('busy'); } };
+  });
+  const opening = runtime.enable(null);
+  await promise;
+  const results = await Promise.all([runtime.revoke(), runtime.revoke()]);
+  await opening;
+  assert.deepEqual(results.map(x => x.state), ['failed','failed']);
+  assert.deepEqual(runtime.toolsForProject(null), []);
+  await assert.rejects(runtime.enable(null));
+  assert.equal((await runtime.revoke()).state, 'off');
+  assert.equal(attempts, 2);
+});
+
+test('failed cleanup after discovery failure retains the SDK endpoint for shutdown', async () => {
+  const {runtime, endpoint} = fixture();
+  let attempts = 0;
+  endpoint.listTools = async () => ({tools:[]});
+  endpoint.close = async () => { if (++attempts === 1) throw Error('busy'); };
+  assert.equal((await runtime.enable(null)).state, 'failed');
+  assert.deepEqual(runtime.toolsForProject(null), []);
+  assert.equal((await runtime.shutdown()).state, 'off');
+  assert.equal(attempts, 2);
+});

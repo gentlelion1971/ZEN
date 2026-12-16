@@ -124,6 +124,13 @@ export interface ApprovedMcpConnection {
   close(): Promise<void>;
 }
 
+// Only the host gets a retry handle. Never expose SDK error details.
+export class McpCleanupPending extends Error {
+  constructor(readonly retry: () => Promise<void>) {
+    super('MCP connection or discovery failed.');
+  }
+}
+
 /** Explicit, project-scoped, single-use connection. No reconnect, replay,
  * server-selected commands, resources, sampling or elicitation. */
 export async function openApprovedMcpConnection(config: ApprovedMcpServer,
@@ -141,7 +148,10 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
   function close(): Promise<void> {
     ready = false;
     lifecycle.abort();
-    if (!closing) closing = Promise.resolve().then(() => endpoint?.close()).then(() => undefined);
+    if (!closing) closing = Promise.resolve().then(() => endpoint?.close()).then(() => undefined).catch(error => {
+      closing = undefined;
+      throw error;
+    });
     return closing;
   }
   function invalidate() { void close().catch(() => {}); }
@@ -151,7 +161,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
       if (!ready || busy || !endpoint || !discovered.has(request.name) || !authorized(server)) {
         throw Error('MCP connection unavailable or unauthorized.');
       }
-      const callSignal = AbortSignal.any([callerSignal, lifecycle.signal]);
+      const callSignal = AbortSignal.any([callerSignal, lifecycle.signal, AbortSignal.timeout(TIMEOUT)]);
       callSignal.throwIfAborted();
       busy = true;
       try {
@@ -194,7 +204,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
       }
       if (response.nextCursor === undefined) {
         opening.throwIfAborted();
-        if (!authorized(server) || !discovered.size) throw Error('No compatible authorized MCP tools.');
+        if (lifecycle.signal.aborted || !authorized(server) || !discovered.size) throw Error('No compatible authorized MCP tools.');
         ready = true;
         const tools = Object.freeze([...discovered].map(name => bindings.get(name)!));
         return { tools, get closed() { return !ready; }, close };
@@ -206,7 +216,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
     }
     throw Error('MCP discovery page limit exceeded.');
   } catch {
-    await close().catch(() => {});
+    try { await close(); } catch { throw new McpCleanupPending(close); }
     // Do not leak server-supplied errors, paths or credentials.
     throw Error('MCP connection or discovery failed.');
   }

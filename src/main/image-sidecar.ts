@@ -6,6 +6,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
 import { app } from 'electron';
+import { terminateOwnedChild, withProviderCancellation } from './resource-provider.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { imageDataDir } from './image-model.js';
@@ -62,14 +63,16 @@ export function imageSidecarEntryPoint(): { script: string; pythonExe: string } 
 
 export class ImageSidecar {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private stopping: Promise<void> | null = null;
   private buffer = '';
   private queue: PendingRequest[] = [];
   private starting: Promise<void> | null = null;
 
   /** Start the sidecar if it is not already running. */
   start(): Promise<void> {
-    if (this.child) return Promise.resolve();
+    if (this.stopping) return Promise.reject(new Error('Provider is stopping.'));
     if (this.starting) return this.starting;
+    if (this.child) return Promise.resolve();
     this.starting = (async () => {
       const entry = imageSidecarEntryPoint();
       if (!entry) {
@@ -81,35 +84,41 @@ export class ImageSidecar {
       fs.mkdirSync(dataDir, { recursive: true });
       const env = { ...process.env, IMAGE_DATA_DIR: dataDir };
       this.child = spawn(entry.pythonExe, [entry.script], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const child = this.child;
       this.child.stdout.setEncoding('utf8');
-      this.child.stdout.on('data', (chunk: string) => this.onData(chunk));
+      this.child.stdout.on('data', (chunk: string) => { if (this.child === child && !this.stopping) this.onData(chunk); });
       this.child.stderr.on('data', (chunk: Buffer) => {
         // Sidecar logs go to stderr; keep them out of the protocol stream.
         console.error(`[image] ${chunk.toString().trim()}`);
       });
-      this.child.on('exit', () => {
+      child.once('close', () => {
+        if (this.child !== child) return;
+        this.buffer = '';
         this.child = null;
         this.starting = null;
         const err = new Error('Picture engine exited.');
         while (this.queue.length > 0) this.queue.shift()!.reject(err);
       });
+      child.on('error', () => { void this.stop(); });
+      child.stdin.on('error', () => { void this.stop(); });
       // Confirm the sidecar answers before reporting ready.
       const pong = (await this.request({ type: 'ping' })) as { type?: string };
       if (pong.type !== 'pong') throw new Error('Picture engine did not answer the ping.');
     })();
-    return this.starting;
+    const startup = this.starting;
+    void startup.catch(() => { if (this.starting === startup) void this.stop(); });
+    return startup;
   }
 
-  /** Best-effort stop (app quit, or after a generation frees VRAM). */
-  stop(): void {
-    try {
-      this.child?.stdin.end();
-    } catch {
-      // Already gone — nothing to stop.
-    }
-    this.child?.kill();
-    this.child = null;
-    this.starting = null;
+  /** Stop and await close of the owned child. */
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    const child = this.child;
+    if (!child) { this.starting = null; return Promise.resolve(); }
+    // Keep ownership and pending requests until the exact child closes.
+    const closed = terminateOwnedChild(child);
+    this.stopping = closed.finally(() => { this.stopping = null; });
+    return this.stopping;
   }
 
   private onData(chunk: string): void {
@@ -133,7 +142,7 @@ export class ImageSidecar {
 
   private request(payload: Record<string, unknown>): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      if (!this.child || !this.child.stdin.writable) {
+      if (this.stopping || !this.child || !this.child.stdin.writable) {
         reject(new Error('Picture engine is not running.'));
         return;
       }
@@ -150,8 +159,11 @@ export class ImageSidecar {
     prompt: string,
     outPath: string,
     opts: { width?: number; height?: number; steps?: number; seed?: number } = {},
+    signal?: AbortSignal,
   ): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     const res = (await this.request({
       type: 'generate',
       prompt,
@@ -165,30 +177,24 @@ export class ImageSidecar {
       throw new Error('The picture engine did not return a picture.');
     }
     return res.imagePath;
+    });
   }
 
-  /** Free the video memory the picture pipeline holds (v0.2.35):
-   *  after a draw the chat model must load back onto the 12 GB card,
-   *  and it cannot while the ~4 GB SD pipeline is still resident —
-   *  on 2026-12-01 the very next chat turn failed with "couldn't be
-   *  reached" for exactly this reason. The sidecar process stays
-   *  alive; the next generate reloads the pipeline lazily. Never
-   *  throws and never blocks a turn: a sidecar that is not running
-   *  (nothing to free) or does not answer in 30 s is a no-op. */
+  /** Release the pipeline or terminate the child if release is unverified. */
   async release(): Promise<void> {
+    if (this.stopping) return this.stopping;
     if (!this.child) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await Promise.race([
         this.request({ type: 'release' }),
-        new Promise((resolve) => setTimeout(() => resolve({ type: 'release-timeout' }), 30_000)),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ type: 'release-timeout' }), 30_000); }),
       ]);
-      if ((reply as { type?: string }).type !== 'released') {
-        logSetup('Releasing the picture pipeline did not answer in time — the chat model may load slowly on the next turn.');
-      }
-    } catch (e) {
-      logSetup(
-        `Could not release the picture pipeline: ${e instanceof Error ? e.message : String(e ?? '')} — the chat model may load slowly on the next turn.`,
-      );
+      if ((reply as { type?: string }).type !== 'released') await this.stop();
+    } catch {
+      await this.stop();
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 }

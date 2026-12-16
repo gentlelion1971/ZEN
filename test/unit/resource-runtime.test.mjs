@@ -120,3 +120,46 @@ test('resumed turn returns to queue tail and low RAM refuses before execution',a
   assert.equal(await low.withModel(async()=>assert.fail('impossible triage ran')),null);
   assert.equal(low.depth,0);
 });
+
+test('native available RAM caps the admission envelope',()=>{
+  const host={parallelism:8,ramBytes:32*2**30,platform:'win32',now:Date.now()};
+  assert.equal(resourceBudget({...host,freeRamBytes:3*2**30}).ramMiB,2048);
+  assert.equal(resourceBudget({...host,freeRamBytes:512*2**20}).ramMiB,0);
+  assert.equal(resourceBudget({...host,freeRamBytes:0}).ramMiB,0);
+});
+
+test('runtime shutdown wakes paused turns without a separate lane stop', {timeout:5000}, async()=>{
+  const runtime=new ResourceRuntime(budget),lane=new TurnLane(()=>{},runtime),hold=deferred(),entered=deferred();
+  const first=lane.submit('first',async()=>{entered.resolve();await hold.promise;},()=>{});await entered.promise;
+  const second=lane.submit('paused',async()=>assert.fail('paused work ran'),()=>{});
+  assert.ok(lane.setPaused('paused','paused',true));await tick();
+  const closing=runtime.shutdown();assert.equal(await second,'cancelled');
+  hold.resolve();await first;await closing;assert.equal(lane.depth,0);
+  assert.equal(await lane.submit('late',async()=>{},()=>{}),'full');
+});
+
+test('runtime shutdown cancels queued mailbox reads and logical jobs', {timeout:5000}, async()=>{
+  const runtime=new ResourceRuntime(budget), mail=new ResourceLane(1,20,runtime);
+  const hold=deferred(), entered=deferred(), started=deferred();
+  const job=mail.submit('job',async signal=>{started.resolve(signal);await hold.promise;});
+  const first=mail.read('key',async()=>{entered.resolve();await hold.promise;});
+  await entered.promise;
+  const second=assert.rejects(mail.read('key',async()=>assert.fail()),{name:'AbortError'});
+  const closing=runtime.shutdown();
+  assert.ok((await started.promise).aborted);
+  await second;
+  assert.equal(await mail.submit('late',async()=>assert.fail()),'full');
+  hold.resolve();
+  await Promise.all([job,first,closing,mail.shutdown()]);
+  assert.equal(mail.depth,0);
+});
+test('budget refresh requested while busy is applied when work drains',async()=>{
+  const runtime=new ResourceRuntime({...budget,gpuSlots:0,vramMiB:0}),hold=deferred(),entered=deferred();
+  const work=runtime.run({owner:'active',kind:'model'},async()=>{entered.resolve();await hold.promise;});await entered.promise;
+  assert.equal(runtime.refreshBudget(budget),false);
+  assert.equal(runtime.snapshot().budget.gpuSlots,0);
+  hold.resolve();await work;
+  assert.equal(runtime.snapshot().budget.gpuSlots,1);
+  assert.equal(await runtime.run({owner:'gpu',kind:'gpu'},()=>42),42);
+  await runtime.shutdown();
+});
