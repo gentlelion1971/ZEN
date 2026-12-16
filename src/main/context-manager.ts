@@ -50,6 +50,8 @@ export function workingHistory<T extends ContentMessage>(history:T[],scope:Conte
  if(scope==='standalone')return [];
  const ids=new Set(task&&scope==='task'?[...task.requestIds,task.lastResultId]:[]);
  const recent=history.filter(m=>m.role==='user'||m.role==='assistant').slice(-4);
+ // A bounded history must not begin with an orphaned assistant response.
+ while(recent[0]?.role==='assistant')recent.shift();
  const older=history.filter(m=>ids.has(m.id)&&!recent.some(r=>r.id===m.id)).slice(-2);
  let remaining=4200;const out:T[]=[];
  for(const m of [...older,...recent].reverse()){if(remaining<200)break;const content=excerpt(conversationText(m),Math.min(1000,remaining));remaining-=content.length;out.push({...m,content,attachments:[]} as T);}
@@ -66,7 +68,7 @@ export function plannerCandidates(installed:string[],preferred:string,selected:s
 export function linkedChat(rows:ContentMessage[],task?:ActiveTask) {
  if(task?.kind!=='chat'||task.status!=='done'||!task.lastResultId||
     rows.at(-1)?.id!==task.lastResultId||rows.at(-1)?.role!=='assistant')return;
- const first=rows.find(row=>row.id===task.requestIds[0] && row.role==='user');
+ const first=rows.find(row=>row.id===task.requestIds[0] && row.role==='user' && row.chatId===rows.at(-1)?.chatId);
  if(!first||first.attachments?.length)return;
  return {first,task};
 }
@@ -118,6 +120,12 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
   const encode=()=>JSON.stringify({recalled,history:updates.length
     ? [history[0],...updates.map(content=>({role:'user',content})),...history.slice(1)]
     : history,request,replyLanguage:replyLanguage||'match user'});
+  // If the exact adjacent pair fits by itself, prefer it over any lossy
+  // shortening of that pair. Older recalled material is optional.
+  if(adjacent?.length===2 && Buffer.byteLength(encode())>budget){
+    const exact=JSON.stringify({history:adjacent.map(({role,content})=>({role,content})),request,replyLanguage:replyLanguage||'match user'});
+    if(Buffer.byteLength(exact)<=budget)return exact;
+  }
   // Shorten excerpts before dropping older exchanges to preserve
   // the last user prompt and its response. Never shorten the new question.
   const lastUser=history.map(m=>m.role).lastIndexOf('user');
@@ -127,7 +135,7 @@ export function followUpPayload(rows: DiscussionRow[], request:string, replyLang
     recalled=recalled.map(m=>({...m,content:excerpt(m.content,200)}));
   }
   if(adjacent && history.length<=2 && !updates.length && !recalled?.length && Buffer.byteLength(encode())>budget){
-    const pair=JSON.stringify({history:adjacent,request,replyLanguage:replyLanguage||'match user'});
+    const pair=JSON.stringify({history:adjacent.map(({role,content})=>({role,content})),request,replyLanguage:replyLanguage||'match user'});
     if(Buffer.byteLength(pair)<=budget)return pair;
   }
   for(let limit=512;Buffer.byteLength(encode())>budget;limit=Math.floor(limit/2)){
@@ -247,9 +255,9 @@ function referenceExcerpt(text:string,limit:number){
 // Built only from the active local chat, never from global search results.
 export function adjacentExchange(rows:ContentMessage[]){
   const [question,answer]=rows.slice(-2);
-  if(question?.role!=='user'||answer?.role!=='assistant'||question.chatId!==answer.chatId)return;
+  if(question?.role!=='user'||answer?.role!=='assistant'||question.chatId!==answer.chatId||question.id===answer.id)return;
   return [question,answer].map(row=>({
-    role:row.role,content:referenceExcerpt(conversationText(row),row.role==='assistant'?2600:600),
+    role:row.role,content:conversationText(row),
     attachmentIds:row.attachments?.slice(0,8).map(a=>a.attachmentId).filter(Boolean),
   }));
 }
