@@ -20,6 +20,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     requests.push([req.method,req.url]);
     const url=new URL(req.url,'http://127.0.0.1');
     if(req.method!=='GET'){res.writeHead(405).end();return;}
+    if(url.pathname==='/asset-redirect'){res.writeHead(302,{location:'/asset-target'}).end();return;}
     if(url.pathname==='/redirect'){res.writeHead(302,{location:'/other'}).end();return;}
     if(url.pathname==='/slow'){
       const timer=setTimeout(()=>{if(!res.destroyed)res.end('<title>Late page</title>');},4000);
@@ -35,7 +36,7 @@ test('real local browser: bound search, observed listing navigation, return, com
     }else if(url.pathname==='/alpha'||url.pathname==='/beta'){
       const item=url.pathname==='/alpha'?a:b;
       res.end('<title>'+item.name+'</title><h1>'+item.name+'</h1><p>Verified detail size 7 $'+item.offers.price+'</p>'+metadata([item]));
-    }else if(url.pathname==='/')res.end('<title>Fixture shop</title>'+form+'<h1>Fixture shop</h1>');
+    }else if(url.pathname==='/')res.end('<title>Fixture shop</title>'+form+'<h1>Fixture shop</h1><img src="/asset-redirect">');
     else res.end('<title>Other</title><h1>Other</h1>');
   });
   server.listen(0,'127.0.0.1');
@@ -52,6 +53,8 @@ test('real local browser: bound search, observed listing navigation, return, com
   const start=await navigateVisible(session.context,origin+'/',session.signal,session);
   assert.equal(start.navigationVerified,true);
   assert.match(start.text,/Fixture shop/);
+  assert.ok(requests.some(([,url])=>url==='/asset-redirect'));
+  assert.ok(!requests.some(([,url])=>url==='/asset-target'));
   session.finish();
   const tool=currentPageTool(chat,session.id);
   const invoke=async(action,args={},request='Compare size 7 shoes')=>tool.handler({action,...args},ctx(chat,request));
