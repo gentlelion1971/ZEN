@@ -1,5 +1,5 @@
 import {navigateVisible} from './browser-mcp.js';
-import {nextResults,searchSite} from './browser-search.js';
+import {nextResults,searchSite,sortResultsByPrice} from './browser-search.js';
 import {productObservations,compareObservedOffers} from './product-observations.js';
 import {boundHomepage,validateBrowserChoice} from './browser-launch.js';
 import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js';
@@ -8,6 +8,11 @@ import {randomUUID} from 'node:crypto';
 
 type Mode='running'|'paused'|'manual'|'idle';
 const sessions=new Map<string,BrowserSession>();
+// When the user moves the same shopping task to another named site, the
+// old session closes (new origin, new authority) but the shopping context
+// - search phrase and observed detail offers - carries to the new session
+// so constraints and cross-site comparison survive. Explicit stop clears it.
+const shoppingCarry=new Map<string,{phrase:string;detailOffers:Map<string,{offers:Record<string,unknown>[];phrase:string}>;resultsOffers:Record<string,unknown>[]}>();
 let publish:(chat:string,state:ReturnType<typeof browserState>)=>void=()=>{};
 export function onBrowserState(callback:typeof publish){publish=callback;}
 export function browserState(chat:string){
@@ -17,7 +22,7 @@ export function browserState(chat:string){
 export function browserControl(chat:string,id:string,command:string){
   const session=sessions.get(chat);
   if(!session||session.id!==id)return;
-  if(command==='stop'){const active=session.isBusy;session.close();return active;}
+  if(command==='stop'){const active=session.isBusy;shoppingCarry.delete(chat);session.close();return active;}
   else if(command==='pause'||command==='manual'||command==='resume')session.control(command);
 }
 export function closeBrowsers(chat?:string){
@@ -106,8 +111,33 @@ export class BrowserSession {
   }
   private previousResults:string[]=[];
   private listingReturn?:string;
-  private detailOffers=new Map<string,Record<string,unknown>[]>();
-  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;this.detailOffers.clear();}
+  // Shopping context survives refinement and cross-site continuation so
+  // "cheaper ones", "compare the first three" and "same thing on Amazon"
+  // keep the user's constraints and already-observed detail offers.
+  // Detail offers are tagged with the search phrase that produced them;
+  // comparison only mixes offers from the current phrase.
+  private detailOffers=new Map<string,{offers:Record<string,unknown>[];phrase:string}>();
+  private lastSearchPhrase='';
+  private lastResultsOffers:Record<string,unknown>[]=[];
+  private lastResultsUrl='';
+  searchPhrase(){return this.lastSearchPhrase||undefined;}
+  recordSearch(phrase:string,offers:Record<string,unknown>[],url:string){
+    if(phrase)this.lastSearchPhrase=phrase;
+    this.lastResultsOffers=offers.slice(0,10);
+    this.lastResultsUrl=url;
+  }
+  shoppingContext(){
+    return {searchPhrase:this.lastSearchPhrase||undefined,origin:this.origin,
+      observedListings:this.lastResultsOffers.length,
+      observedDetailPages:this.detailOffers.size};
+  }
+  private comparableOffers(){
+    const rows=new Map<string,Record<string,unknown>[]>();
+    for(const [url,entry] of this.detailOffers)
+      if(!this.lastSearchPhrase||entry.phrase===this.lastSearchPhrase)rows.set(url,entry.offers);
+    return rows;
+  }
+  beginResults(){this.results.clear();this.previousResults=[];this.listingReturn=undefined;}
   private async paginate(expected:string,back:boolean){
     if(!back){
       const result=await nextResults(this,expected);
@@ -142,7 +172,7 @@ export class BrowserSession {
       validateBrowserChoice(request,label);
     }
   }
-  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string){
+  static async currentPage(chat:string,id:string,signal?:AbortSignal,action='read',reference?:string,phrase?:string,options?:{count?:number}){
     const session=sessions.get(chat);
     if(!session||session.id!==id||session.busy||session.mode!=='idle'||!session.verifiedUrl)
       throw Error('The browser is no longer available for this request.');
@@ -160,16 +190,72 @@ export class BrowserSession {
         session.close();
         throw Error('The verified browser tab changed.');
       }
-      if(!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action))
+      if(!['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare'].includes(action))
         throw Error('Unsupported page action.');
       if(action==='compare'){
         return await session.observe(async()=>{
           const pages=session.context.pages();
           if(pages.length!==1||pages[0].url()!==expected)throw Error('The active browser page changed.');
-          const comparison=compareObservedOffers(session.detailOffers);
+          const comparison=compareObservedOffers(session.comparableOffers());
           if(!comparison.groups.length)throw Error('At least two comparable observed detail pages are required.');
-          return {...comparison,coverage:session.coverage()};
+          return {...comparison,shoppingContext:session.shoppingContext(),coverage:session.coverage()};
         });
+      }
+      if(action==='refine'){
+        // "Show me cheaper ones": keep every constraint already searched,
+        // append only newly bound constraint words, re-search in this
+        // window, then apply the site's verified price-ascending sort if
+        // it declares one; otherwise sort the observed offers honestly.
+        if(!session.lastSearchPhrase)throw Error('No earlier search in this browser to refine. Search first.');
+        const extra=(phrase??'').trim();
+        const combined=extra&&!session.lastSearchPhrase.toLowerCase().includes(extra.toLowerCase())
+          ?session.lastSearchPhrase+' '+extra:session.lastSearchPhrase;
+        session.references.clear();
+        const data=await searchSite(session,combined);
+        const sorted=await sortResultsByPrice(session,session.context.pages()[0].url()).catch(()=>null);
+        if(sorted)return {...sorted,refinedFrom:session.lastSearchPhrase,shoppingContext:session.shoppingContext()};
+        const offers=[...data.listedOffers].sort((a,b)=>{
+          const pa=typeof a.price==='number'?a.price:Number.POSITIVE_INFINITY;
+          const pb=typeof b.price==='number'?b.price:Number.POSITIVE_INFINITY;
+          return String(a.currency??'').localeCompare(String(b.currency??''))||pa-pb;
+        });
+        return {...data,listedOffers:offers,sortApplied:false,sortedObservedOffers:true,
+          refinementNote:'The site did not declare a verifiable price sort; observed offers are shown cheapest first. Coverage is the observed page only.',
+          shoppingContext:session.shoppingContext()};
+      }
+      if(action==='compare_first'){
+        // "Compare the first three": host opens the first N observed
+        // listing detail pages itself (verified same-origin, no query),
+        // records their structured offers, returns to results, compares.
+        const count=Math.min(5,Math.max(2,options?.count??3));
+        const targets:string[]=[];
+        for(const offer of session.lastResultsOffers){
+          const url=typeof offer.url==='string'?offer.url:undefined;
+          if(!url||targets.includes(url))continue;
+          const parsed=new URL(url);
+          if(parsed.origin!==session.origin||parsed.username||parsed.password||parsed.search||parsed.hash)continue;
+          targets.push(url);
+          if(targets.length>=count)break;
+        }
+        if(targets.length<2)throw Error('Fewer than two observed listings with detail pages to compare. Search first.');
+        const resultsUrl=session.lastResultsUrl||expected;
+        let from=expected;
+        for(const target of targets){
+          if(session.detailOffers.get(target)?.phrase===session.lastSearchPhrase)continue;
+          const revision=await session.checkpoint();
+          const result=await navigateVisible(session.context,target,session.signal,session,revision,from);
+          if(session.detailOffers.size<20||session.detailOffers.has(target))
+            session.detailOffers.set(target,{offers:result.listedOffers,phrase:session.lastSearchPhrase});
+          from=target;
+        }
+        if(session.context.pages()[0]?.url()!==resultsUrl){
+          const revision=await session.checkpoint();
+          await navigateVisible(session.context,resultsUrl,session.signal,session,revision,from);
+        }
+        session.references.clear();
+        const comparison=compareObservedOffers(session.comparableOffers());
+        if(!comparison.groups.length)throw Error('The observed listings do not share a comparable currency and size group.');
+        return {...comparison,comparedListings:targets.length,shoppingContext:session.shoppingContext(),coverage:session.coverage()};
       }
       if(action==='search'||action==='open_listing'||action==='return_listing'){
         const revision=await session.checkpoint();
@@ -214,8 +300,8 @@ export class BrowserSession {
           throw Error('The selected product listing could not be verified.');
         const result=await navigateVisible(session.context,target.href,session.signal,session,revision,expected);
         session.listingReturn=expected;
-        if(session.detailOffers.size<10||session.detailOffers.has(target.href))
-          session.detailOffers.set(target.href,result.listedOffers);
+        if(session.detailOffers.size<20||session.detailOffers.has(target.href))
+          session.detailOffers.set(target.href,{offers:result.listedOffers,phrase:session.lastSearchPhrase});
         return {...result,openedListing:true,canReturnToResults:true};
       }
       if(action==='next'||action==='previous'){
@@ -326,6 +412,8 @@ export class BrowserSession {
           this.userInteraction();
       });
     });
+    const carry=shoppingCarry.get(chat);
+    if(carry){shoppingCarry.delete(chat);this.lastSearchPhrase=carry.phrase;this.detailOffers=carry.detailOffers;this.lastResultsOffers=carry.resultsOffers;}
     this.changed();
   }
   get isBusy(){return this.busy;}
@@ -430,7 +518,11 @@ export class BrowserSession {
     const session=sessions.get(chat);
     if(!session)return;
     if(session.busy||session.mode!=='idle')throw Error('Resume or stop the current browser session first.');
-    if(session.origin!==origin||session.channel!==channel){session.close();return;}
+    if(session.origin!==origin||session.channel!==channel){
+      if(session.lastSearchPhrase||session.detailOffers.size)
+        shoppingCarry.set(chat,{phrase:session.lastSearchPhrase,detailOffers:new Map(session.detailOffers),resultsOffers:session.lastResultsOffers});
+      session.close();return;
+    }
     session.references.clear();
     session.beginResults();
     session.busy=true;session.mode='running';session.changed();
