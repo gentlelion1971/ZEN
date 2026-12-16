@@ -2783,7 +2783,12 @@ async function executeChatSend(
       directPlan=await currentPhotoOperation(ollamaBaseUrl(),skillModel,text,registry,context,timeout());
       if(directPlan)planningLog.push('Bound the current photo to a read-only text operation.');
     }
-    if(!directPlan && canRecover && candidates.length && !remote &&
+    // Opt in to the same read-only specialist path on other local hosts.
+    // The model selects the operation. Only host-bound current text is offered.
+    const directText=!directPlan && source==='local' && !chat.projectId && !hasCurrentAttachment &&
+      resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) && text.length>1200 &&
+      store.getSetting('stage4-direct-text','false')==='true';
+    if(!directPlan && (canRecover || directText) && candidates.length && !remote &&
        store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
       directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,text,registry,translationArguments(text),controller.signal);
       controller.signal.throwIfAborted();
