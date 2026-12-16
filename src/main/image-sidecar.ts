@@ -6,6 +6,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
 import { app } from 'electron';
+import { terminateOwnedChild, withProviderCancellation } from './resource-provider.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { imageDataDir } from './image-model.js';
@@ -69,7 +70,7 @@ export class ImageSidecar {
 
   /** Start the sidecar if it is not already running. */
   start(): Promise<void> {
-    if (this.stopping) return this.stopping.then(() => this.start());
+    if (this.stopping) return Promise.reject(new Error('Provider is stopping.'));
     if (this.starting) return this.starting;
     if (this.child) return Promise.resolve();
     this.starting = (async () => {
@@ -109,15 +110,14 @@ export class ImageSidecar {
     return startup;
   }
 
-  /** Best-effort stop (app quit, or after a generation frees VRAM). */
+  /** Stop and await close of the owned child. */
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     const child = this.child;
     if (!child) { this.starting = null; return Promise.resolve(); }
     // Keep ownership and pending requests until the exact child closes.
-    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    const closed = terminateOwnedChild(child);
     this.stopping = closed.finally(() => { this.stopping = null; });
-    try { child.kill(); } catch { /* No close evidence: retain ownership. */ }
     return this.stopping;
   }
 
@@ -159,8 +159,11 @@ export class ImageSidecar {
     prompt: string,
     outPath: string,
     opts: { width?: number; height?: number; steps?: number; seed?: number } = {},
+    signal?: AbortSignal,
   ): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     const res = (await this.request({
       type: 'generate',
       prompt,
@@ -174,28 +177,24 @@ export class ImageSidecar {
       throw new Error('The picture engine did not return a picture.');
     }
     return res.imagePath;
+    });
   }
 
-  /** Free the video memory the picture pipeline holds (v0.2.35):
-   *  after a draw the chat model must load back onto the 12 GB card,
-   *  and it cannot while the ~4 GB SD pipeline is still resident —
-   *  on 2026-12-01 the very next chat turn failed with "couldn't be
-   *  reached" for exactly this reason. The sidecar process stays
-   *  alive; the next generate reloads the pipeline lazily. Never
-   *  throws and never blocks a turn: a sidecar that is not running
-   *  (nothing to free) or does not answer in 30 s is a no-op. */
+  /** Release the pipeline or terminate the child if release is unverified. */
   async release(): Promise<void> {
+    if (this.stopping) return this.stopping;
     if (!this.child) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await Promise.race([
         this.request({ type: 'release' }),
-        new Promise((resolve) => setTimeout(() => resolve({ type: 'release-timeout' }), 30_000)),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ type: 'release-timeout' }), 30_000); }),
       ]);
-      if ((reply as { type?: string }).type !== 'released') {
-        await this.stop();
-      }
-    } catch (e) {
+      if ((reply as { type?: string }).type !== 'released') await this.stop();
+    } catch {
       await this.stop();
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 }
