@@ -621,7 +621,7 @@ function ensureImageSetup(): Promise<void> {
         // transformers imported once stays imported in that process),
         // so it would keep failing the same way. Stop it — the next
         // draw spawns a fresh one on the repaired environment.
-        imageSidecar.stop();
+        await imageSidecar.stop();
       }
       // Model files (v0.2.31 Part D): check the actual download site
       // first — the model comes from Hugging Face, not Ollama, so an
@@ -1520,9 +1520,7 @@ async function performDataMove(target: string): Promise<{ ok: boolean; error?: s
   const mcp=await mcpSettings.revoke();
   if(mcp.state!=='off')return {ok:false,error:'Close local MCP before moving data.'};
   await scheduler?.shutdown();
-  voiceSidecar.stop();
-  imageSidecar.stop();
-  await terminateOcr();
+  await Promise.all([voiceSidecar.stop(),imageSidecar.stop(),terminateOcr()]);
   store.closeDb();
   try {
     fs.mkdirSync(dest, { recursive: true });
@@ -2460,6 +2458,7 @@ async function handleChatSendInner(
     const relay=()=>controller.abort(leaseSignal.reason);
     if(leaseSignal.aborted)relay();else leaseSignal.addEventListener('abort',relay,{once:true});
     try{
+      controller.signal.throwIfAborted();
       if(!text.trim()&&userMessage.attachments.length&&userMessage.attachments.every(a=>a.kind==='image')){
         const reply='What would you like me to do with the attached image'+(count>1?'s':'')+'?';
         store.closeUnsettledTurn(chatId,userMessage.id,reply);
