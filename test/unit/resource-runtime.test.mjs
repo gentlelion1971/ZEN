@@ -120,3 +120,10 @@ test('resumed turn returns to queue tail and low RAM refuses before execution',a
   assert.equal(await low.withModel(async()=>assert.fail('impossible triage ran')),null);
   assert.equal(low.depth,0);
 });
+
+test('native available RAM caps the admission envelope',()=>{
+  const host={parallelism:8,ramBytes:32*2**30,platform:'win32',now:Date.now()};
+  assert.equal(resourceBudget({...host,freeRamBytes:3*2**30}).ramMiB,2048);
+  assert.equal(resourceBudget({...host,freeRamBytes:512*2**20}).ramMiB,0);
+  assert.equal(resourceBudget({...host,freeRamBytes:0}).ramMiB,0);
+});
