@@ -24,31 +24,52 @@ export function closeBrowsers(chat?:string){
   for(const session of sessions.values())if(chat===undefined||session.chat===chat)session.close();
 }
 
-// Shared by production and disposable fixtures. Block direct off-origin
-// requests, non-read methods, downloads, service workers and sockets. Refuse
-// redirects for every intercepted HTTP request, including subresources.
+// Shared by production and disposable fixtures.
+//
+// Rendering a real website is not the same as authorizing agent actions on
+// every origin it loads from. Modern sites serve scripts, styles, fonts,
+// images and data from CDN origins and redirect assets between them;
+// aborting those requests (the previous behavior) left pages such as
+// amazon.com blank. So passive read-only subresource loads may cross
+// origins, while the agent's authority stays scoped:
+//   - top-level navigation by the agent stays on the session origin;
+//   - non-read methods stay blocked, so page scripts cannot submit, post
+//     or purchase through the agent session;
+//   - downloads, service workers and sockets stay blocked;
+//   - agent tools keep verifying the session origin before acting.
+// When the user explicitly takes over (manual mode), the human is in
+// control: navigation and form posts (sign-in, MFA, payment) are theirs
+// to make, and Resume hands the verified page back to the agent.
 export async function createScopedBrowserSession(chat:string,origin:string,channel:string,browser:Browser){
   const context=await browser.newContext({acceptDownloads:false,serviceWorkers:'block'});
   try{
     await context.route('**/*',async route=>{
       const request=route.request();
-      const url=new URL(request.url());
-      if(!['GET','HEAD'].includes(request.method())||url.origin!==origin||url.username||url.password)
+      let url:URL;
+      try{url=new URL(request.url());}catch{return route.abort();}
+      if(url.protocol==='data:'||url.protocol==='blob:'||url.protocol==='about:')
+        return route.continue();
+      if(!['http:','https:'].includes(url.protocol)||url.username||url.password)
         return route.abort();
-      // Playwright's route handler is not guaranteed to intercept every
-      // redirect hop. Refuse redirects on every intercepted request before the
-      // browser follows them, including same-origin destination changes.
-      {
-        try{
-          const response=await route.fetch({maxRedirects:0,timeout:15000});
-          try{
-            if(response.status()>=300&&response.status()<400)return await route.abort();
-            return await route.fulfill({response});
-          }finally{await response.dispose();}
-        }catch{await route.abort().catch(()=>{});return;}
-      }
+      const manual=sessions.get(chat)?.mode==='manual';
+      if(manual)return route.continue();
+      if(!['GET','HEAD'].includes(request.method()))return route.abort();
+      // Agent-driven top-level navigation (including each redirect hop the
+      // browser requests) must stay on the authorized origin. Subframe
+      // embeds and passive subresources may load cross-origin so the page
+      // can render; they grant the agent no authority there.
+      if(request.isNavigationRequest()&&!request.frame().parentFrame()&&url.origin!==origin)
+        return route.abort();
+      return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
+    // Popups opened by page scripts are closed in agent mode; a human in
+    // manual mode may need one (for example an OAuth window).
+    let firstPage=true;
+    context.on('page',page=>{
+      if(firstPage){firstPage=false;return;}
+      if(sessions.get(chat)?.mode!=='manual')void page.close().catch(()=>{});
+    });
     return new BrowserSession(chat,origin,channel,browser,context);
   }catch(error){await context.close().catch(()=>{});throw error;}
 }
