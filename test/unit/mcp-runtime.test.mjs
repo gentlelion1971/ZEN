@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { McpRuntime, localMcpToolName } from '../../dist/main/tools/mcp-runtime.js';
+import { McpRuntime, localMcpToolName, localMcpResourcesToolName, localMcpToolNames } from '../../dist/main/tools/mcp-runtime.js';
 import { createMcpSettingsHandlers } from '../../dist/main/tools/mcp-settings.js';
 import { openApprovedMcpConnection } from '../../dist/main/tools/mcp-session.js';
 
@@ -10,29 +10,36 @@ function fixture() {
     async connect(){connects++},
     async close(){closes++},
     onInvalidated(){},
-    async listTools(){return {tools:[{name:'runtime_info',inputSchema:{type:'object',properties:{},required:[]}}]}},
+    async listTools(){return {tools:['runtime_info','system_resources'].map(name=>({name,inputSchema:{type:'object',properties:{},required:[]}}))}},
     async callTool(){calls++;return {content:[{type:'text',text:'observed'}]}}
   };
   const runtime=new McpRuntime((config,grants,signal)=>openApprovedMcpConnection(config,grants,signal,async()=>endpoint));
   return {runtime,endpoint,counts:()=>({connects,calls,closes})};
 }
-test('default off, only the approved project can see or invoke the one local tool',async()=>{
+test('default off, only the approved project can see or invoke the local tools',async()=>{
   const {runtime,counts}=fixture();
   assert.equal(runtime.status().state,'off');
   assert.deepEqual(runtime.toolsForProject(null),[]);
   assert.equal(counts().connects,0);
   const s=await runtime.enable('p1');
-  assert.equal(s.state,'ready');assert.deepEqual(s.tools,[localMcpToolName]);
+  assert.equal(s.state,'ready');assert.deepEqual(s.tools,[...localMcpToolNames]);
   assert.deepEqual(runtime.toolsForProject(null),[]);assert.deepEqual(runtime.toolsForProject('p2'),[]);
-  const [tool]=runtime.toolsForProject('p1');
+  const [tool,resources]=runtime.toolsForProject('p1');
+  assert.equal(resources.name,localMcpResourcesToolName);
+  assert.equal(resources.requiresConfirmation,true);
+  assert.equal((await resources.handler({}, {projectId:'p2'})).ok,false);
+  const observed=await resources.handler({}, {projectId:'p1'});
+  assert.equal(observed.ok,true);
+  assert.equal(observed.data.source,'untrusted_mcp_server');
+  assert.equal(observed.data.effectVerified,false);
   assert.equal(tool.requiresConfirmation,true);
   assert.equal((await tool.handler({}, {projectId:'p2'})).ok,false);
   assert.equal((await tool.handler({path:'C:/private'}, {projectId:'p1'})).ok,false);
-  assert.equal(counts().calls,0);
+  assert.equal(counts().calls,1);
   assert.equal((await tool.handler({}, {projectId:'p1'})).ok,true);
   assert.equal((await runtime.revoke()).state,'off');
   assert.equal((await tool.handler({}, {projectId:'p1'})).ok,false);
-  assert.deepEqual(counts(),{connects:1,calls:1,closes:1});
+  assert.deepEqual(counts(),{connects:1,calls:2,closes:1});
   await runtime.shutdown();
   await assert.rejects(runtime.enable(null));
 });
@@ -83,7 +90,7 @@ test('late open keeps a failed close retryable for concurrent revocations', asyn
   const {promise, resolve} = Promise.withResolvers();
   const runtime = new McpRuntime(async () => {
     resolve();
-    return { tools: [{name:localMcpToolName}], closed:false,
+    return { tools: localMcpToolNames.map(name=>({name})), closed:false,
       async close() { if (++attempts === 1) throw Error('busy'); } };
   });
   const opening = runtime.enable(null);

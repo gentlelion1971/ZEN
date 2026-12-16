@@ -281,7 +281,7 @@ const mcpSettings=createMcpSettingsHandlers({
     const frame=wc.mainFrame;
     const scope=id===null?'Main chat':project!.name;
     const result=await dialog.showMessageBox(w,{type:'question',title:'Approve local MCP tools',
-      message:'Allow the bundled read-only MCP runtime information tool?',
+      message:'Allow the bundled read-only MCP runtime and system resource tools?',
       detail:'Scope: '+scope+'\nSession-only grant. The bundled process is not an OS sandbox. Each tool call requires separate confirmation.',
       buttons:['Deny','Allow for this session'],defaultId:0,cancelId:0,noLink:true});
     return result.response===1&&!moving&&!appQuitting&&mainWindow===w&&!w.isDestroyed()&&

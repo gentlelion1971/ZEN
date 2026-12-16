@@ -38,7 +38,7 @@ export default function McpSettings({ projects }: { projects: readonly { id: str
     projects.find(p => p.id === status?.projectId)?.name ?? 'Project';
   return <div className="card">
     <h3>Local MCP tools</h3>
-    <p className="muted">Off by default. The bundled read-only server reports its own runtime information.
+    <p className="muted">Off by default. The bundled read-only server reports its runtime information and local CPU/memory capacity.
       No files, accounts, network access or third-party commands are exposed. The process is not an OS sandbox.
       Approval lasts only for this app session; every tool call still requires confirmation.</p>
     {!api || !status ? <p>Local MCP integration is unavailable.</p> : <>
@@ -51,7 +51,7 @@ export default function McpSettings({ projects }: { projects: readonly { id: str
       </div>
       <button className="btn primary" disabled={busy || revoking || status.state !== 'off'} onClick={() => void perform('enable')}>Approve and connect</button>{' '}
       <button className="btn" disabled={revoking || (status.state === 'off' && !busy)} onClick={() => void perform('revoke')}>Revoke and disconnect</button>
-      {status.tools.length > 0 && <p className="muted">Approved tool: Read local runtime information.</p>}
+      {status.tools.length > 0 && <p className="muted">Approved tools: Read local runtime information; read CPU and memory capacity.</p>}
     </>}
     {message && <p role="alert">{message}</p>}
   </div>;
