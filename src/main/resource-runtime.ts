@@ -52,6 +52,7 @@ export class ResourceRuntime {
     this.admission = new ResourceAdmission(budget, this.maxQueued);
     return true;
   }
+  get shutdownSignal(): AbortSignal { return this.closing.signal; }
   get closed() { return this.closing.signal.aborted; }
   snapshot() { return {...this.admission.snapshot(), budget: this.admission.budget, closed: this.closed}; }
   assertUnleased(): void { if (this.context.getStore()) throw Error('Nested resource lease'); }
