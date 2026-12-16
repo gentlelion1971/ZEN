@@ -60,11 +60,14 @@ export function createDesktopAdapter(platform:NodeJS.Platform=process.platform,r
    await linuxInput(id,s,pid);
    const chars = Array.from(text);
    for (let start=0; start<chars.length; start+=12) {
-     await linuxInput(id,s,pid);
+     if(start>0 && pid!==undefined){
+       if(await call('xdotool',['getwindowpid',id],s)!==String(pid))throw Error('Window identity changed');
+       await linuxForeground(id,s);
+     }
      await call('xdotool',['type','--clearmodifiers','--',chars.slice(start,start+12).join('')],s);
      await linuxForeground(id,s);
    }
- },key:async(id,key,s,pid)=>{if(!Object.hasOwn(linuxKeys,key))throw Error('Unsupported key');await linuxInput(id,s);await call('xdotool',['key','--clearmodifiers',linuxKeys[key]],s);}};
+ },key:async(id,key,s,pid)=>{if(!Object.hasOwn(linuxKeys,key))throw Error('Unsupported key');await linuxInput(id,s,pid);await call('xdotool',['key','--clearmodifiers',linuxKeys[key]],s);}};
  if(platform==='darwin')return {platform,windows:async s=>{const raw=await apple(`tell application "System Events"\n set rows to {}\n repeat with p in (application processes whose background only is false)\n set end of rows to ((unix id of p as text) & tab & (name of p as text))\n end repeat\n set AppleScript's text item delimiters to linefeed\n return rows as text\n end tell`,[],s);return raw.split('\n').flatMap(row=>{const [id,...title]=row.split('\t');return /^\d+$/.test(id)?[{id,pid:Number(id),title:title.join('\t')}]:[];});},focus:async(id,s)=>{await apple(`on run argv\n tell application "System Events" to set frontmost of (first application process whose unix id is ((item 1 of argv) as integer)) to true\n end run`,[validId(id)],s);},control:async(id,op,s)=>{if(op!=='minimize')throw Error('macOS maximize/restore requires a window-specific accessibility adapter');await apple(macTarget+`set value of attribute "AXMinimized" of front window of p to true\n end tell\n end run`,[validId(id)],s);},type:async(id,text,s)=>{validateText(text);await apple(macTarget+`keystroke (item 2 of argv)\n end tell\n end run`,[validId(id),text],s);},key:async(id,key,s)=>{if(!Object.hasOwn(macKeys,key))throw Error('Unsupported key');await apple(macTarget+`key code ((item 2 of argv) as integer)\n end tell\n end run`,[validId(id),String(macKeys[key])],s);}};
  throw Error('Unsupported desktop platform: '+platform);
 }
