@@ -47,6 +47,7 @@ importable in environments where the ML packages are not installed.
 import json
 import os
 import sys
+import tempfile
 import urllib.request
 import wave
 
@@ -274,6 +275,27 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
 # Text-to-speech (Piper, loaded lazily).
 # ---------------------------------------------------------------------------
 
+def verify_speech_output():
+    """Exercise both installed Piper voices without downloading or using private audio."""
+    for voice_id in KNOWN_VOICES:
+        if _find_voice_files(voice_id) is None:
+            raise RuntimeError("Local Piper voice is missing.")
+        # Load the exact voice, not the fallback in speak().
+        voice = _get_tts_voice(voice_id)
+        phrase = "ZEN voice check." if voice_id == FALLBACK_VOICE else "语音测试。"
+        with tempfile.TemporaryDirectory(prefix="zen-voice-check-") as directory:
+            output = os.path.join(directory, "check.wav")
+            if hasattr(voice, "synthesize_wav"):
+                with wave.open(output, "wb") as wav_file:
+                    voice.synthesize_wav(phrase, wav_file)
+            else:
+                with open(output, "wb") as wav_file:
+                    voice.synthesize(phrase, wav_file)
+            samples = _decode_recording(output)
+            if len(samples) < 1600 or not samples.any():
+                raise RuntimeError("Speech synthesis produced silent or incomplete audio.")
+
+
 def _is_ascii_only(text):
     try:
         text.encode("ascii")
@@ -495,6 +517,10 @@ def main(argv=None):
                 words = set(text.lower().replace(".", "").split())
                 ok = len(words.intersection({"quick", "brown", "fox", "lazy", "dog"})) >= 3
                 detail = "Speech sample recognized." if ok else "Speech sample did not match."
+                if ok:
+                    stage = "speech synthesis"
+                    verify_speech_output()
+                    detail = "Speech recognition and synthesis verified."
             except Exception as exc:
                 ok = False
                 cause = exc.__cause__ or exc
