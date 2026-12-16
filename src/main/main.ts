@@ -2956,21 +2956,25 @@ async function executeChatSend(
   };
   for(const detail of planningLog) recordTaskEvent(detail);
   const evidence = new ActionEvidence(semantic.requiredEffects);
-  const saveReceipt=(receipt:ActionReceipt)=>{
-    const nextTask={...activeTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
+  const saveReceipt=(receipt:ActionReceipt,baseTask=activeTask)=>{
+    const nextTask={...baseTask,ledger:[...(activeTask.ledger??[]),receipt].slice(-12),
       ...(kind==='computer'||kind==='web'?{progress:evidence.snapshot()}:{})};
     // A failed receipt write must stop execution; do not replay an uncertain effect.
     store.updateRunningTask(chatId,userMessage.id,nextTask);
     activeTask=nextTask;
   };
-  const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult)=>{
+  const recordEvidence=(name:string,result:import('./tools/types.js').ToolResult,args?:Record<string,unknown>)=>{
+      const baseTask=name==='computer_search_files'&&args&&result.ok?noteFileSearch(activeTask,args,result):activeTask;
       evidence.record(name, result);
       if(result.ok){
         const data=result.data as {navigationVerified?:boolean;verified?:boolean;outcomeVerified?:boolean;coverage?:{distinctPages?:number}}|undefined;
         const flags=[data?.navigationVerified,data?.verified,data?.outcomeVerified];
         const pages=data?.coverage?.distinctPages;
         saveReceipt({tool:name,outcome:flags.includes(true)&&!flags.includes(false)?'verified':'reported',
-          pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined});
+          pages:typeof pages==='number'&&Number.isSafeInteger(pages)&&pages>0?pages:undefined},baseTask);
+      } else {
+        evidence.fail();
+        saveReceipt({tool:name,outcome:'failed'},baseTask);
       }
   };
   // A typed native action uses the existing verified handler and original request.
@@ -2982,8 +2986,7 @@ async function executeChatSend(
       const running=runningTraces.get(chatId);if(running){const updated=traceAddTool(running,{name,ok:result.ok,error:result.error,ts:Date.now(),durationMs:Date.now()-started});runningTraces.set(chatId,updated);emitTrace(updated);}
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
       const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
-      if(result.ok) recordEvidence(name,result);
-      else { evidence.fail(); saveReceipt({tool:name,outcome:'failed'}); }
+      recordEvidence(name,result,args);
       const issue=evidence.issue(chinese);
       const application = data?.application || semantic.nativeAction.application || '';
       let answer: string;
@@ -3795,11 +3798,10 @@ async function executeChatSend(
           else browserOutcome=chineseAction?'已请求系统启动浏览器，尚未验证是否打开。'
             : 'I asked Windows to launch the browser. I could not verify that it opened.';
         }
-        recordEvidence(name,result);
-        if(name==='computer_search_files'){activeTask=noteFileSearch(activeTask,args,result);store.updateRunningTask(chatId,userMessage.id,activeTask);}
+        recordEvidence(name,result,args);
       },
-      onTraceEvent: (event) => {
-        if(!event.ok){
+      onTraceEvent: (event,handlerReceiptSaved) => {
+        if(!event.ok&&!handlerReceiptSaved){
           evidence.fail();
           const known=event.name==='web_current_page'||scopedNames.has(event.name)||ALL_TOOLS.some(tool=>tool.name===event.name);
           saveReceipt({tool:known?event.name:'unknown',outcome:'failed'});
