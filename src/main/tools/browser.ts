@@ -505,7 +505,18 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
     const data=query?await searchSite(session,query,ctx.onProgress):landing;
     session.finish();
     return {...data,browser:spec.label};
-  }catch(error){session.close();throw error;}
+  }catch(error){
+    // A failed read/search must not close the window the user is looking
+    // at. Keep the same session open on its current same-origin page so
+    // the user can look, take over, or ask again; only an aborted or
+    // off-origin session is closed.
+    const page=session.context.pages()[0];
+    if(!session.signal.aborted&&session.context.pages().length===1&&page&&new URL(page.url()).origin===target.origin){
+      try{session.remember(page.url());}catch{}
+      session.finish();
+    }else session.close();
+    throw error;
+  }
   finally{ctx.signal?.removeEventListener('abort',close);}
 }
 
@@ -528,7 +539,7 @@ export async function openVerifiedBrowserDestination(ctx:ToolContext,url:string,
 export function currentPageTool(chat:string,id:string):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    description:'Use for every follow-up on the already-open visible site, including searching it for an item: action search with query quoted from the current request reuses this window. Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search with query quoted from the current request. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
     parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{

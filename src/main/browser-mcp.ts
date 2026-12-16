@@ -99,8 +99,23 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
           text:accessChallengeMessage(accessChallenge),listedOffers:[],accessChallenge};
       return {navigationVerified:true,url:reported.href,title:title.slice(0,200),text:text.slice(0,listedOffers.length?1800:4000),listedOffers};
     };
-    const observation=await (session?session.observe(read):read());
-    if(session&&initial)session.remember(initial);
+    // Real storefronts keep mutating after load (redirects, locale and
+    // personalization hops). A page that changes while being read is
+    // retried after it settles, bounded, instead of failing the turn and
+    // closing the browser the user is looking at.
+    let observation;
+    for(let attempt=0;;attempt++){
+      try{observation=await (session?session.observe(read):read());break;}
+      catch(error){
+        const changed=error instanceof Error&&/changed while it was being read|did not return a successful response|Execution context was destroyed|Target page, context or browser has been closed.*navigation/i.test(error.message);
+        const page=context.pages()[0];
+        if(!changed||attempt>=2||!page||new URL(page.url()).origin!==new URL(url).origin)throw error;
+        await page.waitForLoadState('domcontentloaded',{timeout:5000}).catch(()=>{});
+        await page.waitForTimeout(400);
+        loaded=page.url();
+      }
+    }
+    if(session)session.remember(context.pages()[0].url());
     return {...observation,coverage:session?.coverage()};
   }finally{
     context.off('response',record);
