@@ -3,12 +3,41 @@ import {navigateVisible} from './browser-mcp.js';
 
 // The model must bind the public search phrase before seeing any page data.
 // Never copy the full request, a URL, or a string taken from page content.
-export function boundSearch(value:unknown,request:string,url:string){
+// Binding is token-level against text the user actually typed: the current
+// request plus, for current-page follow-ups, the recent same-chat user
+// messages. That lets the model assemble multi-turn constraints ("shoes
+// size 7" then "sneaker, less than $50") into one query, while words that
+// only appear in assistant, tool or page content - or nowhere - are
+// rejected, as are emails, long digit strings and other secret-shaped text.
+export const SEARCH_BINDING_ERROR='Search query not bound';
+const FILLER=new Set(['a','an','the','for','with','and','or','of','in','on','under','below','over','above','less','than','more','up','to','max','min','per','each','near','around','about','size']);
+function searchTokens(text:string){
+  return (text.toLowerCase().match(/[\p{L}\p{M}\p{N}$%]+(?:[-'\u2019.,][\p{L}\p{M}\p{N}$%]+)*/gu)??[])
+    .map(token=>token.replace(/^\$+/,'').replace(/%+$/,''));
+}
+function variants(token:string){
+  const forms=new Set([token]);
+  if(token.length>3&&token.endsWith('s')&&!token.endsWith('ss'))forms.add(token.slice(0,-1));
+  if(token.length>2&&/[\p{L}]$/u.test(token))forms.add(token+'s');
+  return forms;
+}
+export function boundSearch(value:unknown,request:string,url:string,recentUserText=''){
+  const fail=()=>{throw Error(SEARCH_BINDING_ERROR+': the phrase could not be bound to words the user typed. Retry once with a shorter query using only words and numbers from the user\'s own recent messages (for example the item, size and budget); do not add brands, colors or other details the user did not provide.');};
   if(typeof value!=='string'||!value.trim()||value!==value.trim()||value.length>120||
-     !(url?request.replace(url,' '):request).includes(value)||!/[\p{L}]/u.test(value)||
-     !/^[\p{L}\p{M}\p{N} .,'’&()+-]+$/u.test(value)||/\d{7}|[a-z0-9]{28}/i.test(value))
-    throw Error('The search phrase could not be bound to the current request.');
-  return value;
+     !/[\p{L}]/u.test(value)||
+     !/^[\p{L}\p{M}\p{N} .,'\u2019&()+\-/$%]+$/u.test(value)||
+     /\d{7}|[a-z0-9]{28}/i.test(value)||(value.match(/\d/g)?.length??0)>12)fail();
+  const available=new Map<string,number>();
+  for(const token of searchTokens((url?request.replace(url,' '):request)+' '+recentUserText.slice(-4000)))
+    available.set(token,(available.get(token)??0)+1);
+  for(const token of searchTokens(value as string)){
+    if(token.length>32)fail();
+    if(FILLER.has(token))continue;
+    const form=[...variants(token)].find(candidate=>(available.get(candidate)??0)>0);
+    if(!form)fail();
+    available.set(form!,available.get(form!)!-1);
+  }
+  return value as string;
 }
 
 // Reuse the same current-request data boundary for search-engine queries.
