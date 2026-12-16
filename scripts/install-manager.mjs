@@ -341,7 +341,19 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
    writeRegistration(registryFile,{path:dest,version,backup:existing?backup:null,log:logFile,transactionId:receipt.id});
   });
  }catch(error){
-  if(error.rollbackComplete)try{fs.unlinkSync(file);}catch{/* Keep unresolved receipt for review. */}
+  if(error.rollbackComplete){
+   // A successful rename reversal is not sufficient evidence of restoration.
+   // Preserve the receipt and workspace if the original bytes or registry differ.
+   try{
+    if(fileFingerprint(registryFile)!==receipt.registryBefore ||
+       (existing && (fileFingerprint(path.join(dest,'package.json'))!==receipt.previousPackageHash ||
+        fileFingerprint(path.join(dest,'dist','renderer','index.html'))!==receipt.previousRendererHash)))
+     throw Error('Restored installation checksum mismatch');
+   }catch(verificationError){
+    throw Object.assign(Error('Rollback verification failed; recovery receipt preserved: '+verificationError),{rollbackIncomplete:true,cause:error});
+   }
+   try{fs.unlinkSync(file);}catch{/* Keep unresolved receipt for review. */}
+  }
   throw error;
  }
  // Registration is the commit point. A failed receipt cleanup must never
