@@ -124,6 +124,13 @@ export interface ApprovedMcpConnection {
   close(): Promise<void>;
 }
 
+// Only the host gets a retry handle. Never expose SDK error details.
+export class McpCleanupPending extends Error {
+  constructor(readonly retry: () => Promise<void>) {
+    super('MCP connection or discovery failed.');
+  }
+}
+
 /** Explicit, project-scoped, single-use connection. No reconnect, replay,
  * server-selected commands, resources, sampling or elicitation. */
 export async function openApprovedMcpConnection(config: ApprovedMcpServer,
@@ -209,7 +216,7 @@ export async function openApprovedMcpConnection(config: ApprovedMcpServer,
     }
     throw Error('MCP discovery page limit exceeded.');
   } catch {
-    await close().catch(() => {});
+    try { await close(); } catch { throw new McpCleanupPending(close); }
     // Do not leak server-supplied errors, paths or credentials.
     throw Error('MCP connection or discovery failed.');
   }

@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openApprovedMcpConnection, type ApprovedMcpConnection } from './mcp-session.js';
+import { McpCleanupPending, openApprovedMcpConnection, type ApprovedMcpConnection } from './mcp-session.js';
 import type { ToolDefinition } from './types.js';
 
 export type McpScope = string | null;
@@ -53,21 +53,29 @@ export class McpRuntime {
     const opening = Promise.resolve().then(async () => {
       if (!current()) throw Error('MCP enable cancelled.');
       const c = await this.open(config, [grant], controller.signal);
-      if (!current()) { await c.close(); throw Error('MCP enable cancelled.'); }
-      if (c.tools.length !== 1 || c.tools[0].name !== localMcpToolName) {
-        await c.close(); throw Error('Unexpected MCP catalog.');
-      }
+      // A concurrent revoke waits for opening and owns late cleanup.
       this.connection = c;
+      if (!current()) return;
+      if (c.tools.length !== 1 || c.tools[0].name !== localMcpToolName) {
+        await c.close();
+        this.connection = undefined;
+        throw Error('Unexpected MCP catalog.');
+      }
       this.state = 'ready';
     });
     this.opening = opening;
     try { await opening; }
-    catch { if (current()) this.state = 'failed'; }
+    catch (error) {
+      if (error instanceof McpCleanupPending) {
+        this.connection = { tools: [], closed: true, close: error.retry };
+      }
+      if (current()) this.state = 'failed';
+    }
     finally { if (this.opening === opening) this.opening = undefined; }
     return this.status();
   }
   async revoke(): Promise<McpStatus> {
-    if (this.closing) { await this.closing; return this.status(); }
+    if (this.closing) { await this.closing.catch(() => {}); return this.status(); }
     this.controller?.abort();
     this.controller = undefined;
     this.state = 'closing';
