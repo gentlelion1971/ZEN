@@ -440,7 +440,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(!opts.remote&&effect&&completedCalls.has(signature)){
           return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
-        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare','compare_first'].includes(String(args.action??'read'))&&lastPageCall===signature)
+        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare','compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
