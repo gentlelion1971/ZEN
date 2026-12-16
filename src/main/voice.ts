@@ -4,6 +4,7 @@
 // All code, comments, log messages and docs in this project are English only.
 
 import { spawn, type ChildProcessWithoutNullStreams } from './background-process.js';
+import { terminateOwnedChild, withProviderCancellation } from './resource-provider.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {resolveDataDir} from './data-dir.js';
@@ -16,13 +17,15 @@ interface PendingRequest {
 
 export class VoiceSidecar {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private stopping: Promise<void> | null = null;
   private buffer = '';
   private queue: PendingRequest[] = [];
   private starting: Promise<void> | null = null;
-  isBusy(): boolean { return this.queue.length > 0; }
+  isBusy(): boolean { return !!this.stopping || this.queue.length > 0; }
 
   /** Start the sidecar if it is not already running. */
   start(): Promise<void> {
+    if (this.stopping) return Promise.reject(new Error('Provider is stopping.'));
     if (this.starting) return this.starting;
     if (this.child) return Promise.resolve();
     const startup = (async () => {
@@ -39,7 +42,7 @@ export class VoiceSidecar {
       }
       const child=this.child;
       child.stdout.setEncoding('utf8');
-      child.stdout.on('data',(chunk:string)=>{if(this.child===child)this.onData(chunk);});
+      child.stdout.on('data',(chunk:string)=>{if(this.child===child&&!this.stopping)this.onData(chunk);});
       this.child.stderr.on('data', (chunk: Buffer) => {
         // Sidecar logs go to stderr; keep them out of the protocol stream.
         console.error(`[voice] ${chunk.toString().trim()}`);
@@ -51,16 +54,16 @@ export class VoiceSidecar {
         this.buffer='';
         while(this.queue.length)this.queue.shift()!.reject(new Error('Voice engine exited.'));
       };
-      child.once('exit',retire);
-      child.once('error',retire);
-      child.stdin.once('error',()=>{retire();child.kill();});
+      child.once('close',retire);
+      child.on('error',()=>{void this.stop();});
+      child.stdin.on('error',()=>{void this.stop();});
       // Confirm the sidecar answers before reporting ready.
       const pong = (await this.request({ type: 'ping' })) as { type?: string };
       if (pong.type !== 'pong') throw new Error('Voice engine did not answer the ping.');
     })();
     this.starting=startup;
     void startup.catch(()=>{
-      if(this.starting===startup){this.starting=null;this.stop();}
+      if(this.starting===startup){void this.stop();}
     });
     return startup;
   }
@@ -86,7 +89,7 @@ export class VoiceSidecar {
 
   private request(payload: Record<string, unknown>): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      if (!this.child || !this.child.stdin.writable) {
+      if (this.stopping || !this.child || !this.child.stdin.writable) {
         reject(new Error('Voice engine is not running.'));
         return;
       }
@@ -96,8 +99,10 @@ export class VoiceSidecar {
   }
 
   /** Transcribe an audio file to text. */
-  async transcribe(audioPath: string, model = 'tiny'): Promise<string> {
+  async transcribe(audioPath: string, model = 'tiny', signal?: AbortSignal): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     let res: { type?: string; text?: string };
     try {
       res = (await this.request({ type: 'transcribe', audioPath, model })) as {
@@ -111,11 +116,14 @@ export class VoiceSidecar {
       throw new Error(describeTranscribeError(e));
     }
     return res.text ?? '';
+    });
   }
 
   /** Synthesize speech to a wav file. Returns the wav path. */
-  async speak(text: string, voice = 'zh_CN-huayan-medium'): Promise<string> {
+  async speak(text: string, voice = 'zh_CN-huayan-medium', signal?: AbortSignal): Promise<string> {
+    return withProviderCancellation(signal, () => this.stop(), async () => {
     await this.start();
+    signal?.throwIfAborted();
     const privateVoice=path.join(resolveDataDir(),'voice');
     fs.mkdirSync(privateVoice,{recursive:true});
     const outPath = path.join(privateVoice, `tts-${Date.now()}.wav`);
@@ -124,20 +132,17 @@ export class VoiceSidecar {
       audioPath?: string;
     };
     return res.audioPath ?? outPath;
+    });
   }
 
-  stop(): void {
-    if (!this.child) return;
-    try {
-      this.child.stdin.write('{"type":"shutdown"}\n');
-    } catch {
-      // Ignore write errors on shutdown.
-    }
-    this.buffer='';
-    while(this.queue.length)this.queue.shift()!.reject(new Error('Voice engine stopped.'));
-    this.child.kill();
-    this.child = null;
-    this.starting = null;
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    const child = this.child;
+    if (!child) { this.starting = null; return Promise.resolve(); }
+    // Keep ownership and pending requests until the exact child closes.
+    const closed = terminateOwnedChild(child);
+    this.stopping = closed.finally(() => { this.stopping = null; });
+    return this.stopping;
   }
 }
 

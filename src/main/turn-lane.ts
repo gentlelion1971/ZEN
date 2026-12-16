@@ -32,7 +32,7 @@ export class TurnLane {
   }
   get depth(){return this.waiting.size+Number(!!this.active)+this.background.size;}
   async withModel<T>(execute:(signal:AbortSignal)=>Promise<T>,signal?:AbortSignal):Promise<T|null>{
-    if(this.closed||this.depth>=20||signal?.aborted)return null;
+    if(this.closed||this.resourceRuntime.closed||this.depth>=20||signal?.aborted)return null;
     const controller=new AbortController();this.background.add(controller);
     const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
     let started=false;
@@ -42,7 +42,7 @@ export class TurnLane {
   }
   cancel(chat:string){this.waiting.get(chat)?.controller.abort();if(this.active?.chat===chat)this.active.controller.abort();}
   stop(){this.closed=true;for(const c of this.waiting.values())c.controller.abort();this.active?.controller.abort();for(const c of this.background)c.abort();}
-  canSubmit(chat:string){return !this.closed&&this.active?.chat!==chat&&!this.waiting.has(chat)&&this.depth<20;}
+  canSubmit(chat:string){return !this.closed&&!this.resourceRuntime.closed&&this.active?.chat!==chat&&!this.waiting.has(chat)&&this.depth<20;}
   async submit(chat:string,execute:(signal:AbortSignal)=>Promise<void>,onWaiting:()=>void,id=chat){
     if(!this.canSubmit(chat))return 'full';
     const controller=new AbortController();
@@ -56,6 +56,10 @@ export class TurnLane {
     }};
     this.waiting.set(chat,control);
     const onAbort=()=>wake?.();controller.signal.addEventListener('abort',onAbort);
+    const runtimeSignal=this.resourceRuntime.shutdownSignal;
+    const onShutdown=()=>controller.abort(runtimeSignal.reason);
+    runtimeSignal.addEventListener('abort',onShutdown,{once:true});
+    if(runtimeSignal.aborted)onShutdown();
     try{
       this.changed(chat);
       if(this.depth>1||this.resourceRuntime.snapshot().active||this.resourceRuntime.snapshot().queued)onWaiting();
@@ -81,7 +85,7 @@ export class TurnLane {
       }
       return 'cancelled';
     }finally{
-      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);
+      clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);runtimeSignal.removeEventListener('abort',onShutdown);
       if(this.waiting.get(chat)===control){this.waiting.delete(chat);this.changed(chat);}
     }
   }
@@ -106,15 +110,16 @@ export class ResourceLane {
   get depth(){return this.owners.size+this.activeKeys.size+this.queue.length;}
   async submit(owner:string,execute:(signal:AbortSignal)=>Promise<void>){
     if(this.owners.has(owner))return 'duplicate';
-    if(this.closing.signal.aborted||this.owners.size>=this.capacity)return 'full';
+    if(this.resourceRuntime.closed||this.closing.signal.aborted||this.owners.size>=this.capacity)return 'full';
     this.owners.add(owner);
-    const job=Promise.resolve().then(()=>{this.closing.signal.throwIfAborted();return execute(this.closing.signal);});
+    const signal=AbortSignal.any([this.closing.signal,this.resourceRuntime.shutdownSignal]);
+    const job=Promise.resolve().then(()=>{signal.throwIfAborted();return execute(signal);});
     this.jobs.add(job);
     try{await job;return 'finished';}finally{this.owners.delete(owner);this.jobs.delete(job);}
   }
   async read<T>(key:string,execute:(signal:AbortSignal)=>Promise<T>,external?:AbortSignal):Promise<T>{
     this.resourceRuntime.assertUnleased();
-    const signal=external?AbortSignal.any([external,this.closing.signal]):this.closing.signal;
+    const signal=AbortSignal.any([this.closing.signal,this.resourceRuntime.shutdownSignal,...(external?[external]:[])]);
     signal.throwIfAborted();
     if(this.queue.length+this.activeKeys.size>=this.capacity)throw Error('I/O queue full');
     const job=new Promise<T>((resolve,reject)=>{
@@ -132,7 +137,7 @@ export class ResourceLane {
     try{return await job;}finally{this.jobs.delete(job);}
   }
   private drain(){
-    while(!this.closing.signal.aborted&&this.activeKeys.size<this.concurrency){
+    while(!this.resourceRuntime.closed&&!this.closing.signal.aborted&&this.activeKeys.size<this.concurrency){
       const i=this.queue.findIndex(e=>!this.activeKeys.has(e.key));if(i<0)return;
       this.queue.splice(i,1)[0].start();
     }
