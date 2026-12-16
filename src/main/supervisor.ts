@@ -214,7 +214,7 @@ export function isMailScanRequest(text: string): boolean {
 /** A file-creation request in plain words ("create a Word document",
  *  "make an Excel spreadsheet"). Pure, unit-tested. */
 export function isFileCreationRequest(text: string): boolean {
-  return /\b(create|make|generate|write)\b[^.\n]{0,50}\b(word document|excel|spreadsheet|docx|xlsx|\.docx|\.xlsx)\b/i.test(text);
+  return /\b(create|make|generate|write|export|save|put|convert)\b[^.\n]{0,80}\b(word document|excel|spreadsheet|docx|pdf|xlsx|\.docx|\.pdf|\.xlsx)\b/i.test(text);
 }
 
 /** Language that says the picture setup is still working or failed —
@@ -832,7 +832,7 @@ export interface SupervisorDecision {
 
 const EMAIL_TOOLS = ['email_list_accounts', 'email_list_inbox', 'email_search', 'email_read', 'email_digest'];
 const SCHEDULE_TOOLS = ['scheduled_job_create', 'scheduled_job_list', 'scheduled_job_cancel'];
-const FILE_TOOLS = ['file_create_docx', 'file_create_xlsx'];
+const FILE_TOOLS = ['file_create_docx', 'file_create_pdf', 'file_create_xlsx'];
 
 /** Verify one finished turn against the eleven rules. Pure, unit-tested.
  *  Cheap by design (regexes over one answer + set lookups) — it must

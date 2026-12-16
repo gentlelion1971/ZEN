@@ -62,16 +62,22 @@ export class ActionEvidence {
     else this.unverified.push(effect);
   }
   fail() { this.failures++; }
-  issue(chinese: boolean): string | undefined {
-    if (!this.calls) return chinese ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.';
-    if (!this.failures && !this.unverified.length && !this.remaining.length) return;
+  issue(chinese: boolean, createdFiles: string[] = []): string | undefined {
+    if (!this.calls && !createdFiles.length) return chinese ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.';
+    if (!this.remaining.length && !this.unverified.length && (createdFiles.length || !this.failures)) return;
     const list = (items: string[]) => items.map(item => Object.hasOwn(labels,item)
       ? labels[item as ActionEffect][chinese ? 1 : 0] : item).join(chinese ? '、' : ', ');
-    const parts = [chinese ? '无法确认整个任务已完成。' : 'I could not verify the whole task.'];
+    // A created artifact is real partial success: name it, and do not
+    // reject the whole task (or count a recovered retry failure) when
+    // only incidental planned effects such as app launch / text entry
+    // have no evidence. What is missing is still listed below.
+    const parts = createdFiles.length
+      ? [(chinese ? '已创建：' : 'Created: ') + createdFiles.join(chinese ? '、' : ', ')]
+      : [chinese ? '无法确认整个任务已完成。' : 'I could not verify the whole task.'];
     if (this.verified.length) parts.push((chinese ? '已验证：' : 'Verified: ') + list(this.verified));
     if (this.unverified.length) parts.push((chinese ? '已请求但未验证：' : 'Requested but unverified: ') + list(this.unverified));
     if (this.remaining.length) parts.push((chinese ? '缺少执行证据：' : 'No successful call for: ') + list(this.remaining));
-    if (this.failures) parts.push(chinese ? `失败 ${this.failures} 次。` : `${this.failures} failed tool call(s).`);
+    if (this.failures && !createdFiles.length) parts.push(chinese ? `失败 ${this.failures} 次。` : `${this.failures} failed tool call(s).`);
     return parts.join('\n');
   }
 }

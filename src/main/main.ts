@@ -219,7 +219,7 @@ import {
   type DeviceCodeInfo,
 } from './tools/microsoft-oauth.js';
 import { browserTools,currentPageTool } from './tools/browser.js';
-import { filesTools } from './tools/files.js';
+import { filesTools, setPdfRenderer } from './tools/files.js';
 import {
   DEFAULT_REMOTE_PORT,
   generatePairing,
@@ -949,6 +949,23 @@ const selfManagementTools = createSelfManagementTools(
   () => sendToRenderer('settings:changed'),
   p => sendToRenderer('setup:progress', p),
 );
+// Native PDF export rendering: a hidden window prints the paragraphs
+// with system fonts (CJK included) instead of launching Office.
+setPdfRenderer(async (paragraphs) => {
+  const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = '<!doctype html><html><head><meta charset="utf-8"><style>'
+    + 'body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:11pt;line-height:1.5;margin:20mm}'
+    + 'p{margin:0 0 8pt;white-space:pre-wrap;word-break:break-word}</style></head><body>'
+    + paragraphs.map((text) => `<p>${escapeHtml(text)}</p>`).join('')
+    + '</body></html>';
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    return await win.webContents.printToPDF({ pageSize: 'A4', printBackground: false });
+  } finally {
+    win.destroy();
+  }
+});
 const ALL_TOOLS: ToolDefinition[] = [
   ...builtinTools,
   ...scheduledJobTools,
@@ -2997,7 +3014,7 @@ async function executeChatSend(
       const chinese=/chinese|zh|中文/i.test(conversationLanguage||'');
       const data = result.data as {application?: string; matches?: string[]; navigationVerified?: boolean; verified?: boolean} | undefined;
       recordEvidence(name,result,args);
-      const issue=evidence.issue(chinese);
+      const issue=evidence.issue(chinese,createdFiles.map(f=>f.filename));
       const application = data?.application || semantic.nativeAction.application || '';
       let answer: string;
       if (!result.ok) answer = (chinese ? '操作未完成：' : 'The operation could not be completed: ') + (result.error || 'Unknown error');
@@ -3841,7 +3858,7 @@ async function executeChatSend(
       sendToRenderer('agent:done',chatId);
       return;
     }
-    const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage)) : undefined;
+    const issue = checkAction ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
     let finalText = browserOutcome || issue || answer || streamed;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the

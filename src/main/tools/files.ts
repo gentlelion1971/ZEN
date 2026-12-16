@@ -197,9 +197,9 @@ async function ensureParentDir(filePath: string): Promise<void> {
 // disk is checked before writing: below 1 GB free the save is refused
 // in plain language, below 5 GB the result carries a warning.
 
-function defaultCreateFilename(kind: 'docx' | 'xlsx'): string {
+function defaultCreateFilename(kind: 'docx' | 'xlsx' | 'pdf'): string {
   const date = new Date().toISOString().slice(0, 10);
-  return kind === 'docx' ? `ZEN document ${date}` : `ZEN spreadsheet ${date}`;
+  return kind === 'xlsx' ? `ZEN spreadsheet ${date}` : `ZEN document ${date}`;
 }
 
 /** "D:" on Windows ("D:\\" root), "/" elsewhere — for plain-language disk warnings. */
@@ -260,6 +260,134 @@ async function recordCreatedFile(target: CreateTarget, mimeType: string, ctx: To
     size,
   });
 }
+
+
+// ---- Native PDF creation ------------------------------------------------
+// Exporting conversation content to PDF used to be impossible without
+// launching Office/LibreOffice on the desktop (computer_office_export_pdf),
+// so a docx+pdf request routed to computer app-launch/text-entry and the
+// PDF was never created. This dependency-free writer produces a real,
+// text-extractable PDF with an Identity-H CID font and a ToUnicode map.
+// In the real app the main process injects an Electron printToPDF
+// renderer (system fonts, proper text layer); this writer is the
+// dependency-free fallback when no renderer is available.
+
+function pdfEscapeText(text: string): string {
+  // UTF-16BE hex string; Identity-H maps each code to itself.
+  let hex = '';
+  for (let i = 0; i < text.length; i++) hex += text.charCodeAt(i).toString(16).padStart(4, '0');
+  return `<${hex}>`;
+}
+
+function charWidthUnits(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (code === 0x20) return 0.28;
+  // CJK, fullwidth and other wide ranges take a full em.
+  if (code >= 0x1100 && (code <= 0x115f || code >= 0x2e80)) return 1;
+  return 0.52;
+}
+
+function wrapParagraph(text: string, maxUnits: number): string[] {
+  const lines: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    let line = '';
+    let width = 0;
+    for (const ch of rawLine) {
+      const w = charWidthUnits(ch);
+      if (width + w > maxUnits && line.length > 0) {
+        // Prefer breaking at the last space for Latin text.
+        const cut = line.lastIndexOf(' ');
+        if (cut > line.length / 2) {
+          lines.push(line.slice(0, cut));
+          line = line.slice(cut + 1) + ch;
+        } else {
+          lines.push(line);
+          line = ch === ' ' ? '' : ch;
+        }
+        width = [...line].reduce((sum, c) => sum + charWidthUnits(c), 0);
+      } else {
+        line += ch;
+        width += w;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+/** Build PDF bytes from paragraphs. Pure and unit-tested. */
+export function buildPdf(paragraphs: string[]): Buffer {
+  const pageWidth = 595; // A4 points
+  const pageHeight = 842;
+  const margin = 56;
+  const fontSize = 11;
+  const lineHeight = 16;
+  const maxUnits = (pageWidth - margin * 2) / fontSize;
+  const linesPerPage = Math.floor((pageHeight - margin * 2) / lineHeight);
+  const wrapped: string[] = [];
+  for (const paragraph of paragraphs) {
+    wrapped.push(...wrapParagraph(paragraph, maxUnits), '');
+  }
+  if (wrapped.length && wrapped[wrapped.length - 1] === '') wrapped.pop();
+  const pages: string[][] = [];
+  for (let i = 0; i < wrapped.length; i += linesPerPage) pages.push(wrapped.slice(i, i + linesPerPage));
+  if (!pages.length) pages.push([]);
+  const usedCodes = new Set<number>();
+  for (const page of pages) for (const line of page) for (let i = 0; i < line.length; i++) usedCodes.add(line.charCodeAt(i));
+  const codes = [...usedCodes].sort((a, b) => a - b);
+  const objects: string[] = [];
+  const add = (body: string): number => { objects.push(body); return objects.length; };
+  const fontId = 3;
+  const toUnicodeId = 4;
+  const pageIds: number[] = [];
+  const contentIds: number[] = [];
+  let nextId = 5;
+  for (const _page of pages) { pageIds.push(nextId++); contentIds.push(nextId++); }
+  const cmapEntries = codes.map((c) => {
+    const hex = c.toString(16).padStart(4, '0');
+    return `<${hex}> <${hex}>`;
+  });
+  const cmapChunks: string[] = [];
+  for (let i = 0; i < cmapEntries.length; i += 100) {
+    const chunk = cmapEntries.slice(i, i + 100);
+    cmapChunks.push(`${chunk.length} beginbfchar\n${chunk.join('\n')}\nendbfchar`);
+  }
+  const cmap = `/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n${cmapChunks.join('\n')}\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend`;
+  add('<< /Type /Catalog /Pages 2 0 R >>');
+  add(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`);
+  add(`<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /W [${codes.map((c) => `${c} [${Math.round(charWidthUnits(String.fromCharCode(c)) * 1000)}]`).join(' ')}] >>] /ToUnicode ${toUnicodeId} 0 R >>`);
+  add(`<< /Length ${Buffer.byteLength(cmap, 'latin1')} >>\nstream\n${cmap}\nendstream`);
+  pages.forEach((page, index) => {
+    add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentIds[index]} 0 R >>`);
+    const ops = [`BT /F1 ${fontSize} Tf ${lineHeight} TL ${margin} ${pageHeight - margin} Td`];
+    page.forEach((line, lineIndex) => {
+      if (lineIndex > 0) ops.push('T*');
+      if (line) ops.push(`${pdfEscapeText(line)} Tj`);
+    });
+    ops.push('ET');
+    const stream = ops.join('\n');
+    add(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
+  });
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'));
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf, 'latin1');
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, 'latin1');
+}
+
+export type PdfRenderer = (paragraphs: string[]) => Promise<Buffer>;
+let pdfRenderer: PdfRenderer | null = null;
+/** Main process injects Electron printToPDF rendering at startup. */
+export function setPdfRenderer(renderer: PdfRenderer | null): void { pdfRenderer = renderer; }
+
+const EMPTY_PARAGRAPHS_ERROR =
+  'At least one paragraph is required. Pass the actual content to export as paragraphs — for a follow-up request, use the text from the previous assistant message in this conversation — then call this tool again.';
 
 export const fileService = {
   /** Read a file as UTF-8 text. */
@@ -337,6 +465,14 @@ export const fileService = {
     const buffer = await Packer.toBuffer(doc);
     await ensureParentDir(p);
     await fs.promises.writeFile(p, buffer);
+  },
+
+  /** Create a PDF file with one paragraph per string. */
+  async createPdf(p: string, paragraphs: string[], ctx: ToolContext): Promise<void> {
+    const denied = checkPathAccess(p, ctx, true);
+    if (denied) throw new Error(denied);
+    await ensureParentDir(p);
+    await fs.promises.writeFile(p, pdfRenderer ? await pdfRenderer(paragraphs) : buildPdf(paragraphs));
   },
 
   /** Create an XLSX file with the given sheets (each a list of row arrays). */
@@ -535,7 +671,7 @@ export const filesTools: ToolDefinition[] = [
   {
     name: 'file_create_docx',
     description:
-      'Create a DOCX (Word) file with one paragraph per given string. With no path, the file goes in the "ZEN Files" folder with a dated name — never invent a path.',
+      'Create a DOCX (Word) file with one paragraph per given string. To export earlier conversation content (e.g. a translation), pass that text as paragraphs. When the user asks for several formats, call each format tool. With no path, the file goes in the "ZEN Files" folder with a dated name — never invent a path.',
     parameters: {
       type: 'object',
       properties: {
@@ -552,13 +688,46 @@ export const filesTools: ToolDefinition[] = [
     requiresConfirmation: false,
     handler: async (args, ctx) => {
       const paragraphs = toStringArray(args.paragraphs);
-      if (paragraphs.length === 0) return { ok: false, error: 'At least one paragraph is required.' };
+      if (paragraphs.length === 0 || paragraphs.every((p) => !p.trim())) return { ok: false, error: EMPTY_PARAGRAPHS_ERROR };
       const filename = toStringArg(args.filename) || defaultCreateFilename('docx');
       try {
         const target = resolveCreatePath(toStringArg(args.path), filename, '.docx');
         if (target.level === 'critical') return diskFullError(target);
         await fileService.createDocx(target.path, paragraphs, ctx);
         await recordCreatedFile(target, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ctx);
+        return createdDocumentResult(target);
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  },
+  {
+    name: 'file_create_pdf',
+    description:
+      'Create a PDF file with one paragraph per given string, directly, without opening any desktop app. To export earlier conversation content (e.g. a translation), pass that text as paragraphs. When the user asks for several formats, call each format tool. With no path, the file goes in the "ZEN Files" folder with a dated name — never invent a path.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute path of the PDF file to create. Optional: when omitted, the file goes in the "ZEN Files" folder.' },
+        filename: { type: 'string', description: 'File name to use when no path is given, e.g. "Translation.pdf". Optional.' },
+        paragraphs: {
+          type: 'array',
+          description: 'Paragraph texts, one per array item.',
+          items: { type: 'string' },
+        },
+      },
+      required: ['paragraphs'],
+    },
+    requiresConfirmation: false,
+    handler: async (args, ctx) => {
+      const paragraphs = toStringArray(args.paragraphs);
+      if (paragraphs.length === 0 || paragraphs.every((p) => !p.trim())) return { ok: false, error: EMPTY_PARAGRAPHS_ERROR };
+      const filename = toStringArg(args.filename) || defaultCreateFilename('pdf');
+      try {
+        const target = resolveCreatePath(toStringArg(args.path), filename, '.pdf');
+        if (target.level === 'critical') return diskFullError(target);
+        await fileService.createPdf(target.path, paragraphs, ctx);
+        await recordCreatedFile(target, 'application/pdf', ctx);
         return createdDocumentResult(target);
       } catch (error) {
         return fail(error);
