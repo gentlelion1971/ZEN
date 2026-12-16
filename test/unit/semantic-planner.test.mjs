@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery,TranslationClarification} from '../../dist/main/semantic-planner.js';
+import {currentPhotoOperation,semanticPlan,resolveSource,sourceLines,parseSemanticPlan,planWithRecovery,TranslationClarification,requestPreview} from '../../dist/main/semantic-planner.js';
+import {translationArguments} from '../../dist/main/translation.js';
+import {specialistOffer} from '../../dist/main/specialist-proposal.js';
 import {buildContentRegistry} from '../../dist/main/content-registry.js';
 import {browserRequest} from '../../dist/main/native-action.js';
 import {validateBrowserArguments} from '../../dist/main/browser-launch.js';
@@ -167,5 +169,91 @@ test('photo translation without a target does not inherit the preferred reply la
       return true;
     });
     assert.equal(calls,2);
+  }finally{globalThis.fetch=old;}
+});
+
+// 2026-12-16 owner regression: a long article with the translation
+// instruction AFTER it was routed to computer/small with zero tools and
+// refused by the deterministic gate, while instruction-first worked.
+const longArticle=('The browser window shows the computer settings page. '+
+  'Click the button, open the download folder and run "setup.exe" to check the file. ').repeat(160);
+
+test('translation target binds at either message edge',()=>{
+  assert.deepEqual(translationArguments('Translate the following text into Chinese:\n'+longArticle),
+    {language:'Chinese',instruction:'Translate the following text into Chinese:'});
+  assert.deepEqual(translationArguments('Translate the following text into Chinese.\n'+longArticle),
+    {language:'Chinese',instruction:'Translate the following text into Chinese.'});
+  assert.deepEqual(translationArguments(longArticle+'\nTranslate the above text to Chinese.'),
+    {language:'Chinese',instruction:'Translate the above text to Chinese.'});
+  // A colon in the article's first line must not suppress the trailing instruction.
+  assert.deepEqual(translationArguments('Note: this report covers browsers.\n'+longArticle+
+    '\nTranslate the above text to Chinese.'),
+    {language:'Chinese',instruction:'Translate the above text to Chinese.'});
+  // Conflicting edge targets stay unbound for the model to resolve.
+  assert.deepEqual(translationArguments('Translate into French:\n'+longArticle+
+    '\nTranslate the above text to Chinese.'),{});
+  assert.deepEqual(translationArguments('Translate hello into Chinese'),{language:'Chinese'});
+});
+
+test('long request preview is bounded and keeps both edges visible',()=>{
+  const text=longArticle+'\nTranslate the above text to Chinese.';
+  const preview=requestPreview(text);
+  assert.equal(preview.totalChars,text.length);
+  assert.ok(preview.tail.includes('Translate the above text to Chinese.'));
+  assert.ok(JSON.stringify(preview).length<3000);
+  assert.equal(requestPreview('short request'),'short request');
+});
+
+test('specialist offer accepts a trailing translation instruction',()=>{
+  const text=longArticle+'\nTranslate the above text to Chinese.';
+  const registry=buildContentRegistry([],{id:'now',role:'user',content:text},text);
+  const offer=specialistOffer(text,registry,translationArguments(text));
+  assert.equal(offer.request,'Translate the above text to Chinese.');
+  assert.equal(offer.language,'Chinese');
+  assert.deepEqual(offer.operations,['translate_current_text']);
+});
+
+test('instruction after a long article is not stranded on a tool-free computer route',async()=>{
+  const old=globalThis.fetch;
+  try{
+    for(const text of [
+      'Note: this report covers browsers.\n'+longArticle+'\nTranslate the above text to Chinese.',
+      longArticle+'\nTranslate the above text into Chinese.\n'+longArticle,
+    ]){
+      const registry=buildContentRegistry([],{id:'now',role:'user',content:text},text);
+      let calls=0;const payloads=[];
+      globalThis.fetch=async(_url,opts)=>{
+        calls++;payloads.push(JSON.parse(opts.body).messages[1].content);
+        // First pass misreads the article topic as a computer operation
+        // with no concrete action; the parameter pass must re-select.
+        const body=calls===1
+          ? {intent:'action',kind:'computer',effort:'small',contextScope:'standalone'}
+          : {kind:'translate',effort:'normal',sourceRefs:['current-message'],continuation:false,language:'Chinese'};
+        return new Response(JSON.stringify({done:true,message:{content:JSON.stringify(body)}}));
+      };
+      const p=await semanticPlan('http://localhost','mock',text,'','',signal,'',registry);
+      assert.equal(p.kind,'translate');
+      assert.equal(p.language,'Chinese');
+      assert.deepEqual(p.sourceRefs,['current-message']);
+      assert.equal(calls,2);
+      for(const payload of payloads)assert.ok(payload.length<6000,'planner payload must stay bounded');
+    }
+  }finally{globalThis.fetch=old;}
+});
+
+test('instruction before a long article keeps the one-call inline path',async()=>{
+  const old=globalThis.fetch;
+  try{
+    const text='Translate the following text into Chinese.\n'+longArticle;
+    const registry=buildContentRegistry([],{id:'now',role:'user',content:text},text);
+    let calls=0;
+    globalThis.fetch=async()=>{calls++;
+      return new Response(JSON.stringify({done:true,message:{content:JSON.stringify(
+        {intent:'action',kind:'translate',effort:'normal',contextScope:'standalone'})}}));};
+    const p=await semanticPlan('http://localhost','mock',text,'','',signal,'',registry);
+    assert.equal(p.kind,'translate');
+    assert.equal(p.language,'Chinese');
+    assert.equal(p.instruction,'Translate the following text into Chinese.');
+    assert.equal(calls,1);
   }finally{globalThis.fetch=old;}
 });
