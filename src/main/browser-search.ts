@@ -81,6 +81,7 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
   progress?.('Checking results on the requested site.');
   session.beginResults();
   const data=await navigateVisible(session.context,target.href,session.signal,session,version,address);
+  session.recordSearch(phrase,data.listedOffers,page.url());
   const loaded=new URL(page.url());
   if(loaded.href!==target.href||loaded.searchParams.get(form.name)!==phrase)
     throw Error('The search destination could not be verified.');
@@ -114,4 +115,64 @@ export async function nextResults(session:BrowserSession,expected:string){
   const observation=await navigateVisible(session.context,after.href,session.signal,session,version,expected);
   if(page.url()!==after.href)throw Error('The requested page did not load.');
   return {...observation,pageNumber:Number(previous)+1};
+}
+
+// Apply a site's own declared price-ascending sort when it can be verified:
+// a visible same-origin link (or GET-form select option) whose label says
+// price low-to-high and whose destination keeps the current route and every
+// existing query parameter, changing only sort-like parameters. Anything
+// else is refused; the caller then falls back to sorting observed offers.
+export async function sortResultsByPrice(session:BrowserSession,expected:string){
+  const version=await session.checkpoint();
+  const page=session.context.pages()[0];
+  if(!page||session.context.pages().length!==1||page.url()!==expected)return null;
+  const candidates=await page.evaluate(()=>{
+    const label=(el:Element)=>((el.getAttribute('aria-label')??'')+' '+(el as HTMLElement).innerText).trim().replace(/\s+/g,' ').slice(0,120);
+    const priceAsc=/price[^a-z]{0,12}(low|lowest|ascending|asc)\b|(low|lowest)[^a-z]{0,12}(to|first|price)|sort[^a-z]{0,12}price/i;
+    const found:{href:string;label:string}[]=[];
+    for(const link of document.links){
+      if(!(link instanceof HTMLAnchorElement)||link.origin!==location.origin)continue;
+      const text=label(link);
+      if(priceAsc.test(text)&&/low|asc/i.test(text))found.push({href:link.href,label:text});
+    }
+    for(const select of document.querySelectorAll('select')){
+      const form=select.form;
+      if(!form||form.method!=='get'||!select.name)continue;
+      for(const option of select.options){
+        const text=(option.label||option.textContent||'').trim();
+        if(!priceAsc.test(text)||!/low|asc/i.test(text))continue;
+        const action=new URL(form.action);
+        if(action.origin!==location.origin)continue;
+        for(const field of form.querySelectorAll('input[name]')){
+          const input=field as HTMLInputElement;
+          if(input.type==='password'||input.type==='file')continue;
+          if(input.name&&input.value)action.searchParams.set(input.name,input.value);
+        }
+        action.searchParams.set(select.name,option.value);
+        found.push({href:action.href,label:text});
+      }
+    }
+    return found.slice(0,8);
+  });
+  const before=new URL(expected);
+  for(const candidate of candidates){
+    const after=new URL(candidate.href);
+    if(after.origin!==session.origin||after.pathname!==before.pathname||after.username||after.password||after.hash||after.href.length>2048)continue;
+    // Every existing parameter (search phrase, filters) must survive;
+    // only sort-like parameters may be added or changed.
+    let preserved=true;
+    for(const [key,value] of before.searchParams){
+      if(/sort|order/i.test(key))continue;
+      if(!after.searchParams.getAll(key).includes(value)){preserved=false;break;}
+    }
+    if(!preserved)continue;
+    const changed=[...after.searchParams.keys()].filter(key=>before.searchParams.get(key)!==after.searchParams.get(key));
+    if(!changed.length||changed.some(key=>!/sort|order/i.test(key)))continue;
+    if(version!==await session.checkpoint()||page.url()!==expected)return null;
+    const data=await navigateVisible(session.context,after.href,session.signal,session,version,expected);
+    if(page.url()!==after.href)throw Error('The sorted results page did not load.');
+    session.recordSearch(session.searchPhrase()??'',data.listedOffers,page.url());
+    return {...data,sortApplied:true,sortLabel:candidate.label};
+  }
+  return null;
 }

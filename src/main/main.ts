@@ -3863,13 +3863,14 @@ async function executeChatSend(
       allowSiteSearch:process.platform==='win32'&&source==='local'&&!remote&&!chat.projectId&&
         (kind==='web'||directLoop)&&permissions.canRunBrowser&&permissions.canBrowseWeb&&
         (directLoop||semantic.intent==='action'||semantic.intent==='correction')&&
-        (text.match(/https?:\/\//ig)?.length===1),
+        ((text.match(/https?:\/\//ig)?.length===1)||!!namedSite),
       pageReader:()=>{
         const session=browserState(chatId);
         return session?.mode==='idle'&&(kind==='web'||kind==='computer'||directLoop)&&source==='local'&&!remote&&!chat.projectId&&permissions.canBrowseWeb&&permissions.canRunBrowser?currentPageTool(chatId,session.id,recentUserText):undefined;
       },
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer'||directLoop) ? text : undefined,
+      browserRecentUserText:recentUserText,
       tools: searchQuery || textFollowUp || (followUp && kind==='chat') ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...scoped.tools]:[...ALL_TOOLS,...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page'].includes(t.name))
         .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)).filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),

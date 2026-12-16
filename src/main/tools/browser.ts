@@ -539,22 +539,24 @@ export async function openVerifiedBrowserDestination(ctx:ToolContext,url:string,
 export function currentPageTool(chat:string,id:string,recentUserText=''):ToolDefinition{
   return {
     name:'web_current_page',
-    description:'Use for every follow-up on the already-open visible site, including searching it for an item: action search with a query assembled only from words and numbers the user typed in this chat (item, size, budget across recent messages) reuses this window; never add details the user did not provide. Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search the same way. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
-    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120}},additionalProperties:false},
+    description:'Use for every follow-up on the already-open visible site, including searching it for an item: action search with a query assembled only from words and numbers the user typed in this chat (item, size, budget across recent messages) reuses this window; never add details the user did not provide. Read or scroll the verified current page. Inspect a visible card with a fresh ref. For an explicitly requested public search on this same site, use search the same way. Use refine when the user asks for cheaper or otherwise refined results: it keeps every earlier constraint, optionally appends query words the user just typed, re-searches and applies the site price sort when verifiable. Use compare_first with count (2-5, default 3) when the user asks to compare the first N listings: the host opens those detail pages and compares observed offers. Use open_listing only for a visible ref marked listing, return_listing to return to results, next/previous for verified pagination, and compare to compare metadata from already observed detail pages, including offers carried from another site in this shopping task. No arbitrary clicks, submissions or purchases. Use fresh refs after navigation or takeover.',
+    parameters:{type:'object',properties:{action:{enum:['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare']},ref:{type:'string'},query:{type:'string',maxLength:120},count:{type:'integer',minimum:2,maximum:5}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
-      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','open_listing','return_listing','compare'].includes(action)||
+      if(typeof action!=='string'||!['read','up','down','inspect','next','previous','search','refine','compare_first','open_listing','return_listing','compare'].includes(action)||
          (['inspect','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
-         (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:args.query!==undefined)||
-         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query'].includes(k)))
+         (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:
+          action==='refine'?(args.query!==undefined&&(typeof args.query!=='string'||!ctx.browserRequest)):args.query!==undefined)||
+         (action==='compare_first'?(args.count!==undefined&&(!Number.isInteger(args.count)||(args.count as number)<2||(args.count as number)>5)):args.count!==undefined)||
+         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||Object.keys(args).some(k=>!['action','ref','query','count'].includes(k)))
         return {ok:false,error:'This turn cannot access the requested browser action.'};
       try{
         if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
-        const phrase=action==='search'?boundSearch(args.query,ctx.browserRequest!,'',recentUserText):undefined;
-        ctx.onProgress?.(action==='compare'?'Comparing the observed product metadata.':action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
-        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase)};
-      }catch(error){return {ok:false,error:error instanceof Error&&error.message.startsWith(SEARCH_BINDING_ERROR)?error.message:'The page, reference or requested action could not be verified.'};}
+        const phrase=action==='search'||(action==='refine'&&args.query!==undefined)?boundSearch(args.query,ctx.browserRequest!,'',recentUserText):undefined;
+        ctx.onProgress?.(action==='compare'||action==='compare_first'?'Comparing the observed product metadata.':action==='refine'?'Refining the search, cheapest first.':action==='search'?'Searching the current site.':action==='open_listing'?'Opening the verified product link.':action==='return_listing'?'Returning to verified results.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible listing.':'Reading the current browser page again.');
+        return {ok:true,data:await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase,{count:args.count as number|undefined})};
+      }catch(error){return {ok:false,error:error instanceof Error&&(error.message.startsWith(SEARCH_BINDING_ERROR)||/^(No earlier search|Fewer than two observed|The observed listings do not share|At least two comparable)/.test(error.message))?error.message:'The page, reference or requested action could not be verified.'};}
     }
   };
 }
@@ -585,7 +587,7 @@ export const browserTools: ToolDefinition[] = [
         const request=ctx.browserRequest;
         if(args.siteQuery!==undefined&&(!request||!bound||url!==bound))
           return {ok:false,error:'Site search needs one bound address.'};
-        const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url);
+        const query=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url,ctx.browserRecentUserText??'');
         const data=request && (literals?.length||homepage)
           ? await visibleLookup(ctx,url,request,query)
           : await browserService.fetchPageText(url);

@@ -136,6 +136,7 @@ export interface AgentRunOptions {
   /** Host-side revocation check; must return the same authorized tool contract. */
   refreshTool?:(tool:ToolDefinition)=>ToolDefinition|undefined;
   browserRequest?:string;
+  browserRecentUserText?:string;
   allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
@@ -195,7 +196,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 /** Run one agent turn. Returns the final assistant text. */
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
-  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)opts.onThinking?.(message+"\n");} };
+  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserRecentUserText:opts.browserRecentUserText,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)opts.onThinking?.(message+"\n");} };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   const refresh=(tool:ToolDefinition|undefined)=>tool&&(opts.refreshTool?opts.refreshTool(tool):tool);
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
@@ -203,7 +204,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   if(opts.allowSiteSearch&&opts.browserRequest&&!opts.remote){
     const lookup=tools.find(tool=>tool.function.name==='web_lookup');
     if(lookup){
-      lookup.function.description='Read the exact URL provided by the user. For an explicit search on that site include siteQuery, a public search phrase quoted verbatim from the request. Never include private or sensitive information.';
+      lookup.function.description='Read the exact URL provided by the user. For an explicit search on that site include siteQuery, a public search phrase assembled only from words and numbers the user typed in this chat (item, size, budget across recent messages); for a same-item move to this site reuse those constraints. Never include private or sensitive information.';
       lookup.function.parameters={type:'object',properties:{siteQuery:{type:'string',maxLength:120}},additionalProperties:false};
     }
   }
@@ -439,7 +440,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(!opts.remote&&effect&&completedCalls.has(signature)){
           return {kind:'completed',value:'Stopped before repeating a completed operation.'};
         }
-        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare'].includes(String(args.action??'read'))&&lastPageCall===signature)
+        if(readingPage&&def.name==='web_current_page'&&['read','inspect','compare','compare_first'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
         if(!opts.remote && failedCalls.has(signature))
           return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};

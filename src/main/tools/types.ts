@@ -62,6 +62,8 @@ export interface ToolContext {
   requestId?:string;
   /** Host-supplied text for a local, explicitly scoped browser lookup. */
   browserRequest?:string;
+  /** Recent same-chat user text, host-supplied, for multi-turn search binding. */
+  browserRecentUserText?:string;
   browserChat?:string;
   /** Active project id, or null for the main chat. */
   projectId: string | null;
