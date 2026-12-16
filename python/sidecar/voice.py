@@ -47,6 +47,7 @@ importable in environments where the ML packages are not installed.
 import json
 import os
 import sys
+import tempfile
 import urllib.request
 import wave
 
@@ -193,7 +194,7 @@ def ensure_voice_files(voice_id):
 # Speech-to-text (faster-whisper, loaded lazily).
 # ---------------------------------------------------------------------------
 
-def _get_stt_model(model_size):
+def _get_stt_model(model_size, *, allow_download=True):
     if model_size in _stt_models:
         return _stt_models[model_size]
     from faster_whisper import WhisperModel
@@ -212,6 +213,8 @@ def _get_stt_model(model_size):
         except (OSError, ValueError):
             continue
     else:
+        if not allow_download:
+            raise RuntimeError("Local Whisper snapshot is incomplete")
         snapshot = download_model(model_size, cache_dir=managed)
     model = WhisperModel(snapshot, device="cpu", compute_type="int8", local_files_only=True)
     _stt_models[model_size] = model
@@ -273,6 +276,27 @@ def transcribe(audio_path, model_size=DEFAULT_STT_MODEL):
 # ---------------------------------------------------------------------------
 # Text-to-speech (Piper, loaded lazily).
 # ---------------------------------------------------------------------------
+
+def verify_speech_output():
+    """Exercise both installed Piper voices without downloading or using private audio."""
+    for voice_id in KNOWN_VOICES:
+        if _find_voice_files(voice_id) is None:
+            raise RuntimeError("Local Piper voice is missing.")
+        # Load the exact voice, not the fallback in speak().
+        voice = _get_tts_voice(voice_id)
+        phrase = "ZEN voice check." if voice_id == FALLBACK_VOICE else "语音测试。"
+        with tempfile.TemporaryDirectory(prefix="zen-voice-check-") as directory:
+            output = os.path.join(directory, "check.wav")
+            if hasattr(voice, "synthesize_wav"):
+                with wave.open(output, "wb") as wav_file:
+                    voice.synthesize_wav(phrase, wav_file)
+            else:
+                with open(output, "wb") as wav_file:
+                    voice.synthesize(phrase, wav_file)
+            samples = _decode_recording(output)
+            if len(samples) < 1600 or not samples.any():
+                raise RuntimeError("Speech synthesis produced silent or incomplete audio.")
+
 
 def _is_ascii_only(text):
     try:
@@ -470,6 +494,23 @@ def run_loop():
     return 0
 
 
+def package_directory(root, candidate=None):
+    """Resolve only a direct child of the managed Python installation."""
+    import re
+    if candidate is None:
+        try:
+            with open(os.path.join(root, "voice-active.txt"), encoding="ascii") as pointer:
+                candidate = pointer.read(128).strip()
+        except FileNotFoundError:
+            return None
+    if not re.fullmatch(r"voice-packages-[A-Za-z0-9]{6}", candidate):
+        raise ValueError("Invalid voice package selection")
+    directory = os.path.join(root, candidate)
+    if not os.path.isdir(directory) or os.path.realpath(directory) != os.path.join(os.path.realpath(root), candidate):
+        raise ValueError("Invalid voice package directory")
+    return directory
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Keep stdout/stderr as UTF-8 on Windows consoles; JSON output itself
@@ -489,17 +530,21 @@ def main(argv=None):
         if ok:
             stage = "speech model"
             try:
-                _get_stt_model(DEFAULT_STT_MODEL)
+                _get_stt_model(DEFAULT_STT_MODEL, allow_download="--provision" in argv)
                 stage = "speech decoding and recognition"
                 text, _ = transcribe(argv[argv.index("--check-speech") + 1])
                 words = set(text.lower().replace(".", "").split())
                 ok = len(words.intersection({"quick", "brown", "fox", "lazy", "dog"})) >= 3
                 detail = "Speech sample recognized." if ok else "Speech sample did not match."
+                if ok:
+                    stage = "speech synthesis"
+                    verify_speech_output()
+                    detail = "Speech recognition and synthesis verified."
             except Exception as exc:
                 ok = False
                 cause = exc.__cause__ or exc
                 detail = "Could not verify %s (%s). Use Voice setup to repair." % (stage, type(cause).__name__)
-        print(json.dumps({"ok": ok, "speech_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
+        print(json.dumps({"ok": ok, "speech_verified": ok, "tts_verified": ok, "decoder_verified": ok, "detail": detail, "av_version": av_version}))
         return 0 if ok else 1
 
     if "--check" in argv:
@@ -518,4 +563,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if not getattr(sys, "frozen", False):
+        candidate = None
+        if "--check-speech" in sys.argv and "--candidate" in sys.argv:
+            candidate = sys.argv[sys.argv.index("--candidate") + 1]
+        packages = package_directory(os.path.dirname(sys.executable), candidate)
+        if packages:
+            sys.path.insert(0, packages)
     sys.exit(main())

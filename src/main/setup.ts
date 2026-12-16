@@ -483,6 +483,41 @@ export function missingPiperModelFiles(modelsDir: string): string[] {
   return piperModelFileNames().filter((name) => !fs.existsSync(path.join(modelsDir, name)));
 }
 
+/** Piper model files that are missing OR corrupt: absent, zero-size
+ *  (truncated/interrupted download), or a config that no longer parses.
+ *  Existence alone used to count as installed, so a corrupt model was
+ *  skipped by every repair run and voice could never recover. Pure,
+ *  unit-tested. */
+export function invalidPiperModelFiles(modelsDir: string): string[] {
+  return piperModelFileNames().filter((name) => {
+    const file = path.join(modelsDir, name);
+    try {
+      if (!fs.statSync(file).size) return true;
+      if (name.endsWith('.json')) JSON.parse(fs.readFileSync(file, 'utf8'));
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** Core files of the CPython 3.12 embeddable Windows build. An interrupted
+ *  extraction can leave python.exe in place with its DLLs or stdlib zip
+ *  missing; existence of python.exe alone must not count as installed. */
+export const PORTABLE_PYTHON_CORE_FILES = [
+  'python.exe', 'pythonw.exe', 'python3.dll', 'python312.dll',
+  'python312.zip', 'python312._pth', 'vcruntime140.dll', 'vcruntime140_1.dll',
+] as const;
+
+/** Portable Python core files missing or zero-size in the given dir
+ *  (pure, unit-tested). Empty means the bootstrap extraction completed. */
+export function portablePythonMissingFiles(pyDir: string): string[] {
+  return PORTABLE_PYTHON_CORE_FILES.filter((name) => {
+    try { return !fs.statSync(path.join(pyDir, name)).size; }
+    catch { return true; }
+  });
+}
+
 /** Human-readable summary of what is missing from a partial voice install,
  *  naming each missing piece so the user knows what "Install again" will do
  *  (pure, unit-tested). */
@@ -556,7 +591,7 @@ export function parseVoiceCheckOutput(stdout: string, exitCode: number | null, s
  *  {"ok": true} or a JSON error). This is the only honest check: file
  *  existence alone cannot tell a broken native dependency from a working
  *  one. Times out after 120 s (a first import can be slow on a cold disk). */
-export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|'provision'): Promise<VoicePackageCheck> {
+export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|'provision', candidate?:string): Promise<VoicePackageCheck> {
   const entry = sidecarEntryPoint();
   if (!entry) {
     return { ok: false, missing: ['voice sidecar (python.exe / voice.py)'], detail: 'Voice sidecar is not installed yet.' };
@@ -577,6 +612,7 @@ export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|
       const script=findSidecarScript(process.resourcesPath,app.getAppPath());
       if(speech&&!script)throw Error('The voice verification sample is unavailable.');
       const args=speech?['--check-speech',path.join(path.dirname(script!),'voice-check.webm'),
+        ...(candidate?['--candidate',candidate]:[]),
         ...(speech==='provision'?['--provision']:[])]:['--check'];
       child = spawn(entry.kind==='python'?pythonExe:entry.path, entry.kind==='python'?[entry.path,...args]:args, {
         env:{...process.env,VOICE_DATA_DIR:voiceDataDir()},
@@ -615,7 +651,8 @@ export async function checkVoicePackages(timeoutMs = 120_000, speech?:'offline'|
       const result = parseVoiceCheckOutput(stdout, code, stderr);
       if (result.avVersion) logSetup(`Voice package check: PyAV ${result.avVersion} installed.`);
       if(speech&&result.ok){
-        if(code!==0||JSON.parse(stdout).speech_verified!==true){
+        const proof=JSON.parse(stdout);
+        if(code!==0||proof.speech_verified!==true||proof.tts_verified!==true){
           const detail='The installed voice engine did not verify speech. Repair Voice in Settings.';
           return finish({ok:false,missing:[detail],detail});
         }
@@ -673,11 +710,13 @@ async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   }
 
   const missing: string[] = [];
-  const pythonExe = path.join(voicePythonDir(), 'python.exe');
-  if (entry.kind==='python'&&!fs.existsSync(pythonExe)) missing.push('portable Python (python.exe)');
+  if (entry.kind==='python') {
+    const incomplete = portablePythonMissingFiles(voicePythonDir());
+    if (incomplete.length) missing.push(`portable Python (incomplete: ${incomplete.join(', ')})`);
+  }
   if (!fs.existsSync(entry.path)) missing.push('voice sidecar script (voice.py)');
   const modelsDir = path.join(voiceDataDir(), 'models');
-  missing.push(...missingPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f}`));
+  missing.push(...invalidPiperModelFiles(modelsDir).map((f) => `Piper voice model file ${f} (missing or corrupt)`));
   if (missing.length > 0) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(missing) };
   }
@@ -685,7 +724,7 @@ async function verifyVoice(provision:boolean): Promise<VoiceStatus> {
   if (!packages.ok) {
     return { ready: false, mode: 'missing', detail: formatMissingVoice(packages.missing) };
   }
-  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition verified with a local sample.' };
+  return { ready: true, mode: entry.kind==='exe'?'bundled-exe':'embeddable-python', detail: 'Speech recognition and synthesis verified with local samples.' };
 }
 
 /** Run a command with its output captured (never stdio:'ignore'): stdout and
@@ -809,12 +848,21 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
   try {
     // 1. Embeddable Python.
     const zipPath = path.join(stage, 'python-embed.zip');
-    if (!fs.existsSync(path.join(pyDir, 'python.exe'))) {
+    // An interrupted extraction leaves python.exe behind with core files
+    // missing; re-extract over the top (Expand-Archive -Force restores the
+    // core files and preserves installed packages and voice-active.txt).
+    const incomplete = portablePythonMissingFiles(pyDir);
+    if (incomplete.length) {
+      if (incomplete.length < PORTABLE_PYTHON_CORE_FILES.length) {
+        logSetup(`Portable Python is incomplete (missing: ${incomplete.join(', ')}) — repairing by re-extracting.`);
+      }
       step(1, 'Downloading portable Python…');
       await downloadFile(PYTHON_EMBED_URL, zipPath, onProgress, 'voice', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'portable Python (python-3.12.10-embed-amd64.zip)' });
       step(1, 'Extracting portable Python…');
       fs.mkdirSync(pyDir, { recursive: true });
       await runCommand('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g,"''")}' -DestinationPath '${pyDir.replace(/'/g,"''")}' -Force`], dataDir, onProgress, 'voice', 'Extracting portable Python…', { step: 1, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
+      const stillMissing = portablePythonMissingFiles(pyDir);
+      if (stillMissing.length) throw Error(`Portable Python extraction is still incomplete (missing: ${stillMissing.join(', ')}).`);
       logSetup('Step 1/4 done: portable Python downloaded and extracted.');
     } else {
       step(1, 'Portable Python already downloaded — skipping.', 1);
@@ -835,7 +883,8 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
     const pythonExe = path.join(pyDir, 'python.exe');
     // 2. pip.
     const getPip = path.join(pyDir, 'get-pip.py');
-    if (!fs.existsSync(path.join(pyDir, 'Scripts', 'pip.exe'))) {
+    const pipExe = path.join(pyDir, 'Scripts', 'pip.exe');
+    if (!fs.existsSync(pipExe) || !fs.statSync(pipExe).size) {
       step(2, 'Downloading get-pip.py…');
       await downloadFile(GET_PIP_URL, getPip, onProgress, 'voice', { step: 2, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: 'get-pip.py' });
       step(2, 'Installing pip…');
@@ -859,42 +908,71 @@ async function preparePython(onProgress:(p:SetupProgress)=>void){
  *  final verification — a failed step throws with the exact error and the
  *  log path, never a silent "success". Every step is logged to setup-log.txt
  *  with its number (1/4 .. 4/4) so the UI can show real progress. */
-export async function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
+let voiceRepair: Promise<void> | undefined;
+export function installVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
+  voiceRepair ??= repairVoice(onProgress).finally(() => {
+    verifiedVoice = undefined;
+    voiceRepair = undefined;
+  });
+  return voiceRepair;
+}
+
+async function repairVoice(onProgress: (p: SetupProgress) => void): Promise<void> {
   const step = (n: number, detail: string, progress: number | null = null) =>
     onProgress({ stage: 'voice', detail: `Step ${n}/${VOICE_INSTALL_TOTAL_STEPS} — ${VOICE_INSTALL_STEPS[n - 1]}: ${detail}`, progress, step: n, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
   const dataDir = voiceDataDir();
   const pyDir = voicePythonDir();
   const modelsDir = path.join(dataDir, 'models');
-  await checkResourceSpace(pyDir,3*1024**3);
-  if(path.dirname(pyDir)!==dataDir)await checkResourceSpace(dataDir,256*1024**2);
+  verifiedVoice = undefined;
+  if ((await checkVoice()).ready) {
+    onProgress({ stage: 'voice', detail: 'Existing voice engine verified.', progress: 1 });
+    return;
+  }
+  const bundled = bundledSidecarExe();
+  const reuse = (await checkVoicePackages()).ok;
+  if (bundled && !reuse) throw Error('Bundled voice engine failed its check. Repair the application installation.');
+  if (!reuse) await checkResourceSpace(pyDir, 3 * 1024 ** 3);
+  await checkResourceSpace(dataDir, 256 * 1024 ** 2);
   fs.mkdirSync(modelsDir, { recursive: true });
-  logSetup('=== Voice install started ===');
+  let candidate: string | undefined;
   try {
-    await ensurePortablePython(onProgress);
-    const pythonExe = path.join(pyDir, 'python.exe');
-    // 3. Voice packages. Always re-run: pip skips already-satisfied
-    // packages quickly, and a partial first run is repaired this way.
-    // The av<19 pin matters on re-runs too: pip downgrades an
-    // already-installed av 19 to 18.1.0 instead of leaving it broken.
-    const script=findSidecarScript(process.resourcesPath,app.getAppPath());
-    if(!script)throw Error('Voice installation manifest is unavailable.');
-    const pins=path.join(path.dirname(script),'requirements.txt');
-    step(3, 'Installing voice packages (faster-whisper, Piper)… This takes several minutes — the install is still working while no new lines appear.');
-    await runCommand(
-      pythonExe,
-      ['-m', 'pip', 'install', '--no-warn-script-location', '--disable-pip-version-check','--only-binary=:all:','-c',pins, ...VOICE_PIP_PACKAGES],
-      pyDir, onProgress, 'voice', 'Installing voice packages (faster-whisper, Piper)…', { step: 3, totalSteps: VOICE_INSTALL_TOTAL_STEPS },
-    );
-    logSetup('Step 3/4 done: voice packages installed (faster-whisper, piper-tts, av<19).');
+    if (!reuse) {
+      await ensurePortablePython(onProgress);
+      const script = findSidecarScript(process.resourcesPath, app.getAppPath());
+      if (!script) throw Error('Voice installation manifest is unavailable.');
+      const pins = path.join(path.dirname(script), 'requirements.txt');
+      // Never let pip uninstall packages used by another running sidecar.
+      candidate = fs.mkdtempSync(path.join(pyDir, 'voice-packages-'));
+      step(3, 'Installing isolated voice packages…');
+      await runCommand(
+        path.join(pyDir, 'python.exe'),
+        ['-m', 'pip', 'install', '--target', candidate, '--no-warn-script-location',
+          '--disable-pip-version-check', '--only-binary=:all:', '-c', pins, ...VOICE_PIP_PACKAGES],
+        pyDir, onProgress, 'voice', 'Installing voice packages…', { step: 3, totalSteps: VOICE_INSTALL_TOTAL_STEPS },
+      );
+    }
     // 4. Piper voice models.
     let skippedModels = 0;
     let downloadedModels = 0;
+    const invalidModels = new Set(invalidPiperModelFiles(modelsDir));
     for (const voice of PIPER_VOICES) {
       for (const [url, name] of [[voice.onnx, `${voice.id}.onnx`], [voice.json, `${voice.id}.onnx.json`]] as const) {
         const dest = path.join(modelsDir, name);
-        if (!fs.existsSync(dest)) {
+        if (invalidModels.has(name)) {
+          // Missing or corrupt: download to staging, validate, then rename
+          // over the destination so a failed download never destroys the
+          // existing file and a corrupt file never blocks repair forever.
           step(4, `Downloading voice model ${name}…`);
-          await downloadFile(url, dest, onProgress, 'voice', { step: 4, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: `voice model ${name}` });
+          const staging = fs.mkdtempSync(path.join(modelsDir, '.download-'));
+          try {
+            const temp = path.join(staging, name);
+            await downloadFile(url, temp, onProgress, 'voice', { step: 4, totalSteps: VOICE_INSTALL_TOTAL_STEPS, label: name });
+            if (!fs.statSync(temp).size) throw Error('Empty voice model download');
+            if (name.endsWith('.json')) JSON.parse(fs.readFileSync(temp, 'utf8'));
+            fs.renameSync(temp, dest);
+          } finally {
+            fs.rmSync(staging, { recursive: true, force: true });
+          }
           downloadedModels++;
         } else {
           skippedModels++;
@@ -904,10 +982,18 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     logSetup(`Step 4/4 done: Piper voice models (${downloadedModels} downloaded, ${skippedModels} already present — skipped).`);
     // Final verification: never report success when a step actually failed.
     // A missing package or model file throws with exactly what is missing.
-    step(4,'Verifying local speech recognition. Missing Whisper weights may download.');
-    const status = await checkVoice(true);
-    if (!status.ready) {
-      throw new Error(`Voice install finished but verification failed: ${status.detail} See setup-log.txt in the app data folder.`);
+    step(4,'Verifying local speech recognition and synthesis. Missing Whisper weights may download.');
+    const result = await checkVoicePackages(300_000, 'provision', candidate && path.basename(candidate));
+    if (!result.ok) throw Error('Voice verification failed: ' + result.detail);
+    if (candidate) {
+      const pointer = candidate + '.txt';
+      try {
+        fs.writeFileSync(pointer, path.basename(candidate), { flag: 'wx', flush: true });
+        fs.renameSync(pointer, path.join(pyDir, 'voice-active.txt'));
+        candidate = undefined;
+      } finally {
+        fs.rmSync(pointer, { force: true });
+      }
     }
     logSetup('=== Voice install complete — verification passed ===');
     onProgress({ stage: 'voice', detail: 'Voice engine installed.', progress: 1, step: VOICE_INSTALL_TOTAL_STEPS, totalSteps: VOICE_INSTALL_TOTAL_STEPS });
@@ -915,6 +1001,11 @@ export async function installVoice(onProgress: (p: SetupProgress) => void): Prom
     const msg = e instanceof Error ? e.message : String(e);
     logSetup(`=== Voice install FAILED: ${msg} ===`);
     throw e;
+  } finally {
+    if (candidate) {
+      try { fs.rmSync(candidate, { recursive: true, force: true }); }
+      catch { logSetup('Inactive voice package cleanup deferred.'); }
+    }
   }
 }
 

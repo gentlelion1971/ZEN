@@ -16,11 +16,13 @@ import {
   VOICE_PIP_PACKAGES,
   findSidecarScript,
   formatMissingVoice,
+  invalidPiperModelFiles,
   isCompatibleAvVersion,
   logSetup,
   missingPiperModelFiles,
   parseVoiceCheckOutput,
   piperModelFileNames,
+  portablePythonMissingFiles,
   resolveTtsVoice,
   setupLogPath,
   sidecarScriptCandidates,
@@ -79,6 +81,45 @@ test('missingPiperModelFiles: empty dir reports all four files; full dir reports
     // One file removed is named exactly, so the user knows what to re-fetch.
     fs.rmSync(path.join(dir, 'zh_CN-huayan-medium.onnx'));
     assert.deepEqual(missingPiperModelFiles(dir), ['zh_CN-huayan-medium.onnx']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('invalidPiperModelFiles: corrupt or truncated models count as needing repair', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-voice-test-'));
+  try {
+    for (const name of piperModelFileNames()) {
+      fs.writeFileSync(path.join(dir, name), name.endsWith('.json') ? '{}' : 'model-bytes');
+    }
+    assert.deepEqual(invalidPiperModelFiles(dir), []);
+    // Truncated download: zero-size .onnx must not count as installed.
+    fs.writeFileSync(path.join(dir, 'zh_CN-huayan-medium.onnx'), '');
+    // Corrupt config: unparseable JSON must not count as installed.
+    fs.writeFileSync(path.join(dir, 'en_US-lessac-medium.onnx.json'), '{broken');
+    assert.deepEqual(invalidPiperModelFiles(dir), [
+      'zh_CN-huayan-medium.onnx',
+      'en_US-lessac-medium.onnx.json',
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('portablePythonMissingFiles: interrupted extraction is detected', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-python-test-'));
+  try {
+    // Only python.exe survived an interrupted extraction.
+    fs.writeFileSync(path.join(dir, 'python.exe'), 'exe');
+    const missing = portablePythonMissingFiles(dir);
+    assert.ok(!missing.includes('python.exe'));
+    assert.ok(missing.includes('python312.dll'));
+    assert.ok(missing.includes('python312.zip'));
+    for (const name of missing) fs.writeFileSync(path.join(dir, name), 'x');
+    assert.deepEqual(portablePythonMissingFiles(dir), []);
+    // A zero-size core file is corrupt, not installed.
+    fs.writeFileSync(path.join(dir, 'python312.dll'), '');
+    assert.deepEqual(portablePythonMissingFiles(dir), ['python312.dll']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
