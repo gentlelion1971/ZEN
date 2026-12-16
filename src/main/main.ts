@@ -103,6 +103,7 @@ import {
 import { imageTaskKey, readImageTask, imageFollowup, type ImageTask } from './conversation-context.js';
 import { findRecentPhotoTurn, imagePromptFromRequest, routeChatTurn } from './orchestrator.js';
 import { translateTextChunked, translationArguments } from './translation.js';
+import { parseChatExportRequest, buildChatExportParagraphs } from './chat-export.js';
 import { proposeSpecialist } from './specialist-proposal.js';
 import {
   emailContentContext,
@@ -2536,6 +2537,84 @@ async function executeChatSend(
   }
   const project = chat.projectId ? store.getProject(chat.projectId) : undefined;
   const permissions = project ? project.permissions : MAIN_CHAT_PERMISSIONS;
+  // Chat-history export is deterministic local file work over the chat
+  // store. It must never enter the document pipeline or the model:
+  // that path processed each message as a document unit and claimed no
+  // access to chat history and no PDF creation (owner report
+  // 2026-12-16). Runs before model resolution so it works even when no
+  // model is available.
+  const chatExport = source === 'local' && !attachmentCount ? parseChatExportRequest(text) : null;
+  if (chatExport) {
+    const started = Date.now();
+    const createdFiles: CreatedFile[] = [];
+    let trace = newTurnTrace(userMessage.id, chatId, text, {
+      kind: 'file', thinking: false, model: 'deterministic',
+      reason: `Chat history export (${chatExport.scope}, ${chatExport.formats.join('+')})`,
+    }, turnStartedAt);
+    trace.appVersion = app.getVersion();
+    runningTraces.set(chatId, trace); emitTrace(trace);
+    try {
+      controller.signal.throwIfAborted();
+      // A project chat exports only its own project's chats; the main
+      // chat exports every conversation, archived included.
+      const scoped = chatExport.scope === 'current'
+        ? [chat]
+        : chats.filter((c) => (c.projectId ?? null) === (chat.projectId ?? null))
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      const exportChats = scoped.map((c) => ({
+        title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
+        messages: store.listMessages(c.id, -1).filter((m) => m.id !== userMessage.id),
+      }));
+      const { paragraphs, messageCount } = buildChatExportParagraphs(
+        exportChats, chatExport.scope, new Date().toISOString());
+      const date = new Date().toISOString().slice(0, 10);
+      const failures: string[] = [];
+      for (const format of chatExport.formats) {
+        const tool = filesTools.find((t) => t.name === `file_create_${format}`);
+        if (!tool) { failures.push(`${format.toUpperCase()}: tool unavailable`); continue; }
+        const toolStart = Date.now();
+        const result = await tool.handler(
+          { filename: `ZEN chat history ${date}.${format}`, paragraphs },
+          { projectId: chat.projectId, permissions, createdFiles, signal: controller.signal });
+        trace = traceAddTool(trace, { name: tool.name, ok: result.ok, error: result.error, ts: Date.now(), durationMs: Date.now() - toolStart });
+        runningTraces.set(chatId, trace); emitTrace(trace);
+        if (!result.ok) failures.push(`${format.toUpperCase()}: ${result.error ?? 'failed'}`);
+      }
+      controller.signal.throwIfAborted();
+      const scopeText = chatExport.scope === 'all'
+        ? `all ${exportChats.length} conversation(s)` : 'the current conversation';
+      const answer = createdFiles.length
+        ? `Exported ${scopeText} (${messageCount} message(s), verbatim) to ${createdFiles.map((f) => f.path).join(' and ')}.` +
+          (failures.length ? ` Could not create: ${failures.join('; ')}.` : '')
+        : `I could not create the chat history export. ${failures.join('; ')}`;
+      const task = taskForPlan(undefined, { kind: 'file', goal: text }, userMessage, []);
+      store.settleTurn(chatId, userMessage.id, task, createdFiles.length ? 'done' : 'error',
+        failures.length ? failures.join('; ') : undefined, answer, (id) => {
+          if (createdFiles.length) store.updateMessageAttachments(id, createdFiles.map((f) => ({
+            kind: 'file' as const, filename: f.filename, mimeType: f.mimeType,
+            size: f.size, storedPath: f.path, createdFile: true,
+          })));
+        });
+      trace = traceFinish(traceSetAnswerSource(trace, 'deterministic'), createdFiles.length ? 'done' : 'error',
+        failures.length ? failures.join('; ') : undefined);
+      runningTraces.delete(chatId);
+      try { getTraceStore().recordTurn(trace); emitTrace(trace); } catch (e) { logSetup('Trace publication failed: ' + String(e)); }
+      logSetup(`Chat history export (${userMessage.id}); scope ${chatExport.scope}; ${exportChats.length} chats; ${messageCount} messages; ${Date.now() - started} ms`);
+      sendToRenderer('agent:token', chatId, answer);
+      sendToRenderer('agent:done', chatId);
+    } catch (e) {
+      runningTraces.delete(chatId);
+      if (controller.signal.aborted) {
+        store.closeUnsettledTurn(chatId, userMessage.id, undefined, true);
+        sendToRenderer('agent:done', chatId);
+      } else {
+        const message = e instanceof Error ? e.message : String(e);
+        store.closeUnsettledTurn(chatId, userMessage.id, `Chat history export failed: ${message}`);
+        sendToRenderer('agent:error', chatId, message);
+      }
+    }
+    return;
+  }
   // Resolve the model the user picked in Settings → Models. A remote model
   // without a saved API key fails here with a plain-language error.
   let resolved;
