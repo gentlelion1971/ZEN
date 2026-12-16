@@ -472,7 +472,17 @@ export const fileService = {
     const denied = checkPathAccess(p, ctx, true);
     if (denied) throw new Error(denied);
     await ensureParentDir(p);
-    await fs.promises.writeFile(p, pdfRenderer ? await pdfRenderer(paragraphs) : buildPdf(paragraphs));
+    // The injected printToPDF renderer loads the document as a data
+    // URL, which can fail on a very large export (full chat history).
+    // Fall back to the dependency-free writer instead of failing.
+    let bytes: Buffer;
+    if (pdfRenderer) {
+      try { bytes = await pdfRenderer(paragraphs); }
+      catch { bytes = buildPdf(paragraphs); }
+    } else {
+      bytes = buildPdf(paragraphs);
+    }
+    await fs.promises.writeFile(p, bytes);
   },
 
   /** Create an XLSX file with the given sheets (each a list of row arrays). */
