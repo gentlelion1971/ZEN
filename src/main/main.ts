@@ -2887,7 +2887,12 @@ async function executeChatSend(
     // loop). Convert to a web action turn so the agent loop opens the
     // site AND searches in the same turn, then iterates. Opening the
     // homepage is a prerequisite, never completion.
+    // Stage 7 demotion: the keyword predicate is fallback only. A plan
+    // that already declares the search effect (LLM-declared) is left
+    // untouched; the guard fires only for native/computer plans or web
+    // plans missing the search effect.
     const siteSearch=source==='local'&&!remote&&!chat.projectId&&!hasCurrentAttachment&&
+      !semantic.requiredEffects?.includes('search')&&
       (semantic.nativeAction?.name==='computer_open'||semantic.kind==='computer'||semantic.kind==='web')
       ? siteSearchRequest(text,allPriorMessages.filter(m=>m.role==='user').slice(-6).map(m=>m.content))
       : undefined;

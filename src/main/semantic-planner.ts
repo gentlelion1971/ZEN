@@ -241,6 +241,16 @@ export async function semanticPlan(base:string,model:string,current:string,previ
  // search, then iterate), never an open-only native visit. The host
  // predicate only validates the planner's action route; it never turns
  // a question or negation into an action.
+ // Stage 7 demotion: when the model itself declares a search effect,
+ // that declaration is authoritative - never a native visit, and no
+ // host keyword predicate is consulted. siteSearchRequest below is
+ // fallback only for plans that omitted the effect.
+ if(i.intent==='action' && ['computer','web'].includes(i.kind) &&
+    requiredEffects.includes('search') && !firstInput.currentAttachments.length){
+   return {...initialMeta,kind:'web',intent:'action',effort:'normal',
+     contextScope:scope,continuation:scope!=='standalone',
+     requiredEffects,nativeAction:undefined};
+ }
  const siteSearch=i.intent==='action' && ['computer','web'].includes(i.kind) &&
    !firstInput.currentAttachments.length
    ? siteSearchRequest(current,history.filter(m=>m.role==='user').slice(-6).map(m=>m.content))
@@ -251,7 +261,7 @@ export async function semanticPlan(base:string,model:string,current:string,previ
      contextScope:scope==='standalone'?'standalone':scope,continuation:scope!=='standalone',
      requiredEffects:namedSiteHomepage(current)?['navigate','search']:['search'],nativeAction:undefined};
  }
- const browserEffects=requiredEffects.length<=1||requiredEffects.join(',')==='launch,navigate';
+ const browserEffects=!requiredEffects.includes('search')&&(requiredEffects.length<=1||requiredEffects.join(',')==='launch,navigate');
  // A browser launch/visit request is short. Long supplied text is source
  // material; never spend a browser-decision call (or send the whole text)
  // on it just because its topic mentions browsers or computers.
