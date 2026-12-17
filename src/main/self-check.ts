@@ -12,6 +12,8 @@
 // whether that repair needs a download (and therefore user approval).
 // All code, comments, log messages and docs in this project are English only.
 
+import {createHash, randomUUID} from 'node:crypto';
+import {CameraTurn} from './camera-turn.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -19,6 +21,7 @@ export type SelfCheckId =
   | 'ollama'
   | 'model'
   | 'voice'
+  | 'camera-binding'
   | 'browser'
   | 'data-dir'
   | 'credentials';
@@ -49,6 +52,8 @@ export interface SelfCheckProbes {
   acceptableModels?: string[];
   /** Voice readiness (Whisper/Piper files and sidecar). */
   voice: () => Promise<{ ready: boolean; detail: string }>;
+  /** Local attachment isolation only. Never requests access to a camera. */
+  cameraBinding?: () => boolean;
   /** Launch the browser headless against a loopback page. */
   browser: () => Promise<boolean>;
   /** Per-user data directory that must be writable. */
@@ -64,14 +69,17 @@ export interface SelfCheckProbes {
  *  Never writes into the install directory: state belongs in the
  *  per-user data directory. */
 export function probeDirWritable(dir: string): { ok: boolean; detail: string } {
-  const probe = path.join(dir, `.zen-self-check-${process.pid}-${Date.now()}.tmp`);
+  const probe = path.join(dir, `.zen-self-check-${randomUUID()}.tmp`);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(probe, 'zen self-check\n');
-    fs.rmSync(probe, { force: true });
+    const fd = fs.openSync(probe, 'wx', 0o600);
+    try { fs.writeFileSync(fd, 'zen self-check\n'); }
+    finally {
+      try { fs.closeSync(fd); }
+      finally { fs.unlinkSync(probe); }
+    }
     return { ok: true, detail: `Data folder is writable: ${dir}` };
   } catch (error) {
-    try { fs.rmSync(probe, { force: true }); } catch { /* best effort */ }
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, detail: `Data folder is not writable: ${dir} (${message})` };
   }
@@ -85,6 +93,25 @@ function installDirNote(installDir?: string): string {
   } catch {
     return ' Install folder is read-only, which is fine: ZEN keeps state in the data folder.';
   }
+}
+
+/** Exercise the production capture cache with isolated synthetic bytes.
+ * Never consume a pending user photo or infer camera permission from this probe. */
+export function probeCameraBinding(): boolean {
+  const cache = new CameraTurn();
+  function capture(label: string) {
+    const bytes = Buffer.from(label);
+    const file = {kind: 'image', sha256: createHash('sha256').update(bytes).digest('hex')};
+    const id = cache.remember(bytes.toString('base64'), {
+      model: 'fixture', description: label, photoPath: '', ocrText: '', visionRefused: false,
+    }, 0);
+    return {id, file};
+  }
+  const first = capture('first'), second = capture('second'), mismatch = capture('other');
+  return cache.take(mismatch.id, [first.file]) === undefined &&
+    cache.take(second.id, [second.file])?.answer === 'second' &&
+    cache.take(first.id, [first.file])?.answer === 'first' &&
+    cache.take(first.id, [first.file]) === undefined;
 }
 
 export async function runSelfCheck(probes: SelfCheckProbes): Promise<SelfCheckReport> {
@@ -144,6 +171,17 @@ export async function runSelfCheck(probes: SelfCheckProbes): Promise<SelfCheckRe
     });
   }
 
+  if (probes.cameraBinding) {
+    let ok = false;
+    try { ok = probes.cameraBinding() === true; } catch { /* fail closed */ }
+    items.push({
+      id: 'camera-binding', label: 'Camera attachment handling', ok,
+      detail: ok ? 'Synthetic photo binding and single use verified. Camera hardware and OCR untested.'
+        : 'Camera attachment isolation failed. Do not submit photos until repaired.',
+      ...(ok ? {} : {repair: 'Restart ZEN and repeat the self-check before attaching photos.', repairNeedsDownload: false}),
+    });
+  }
+
   let browserOk = false;
   try { browserOk = await probes.browser(); } catch { browserOk = false; }
   items.push(browserOk
@@ -182,7 +220,7 @@ export async function runSelfCheck(probes: SelfCheckProbes): Promise<SelfCheckRe
     checkedAt: (probes.now?.() ?? new Date()).toISOString(),
     items,
     summary: failed.length === 0
-      ? 'Self-check passed: engine, model, voice, browser, data folder and credential storage are working.'
+      ? 'Self-check passed for local components. Microphone, speaker and camera hardware were not tested.'
       : `Self-check found ${failed.length} problem${failed.length === 1 ? '' : 's'}: ${failed.map((item) => item.label).join(', ')}.`,
   };
 }

@@ -47,3 +47,32 @@ test('turn benchmark: ollama provider streams, detects cold, never unloads', asy
   assert.equal(bodies[0].keep_alive, '5m');
   assert.ok(bodies.every(b => b.keep_alive !== 0));
 });
+
+test('benchmark traverses the production chat stream with pinned desk and expiring specialist', async t => {
+  const {ollamaChatStream} = await import('../../dist/main/ollama.js');
+  const {ollamaResidency} = await import('../../dist/main/model-residency.js');
+  const baseUrl = 'http://127.0.0.1:19322';
+  ollamaResidency.selectFrontDesk(baseUrl,'desk');
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async (_,init)=>{
+    requests.push(JSON.parse(init.body));
+    return new Response('{"message":{"content":"42"},"done":true}\n');
+  });
+  const provider = {
+    name:'fixture', get calls(){return requests.length;},
+    async chat({prompt}) {
+      const model = prompt.includes('Translate') ? 'specialist' : 'desk';
+      const start = performance.now();
+      let firstTokenMs;
+      const result = await ollamaChatStream({baseUrl,model,messages:[{role:'user',content:prompt}],
+        onToken:()=>{firstTokenMs ??= performance.now()-start;}});
+      return {answer:result.content,cold:requests.filter(r=>r.model===model).length===1,
+        firstTokenMs,totalMs:performance.now()-start,vramBytes:null};
+    },
+  };
+  const report=await benchmarkTurns({provider,rounds:3});
+  assert.equal(report.failures,0);
+  assert.equal(report.samples.length,9);
+  assert.ok(report.samples.every(s=>s.modelCalls===1 && s.totalMs>=s.firstTokenMs));
+  assert.deepEqual(requests.map(r=>r.keep_alive),[-1,-1,'5m',-1,-1,'5m',-1,-1,'5m']);
+});

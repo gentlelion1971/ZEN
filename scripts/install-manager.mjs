@@ -185,7 +185,13 @@ export function pendingInstall(registryFile){
   if(current?.transactionId===receipt.id&&current.version===receipt.version&&
      current.path===receipt.destination&&current.backup===(receipt.previousVersion?receipt.backup:null)){
    try{committed=pkgAt(receipt.destination).version===receipt.version&&
-       exists(path.join(receipt.destination,'dist','renderer','index.html'));}catch{}
+       exists(path.join(receipt.destination,'dist','renderer','index.html')) &&
+       (!Object.hasOwn(receipt,'stagedHashes') || (
+         matchesBuild(receipt.destination,receipt.stagedHashes) &&
+         (!receipt.previousVersion || matchesBuild(receipt.backup,{
+           packageHash:receipt.previousPackageHash,rendererHash:receipt.previousRendererHash
+         }))
+       ));}catch{}
   }
   return {file,status:committed?'committed':'interrupted',receipt};
  }catch(error){return {file,status:'unreadable',reason:String(error)};}
@@ -209,6 +215,17 @@ function fileFingerprint(file){
  if(!st)return null;
  if(!st.isFile()||st.isSymbolicLink())throw Error('Unsafe recovery file: '+file);
  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+// Bind both sides of the rename to the bytes inspected before the transaction.
+// A version string alone cannot identify successive builds of the same version.
+function buildHashes(dir){
+ return {packageHash:fileFingerprint(path.join(dir,'package.json')),
+  rendererHash:fileFingerprint(path.join(dir,'dist','renderer','index.html'))};
+}
+function matchesBuild(dir,expected){
+ const actual=buildHashes(dir);
+ return !!actual.packageHash && !!actual.rendererHash &&
+  actual.packageHash===expected?.packageHash && actual.rendererHash===expected?.rendererHash;
 }
 function recoveryLayout(receipt){
  const {destination:dest,stage,backup,entries,previousEntries}=receipt;
@@ -316,7 +333,7 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
    throw Error('Staged version or renderer verification failed');
   const previousEntries=preflightEntries(stage,dest,entries);
   receipt={schema:1,id:randomUUID(),destination:dest,stage,backup,version,previousVersion:existing||null,entries,previousEntries,
-   registryBefore:fileFingerprint(registryFile),previousPackageHash:existing?fileFingerprint(path.join(dest,'package.json')):null,
+   stagedHashes:buildHashes(stage),registryBefore:fileFingerprint(registryFile),previousPackageHash:existing?fileFingerprint(path.join(dest,'package.json')):null,
    previousRendererHash:existing?fileFingerprint(path.join(dest,'dist','renderer','index.html')):null};
   // Exclusive creation prevents overwriting an unresolved receipt. Flush
   // before moving any application files. A torn receipt fails closed.
@@ -328,13 +345,15 @@ export function installStage({stage,dest,backup,entries,existing,version,registr
  const move=moveEntry??(win?(from,to)=>moveWithLockRecovery(from,to,dest):fs.renameSync);
  try{
   commitStage(stage,dest,backup,entries,move,saved=>{
-   if (pkgAt(dest).version !== version || !exists(path.join(dest,'dist','renderer','index.html')))
+   if (pkgAt(dest).version !== version || !matchesBuild(dest,receipt.stagedHashes))
     throw Error('Installed version or renderer verification failed');
    if (existing) {
-    if (pkgAt(backup).version !== existing || !saved.includes('package.json'))
+    if (pkgAt(backup).version !== existing || !saved.includes('package.json') ||
+        !matchesBuild(backup,{packageHash:receipt.previousPackageHash,rendererHash:receipt.previousRendererHash}))
      throw Error('Rollback package verification failed');
     writeRecord(path.join(backup,'BACKUP-MANIFEST.json'),{
      destination:dest,previousVersion:existing,installedVersion:version,
+     hashes:{packageHash:receipt.previousPackageHash,rendererHash:receipt.previousRendererHash},
      entries:saved,createdAt:new Date().toISOString(),
     });
    }
@@ -420,6 +439,8 @@ export function retireRegisteredBackup(previous,destination,newBackup){
    replacement.previousVersion!==previous.version||!Array.isArray(replacement.entries)||
    !replacement.entries.includes('package.json')||json(path.join(newBackup,'package.json'))?.version!==previous.version||
    json(path.join(destination,'package.json'))?.version!==replacement.installedVersion)return false;
+ // Preserve the last known rollback if its replacement was damaged after registration.
+ if(Object.hasOwn(replacement,'hashes')&&!matchesBuild(newBackup,replacement.hashes))return false;
  if(replacement.entries.some(n=>typeof n!=='string'||n!==path.basename(n)||n==='.'||n==='..'||
    !exists(path.join(newBackup,n))||fs.lstatSync(path.join(newBackup,n)).isSymbolicLink()))return false;
  const sibling=canonical(parent)===canonical(path.dirname(destination))&&workspacePattern.test(path.basename(root));

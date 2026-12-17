@@ -150,6 +150,28 @@ test('host validation: step bound, evidence must be observed, checklist is free-
   assert.match(state.coverageNote(),/2 page\(s\) observed in 2 browser step\(s\)/);
 });
 
+test('corrections keep the original source and rejected records are atomic',()=>{
+  const task=new BrowserTaskState('compare corrected sizes');
+  task.observe('search',{query:'blue shoes size 8'},{url:'https://shop.example/a',text:'Blue size 8 in stock'});
+  task.observe('back',{},{url:'https://shop.example/list',text:'All shoes'});
+  assert.ok(task.record({checklist:[{item:'size 8',status:'met'}]}).error);
+  const checklist=[{item:'size 8',status:'met',evidence:'Blue size 8'}];
+  assert.ok(task.record({checklist,claim:'available',evidence:'made up'}).error);
+  assert.deepEqual(task.checklist,[]);
+  assert.ok(task.record({checklist,claim:'available',evidence:'Blue size 8 in stock'}).snapshot);
+  assert.equal(task.findings[0].url,'https://shop.example/a');
+});
+
+test('blocked research cannot be cited as a verified result',()=>{
+  const task=new BrowserTaskState('find an article');
+  const result=task.observe('search',{}, {url:'https://journal.example/',accessChallenge:'login',text:'Login required'});
+  assert.equal(result.browserTask.blocked,true);
+  assert.equal(result.browserTask.coverage.pagesObserved,0);
+  assert.match(result.nextStep,/Stop/);
+  assert.ok(task.record({claim:'article found',evidence:'Login required'}).error);
+  assert.equal(task.needsEvidenceToFinish(),true);
+});
+
 test('real session: open a general observed link, then go back', {timeout:90000}, async t=>{
   const {createServer}=await import('node:http');
   const {once}=await import('node:events');
@@ -161,7 +183,10 @@ test('real session: open a general observed link, then go back', {timeout:90000}
   const site=createServer((req,res)=>{
     res.setHeader('content-type','text/html; charset=utf-8');
     if(req.url.startsWith('/article')){res.end('<title>Article</title><p>Detail page body text</p>');return;}
-    res.end('<title>Index</title><a href="/article?ref=index">Read the article</a>');
+    const q=new URL(req.url,'http://fixture').searchParams.get('q');
+    if(q==='restricted archive'){res.end('<title>Login required</title><p>Sign in to continue</p>');return;}
+    res.end('<title>Index</title><a href="/article?ref=index">Read the article</a>'+
+      '<form role="search" method="get" action="/search"><input type="search" name="q"></form>');
   });
   site.listen(0,'127.0.0.1');await once(site,'listening');
   t.after(()=>{site.closeAllConnections();site.close();});
@@ -192,6 +217,21 @@ test('real session: open a general observed link, then go back', {timeout:90000}
   assert.equal(recorded.ok,true,JSON.stringify(recorded));
   const back=await tool.handler({action:'back'},ctx);
   assert.equal(back.ok,true,JSON.stringify(back));
+  assert.equal(browserState(chat).mode,'idle');
+  const actions=tool.parameters.properties.action.enum;
+  for(const legacy of ['verify','compare_first','refine'])assert.ok(!actions.includes(legacy));
+  const page=session.context.pages()[0];
+  const search=async (request,query)=>tool.handler({action:'search',query},{...ctx,browserRequest:request});
+  const first=await search('blue shoes size 7 under $50','blue shoes size 7');
+  assert.equal(first.data?.searchVerified,true,JSON.stringify(first));
+  const correction=await search('actually size 8','blue shoes size 8');
+  assert.equal(correction.data?.searchVerified,true,JSON.stringify(correction));
+  assert.equal(new URL(page.url()).searchParams.get('q'),'blue shoes size 8');
+  const blocked=await search('find the restricted archive','restricted archive');
+  assert.equal(blocked.data?.searchVerified,false,JSON.stringify(blocked));
+  assert.equal(blocked.data.browserTask.blocked,true);
+  assert.equal(session.searchPhrase(),'blue shoes size 8');
+  assert.equal(session.context.pages()[0],page);
   assert.equal(browserState(chat).mode,'idle');
   session.close();
 });

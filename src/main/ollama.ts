@@ -1,3 +1,4 @@
+import { ollamaResidency } from './model-residency.js';
 // Ollama client (local LLM backend). Talks to the Ollama HTTP API.
 // Default model: qwen3:14b (about 9 GB VRAM). Supports tool calling.
 // All code, comments, log messages and docs in this project are English only.
@@ -131,7 +132,7 @@ export async function ollamaBadRequest(response:Response){
     if(/json schema|invalid format/i.test(message))return 'The model service rejected the structured output schema.';
     return fallback;
   }catch{return fallback;}
-  finally{void reader.cancel().catch(()=>{});}
+  finally{await reader.cancel().catch(()=>{});}
 }
 
 export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
@@ -140,11 +141,17 @@ export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
   thinking: string;
 }> {
   const baseUrl = opts.baseUrl ?? ollamaBaseUrl();
+  return ollamaResidency.use({base:baseUrl,model:opts.model,signal:opts.signal},
+    keepAlive => streamWithLease(opts,baseUrl,keepAlive));
+}
+
+async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAlive?: number | string) {
   const res = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: opts.model,
+      keep_alive: keepAlive,
       messages: opts.messages,
       tools: opts.tools && opts.tools.length > 0 ? opts.tools : undefined,
       stream: true,
@@ -158,6 +165,7 @@ export async function ollamaChatStream(opts: ChatStreamOptions): Promise<{
   });
   if(res.status===400)throw Error('Ollama chat failed (400). '+await ollamaBadRequest(res));
   if (!res.ok || !res.body) {
+    await res.body?.cancel().catch(() => {});
     throw new Error(`Ollama chat failed (${res.status}). Is Ollama running with model ${opts.model}?`);
   }
   const reader = res.body.getReader();

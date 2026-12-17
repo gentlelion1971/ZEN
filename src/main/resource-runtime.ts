@@ -114,3 +114,8 @@ export function sharedResourceRuntime(survey?: unknown): ResourceRuntime {
 export function refreshResourceRuntimeSurvey(survey: unknown): boolean {
   return sharedResourceRuntime(survey).refreshBudget(nativeBudget(survey));
 }
+
+// A provider probe must not initialize the singleton ahead of the host survey.
+export function currentVramBudgetMiB(): number {
+  return shared?.snapshot().budget.vramMiB ?? 0;
+}

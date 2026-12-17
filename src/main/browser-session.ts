@@ -369,6 +369,7 @@ export class BrowserSession {
           ?session.lastSearchPhrase+' '+extra:session.lastSearchPhrase;
         session.references.clear();
         const data=await searchSite(session,combined);
+        if(data.accessChallenge)return data;
         const sorted=await sortResultsByPrice(session,session.context.pages()[0].url()).catch(()=>null);
         if(sorted)return {...sorted,refinedFrom:session.lastSearchPhrase,shoppingContext:session.shoppingContext()};
         const offers=[...data.listedOffers].sort((a,b)=>{
