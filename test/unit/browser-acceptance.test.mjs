@@ -69,15 +69,21 @@ test('acceptance: download and popup links are not agent actions; bot-wall is ho
   assert.equal(refFor(read.data,'download spec'),undefined,'download link must not be offered');
   const pagesBefore=session.context.pages().length;
   const tab=refFor(read.data,'new tab');
-  if(tab){const opened=await tool.handler({action:'open',ref:tab},ctx);assert.equal(opened.ok,true,JSON.stringify(opened));}
+  assert.ok(tab,'popup (target=_blank) link must be offered as an explicit ref: '+JSON.stringify(read.data.links));
+  const opened=await tool.handler({action:'open',ref:tab},ctx);
+  assert.equal(opened.ok,true,JSON.stringify(opened));
+  assert.match(opened.data.text,/Widget \$30 size 7 in stock/,'popup target opened in the agent tab');
   assert.equal(session.context.pages().length,pagesBefore,'popup must not spawn agent tab');
   assert.equal(downloads(),0,'no download fetched');
   const back=await tool.handler({action:'back'},ctx);assert.equal(back.ok,true,JSON.stringify(back));
   const fresh=await tool.handler({action:'read'},ctx);
   const wall=refFor(fresh.data,'protected');assert.ok(wall);
+  const observedBefore=fresh.data.browserTask.coverage.pagesObserved;
+  assert.ok(Number.isInteger(observedBefore)&&observedBefore>=1,'coverage counted before wall: '+observedBefore);
   const blocked=await tool.handler({action:'open',ref:wall},ctx);
   assert.equal(blocked.data.browserTask.blocked,true,JSON.stringify(blocked));
-  assert.equal(blocked.data.browserTask.coverage.pagesObserved,blocked.data.browserTask.coverage.pagesObserved);
+  assert.equal(blocked.data.browserTask.coverage.pagesObserved,observedBefore,
+    'blocked bot-wall page must not count as an observed/verified page');
   const rec=await tool.handler({action:'record',claim:'protected content verified',evidence:'CAPTCHA required'},ctx);
   assert.equal(rec.ok,false,'blocked page cannot be cited as verified');
 });
