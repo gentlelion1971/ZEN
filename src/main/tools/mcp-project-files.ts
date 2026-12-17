@@ -49,15 +49,25 @@ export async function projectText(root: ProjectRoot, path: string) {
   const full = await target(root, path);
   const before = await lstat(full, {bigint:true});
   if (!before.isFile() || before.nlink !== 1n || before.size > 7000n) deny();
-  const file = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const file = await open(full, flags);
   try {
+    // Windows path-based lstat can report dev=0. Compare volume and file
+    // identity between open handles, and path metadata between path lookups.
+    const pinned = await file.stat({bigint:true});
+    if (!pinned.isFile() || pinned.ino !== before.ino || pinned.nlink !== 1n ||
+        pinned.size !== before.size || !pinned.ino) deny();
     const verify = async () => {
-      const stat = await file.stat({bigint:true});
       const current = await lstat(await target(root, path), {bigint:true});
-      for (const s of [stat, current]) {
-        if (!s.isFile() || !s.ino || s.dev !== before.dev || s.ino !== before.ino ||
-            s.nlink !== 1n || s.size !== before.size || s.ctimeNs !== before.ctimeNs) deny();
-      }
+      if (!current.isFile() || current.dev !== before.dev || current.ino !== before.ino ||
+          current.ctimeNs !== before.ctimeNs || current.nlink !== 1n) deny();
+      const check = await open(full, flags);
+      try {
+        for (const stat of [await check.stat({bigint:true}), await file.stat({bigint:true})]) {
+          if (!stat.isFile() || stat.dev !== pinned.dev || stat.ino !== pinned.ino ||
+              stat.nlink !== 1n || stat.size !== pinned.size || stat.ctimeNs !== pinned.ctimeNs) deny();
+        }
+      } finally { await check.close(); }
     };
     await verify();
     const buf = Buffer.alloc(7001);
