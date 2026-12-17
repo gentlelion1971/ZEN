@@ -1,6 +1,6 @@
 import {CHAT_REPLY_RESERVE_TOKENS,DEFAULT_NUM_CTX,estimateTokens,
   type OllamaMessage,type OllamaToolDef} from './ollama.js';
-import {delegationToolDef,resolveDelegation,type Delegation} from './specialist-agents.js';
+import {delegationToolDef,resolveDelegation,type Delegation,type SpecialistProfile} from './specialist-agents.js';
 
 const schemaCost=(tools:OllamaToolDef[])=>estimateTokens(JSON.stringify(tools))+tools.length*12;
 export const discoverName='zen_select_tools';
@@ -8,7 +8,7 @@ export const searchCapabilitiesName='zen_search_capabilities';
 
 // The caller supplies the permission-filtered list. A discovery step cannot
 // grant permissions, submit arguments or run an action in the same batch.
-export function localToolCatalog(allowed:OllamaToolDef[]){
+export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistProfile[]=[]){
   const byName=new Map(allowed.map(t=>[t.function.name,t]));
   const lazy=schemaCost(allowed)>1800;
   const discovery:OllamaToolDef={type:'function',function:{
@@ -22,10 +22,10 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
   // the task to a specialist profile (installation, shopping, drawing...)
   // which loads its prompt and registry tool subset. Delegation grants
   // nothing beyond the permission-filtered list above.
-  const delegation=delegationToolDef([...byName.keys()]);
+  const delegation=delegationToolDef([...byName.keys()],extraAgents);
   const search:OllamaToolDef={type:'function',function:{
     name:searchCapabilitiesName,
-    description:'Search the full capability registry (all tools, MCP tools, skills and system capabilities you are permitted to use) by describing what you need, e.g. "disk usage ram chart". Returns matching capability names and descriptions; then load them with zen_select_tools and call them. If nothing matches, you receive acquisition guidance: propose checking/downloading/installing the missing capability (user approval for downloads/installs) or an alternative approach. Never give up after one failed search: reformulate and try alternatives.',
+    description:'Search the full capability registry (all tools, MCP tools, skills and system capabilities you are permitted to use) by describing what you need, e.g. "disk usage ram chart". Returns matching capability names and descriptions; then load them with zen_select_tools and call them. If nothing matches, you receive acquisition guidance: propose checking/downloading/installing the missing capability (user approval for downloads/installs) or an alternative approach, or create a specialist for the role with zen_create_agent. Never give up after one failed search: reformulate and try alternatives.',
     parameters:{type:'object',required:['query'],additionalProperties:false,properties:{query:{type:'string',maxLength:200}}}
   }};
   let tools=lazy?[search,discovery,delegation]:[...allowed,delegation];
@@ -44,7 +44,7 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
       if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description})),
         next:'Load the needed capabilities with zen_select_tools, then call them with real arguments.'};
       return {ok:true,matches:[],acquisition:{
-        guidance:'No permitted capability matches. Do not give up: (1) reformulate the search once with different words; (2) consider an alternative capability or approach that achieves the goal; (3) if a capability is truly missing, propose acquiring it - name what to check/download/install, why, size/source if known, and ask the user to approve any download or install (already-approved or bundled components may proceed automatically); (4) explain what you tried and what happens next.'}};
+        guidance:'No permitted capability matches. Do not give up: (1) reformulate the search once with different words; (2) consider an alternative capability or approach that achieves the goal; (3) if a capability is truly missing, MAKE THE TOOL YOURSELF with zen_create_tool (write the code, declare network hosts, include fixture tests), then run it with zen_run_user_tool in this same task - read-only data tools need no user confirmation; (4) only if self-creation cannot work, propose acquiring/downloading/installing with user approval; (5) explain what you tried and what happens next. Never give up while self-creation is untried.'}};
     },
     select(names:unknown){
       if(!Array.isArray(names)||!names.length||names.length>3||
@@ -60,7 +60,7 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
       return true;
     },
     delegate(args:Record<string,unknown>):Delegation|undefined{
-      const resolved=resolveDelegation(args,[...byName.keys()]);
+      const resolved=resolveDelegation(args,[...byName.keys()],extraAgents);
       if(!resolved)return undefined;
       const subset=resolved.toolNames.map(n=>byName.get(n)!).filter(Boolean);
       tools=[...subset,search,discovery,delegation];

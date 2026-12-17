@@ -105,6 +105,8 @@ export interface TurnTrace {
   question: string;
   plan: TurnPlan;
   thinking: string;
+  /** Latest coalesced tool/action progress line (right panel only). */
+  progress?: string;
   tools: TraceToolCall[];
   downloads: TraceDownload[];
   files: TraceCreatedFile[];
@@ -521,6 +523,8 @@ const api = {
     save: (which: 'soul' | 'memory' | 'user', content: string): Promise<SoulMemoryFiles> =>
       ipcRenderer.invoke('soul-memory:save', which, content),
     proposals: (): Promise<MemoryProposal[]> => ipcRenderer.invoke('soul-memory:proposals'),
+    openFile: (which: 'soul' | 'memory' | 'user', action: 'open' | 'reveal'): Promise<string> =>
+      ipcRenderer.invoke('soul-memory:open-file', which, action),
     proposeFromChat: (chatId: string): Promise<MemoryProposal[]> =>
       ipcRenderer.invoke('soul-memory:propose-from-chat', chatId),
     approve: (id: string): Promise<MemoryProposal> => ipcRenderer.invoke('soul-memory:approve', id),

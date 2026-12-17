@@ -25,6 +25,7 @@ test('missing capability returns acquisition guidance, not give-up',()=>{
   const result=catalog.searchCapabilities('quantum teleportation');
   assert.deepEqual(result.matches,[]);
   assert.match(result.acquisition.guidance,/Do not give up/);
-  assert.match(result.acquisition.guidance,/approve any download or install/);
+  assert.match(result.acquisition.guidance,/MAKE THE TOOL YOURSELF/);
+  assert.match(result.acquisition.guidance,/zen_create_tool/);
   assert.match(result.acquisition.guidance,/alternative/);
 });

@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { profileDir, validateProposalText } from './personal-memory.js';
+import { backupProfileFile, profileDir, validateProfileEdit, validateProposalText } from './personal-memory.js';
 import { prepareSimilarityText } from './vendor/openclaw/tokenize.js';
 
 export type ProfileKind = 'people' | 'groups';
@@ -90,11 +90,10 @@ export function readProfile(dataDir: string, kind: ProfileKind, name: string): P
 /** Create or replace a page. Direct user edits only; model facts go
  *  through the proposal queue below. */
 export function writeProfile(dataDir: string, kind: ProfileKind, name: string, content: string): ProfilePage {
-  if (typeof content !== 'string' || content.length > PROFILE_MAX_CHARS) {
-    throw new Error(`Profile page must be text of at most ${PROFILE_MAX_CHARS} characters.`);
-  }
+  validateProfileEdit('Profile page', content, PROFILE_MAX_CHARS);
   const slug = profileSlug(name);
   const file = pagePath(dataDir, kind, slug);
+  backupProfileFile(file);
   atomicWrite(file, content);
   return { kind, name: headingName(content, slug), slug, filePath: file, content };
 }

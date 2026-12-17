@@ -15,11 +15,14 @@ const PERMS = { allowedFolders: [], canSendEmail: false, allowedEmailAccounts: [
 const REGISTRY = ['web_search', 'web_lookup', 'web_current_page', 'email_send',
   'computer_inventory', 'computer_open', 'image_generate', 'file_create_pdf',
   'zen_prepare_model', 'zen_prepare_voice', 'zen_diagnostics', 'memory_set',
-  'system_resources', 'runtime_info'];
+  'system_resources', 'runtime_info', 'math_solve', 'math_evaluate', 'math_plot_data',
+  'file_read', 'file_write', 'file_list', 'computer_search_files', 'computer_shell',
+  'zen_create_tool', 'weather_current', 'finance_history'];
 
 test('registry has installation, shopping, drawing and more', () => {
   assert.deepEqual(SPECIALISTS.map((s) => s.id),
-    ['installation', 'shopping', 'drawing', 'document', 'system', 'memory', 'voice_camera']);
+    ['installation', 'shopping', 'drawing', 'document', 'system', 'memory', 'voice_camera',
+     'math', 'coding', 'research_data']);
   for (const s of SPECIALISTS) {
     assert.ok(s.systemPrompt.length > 100, s.id);
     assert.ok(s.description.length > 20, s.id);
@@ -37,6 +40,15 @@ test('tool subsets come from the allowed registry only', () => {
   assert.ok(install.includes('zen_prepare_model') && install.includes('zen_prepare_voice'));
   // A tool absent from the allowed registry is never granted.
   assert.deepEqual(specialistTools(specialistById('shopping'), ['email_send']), []);
+  const math = specialistTools(specialistById('math'), REGISTRY);
+  assert.deepEqual(math.sort(), ['math_evaluate', 'math_plot_data', 'math_solve']);
+  const coding = specialistTools(specialistById('coding'), REGISTRY);
+  assert.ok(coding.includes('file_write') && coding.includes('computer_shell')
+    && coding.includes('zen_create_tool'), 'coding edits, tests, creates tools');
+  assert.ok(!coding.includes('email_send'));
+  const research = specialistTools(specialistById('research_data'), REGISTRY);
+  assert.ok(research.includes('weather_current') && research.includes('finance_history')
+    && research.includes('web_search') && research.includes('math_evaluate'));
 });
 
 test('invalid delegation is rejected, valid delegation carries prompt and task', () => {
@@ -148,4 +160,42 @@ test('mock delegation: installation specialist, invalid specialist corrected', a
   ], () => turn('install voice for me', tools));
   assert.match(result, /approval/);
   assert.deepEqual(ran, ['zen_diagnostics']);
+});
+
+test('mock delegation: math specialist solves via math_solve, no browser', async () => {
+  const ran = [];
+  const tools = [
+    tool('math_solve', async () => { ran.push('math_solve');
+      return { ok: true, data: { roots: [{ value: '-1', multiplicity: 2 }, { value: '1', multiplicity: 1 }], verified: true } }; }),
+    tool('web_lookup', async () => { ran.push('web_lookup'); return { ok: true }; }),
+  ];
+  const { result, calls } = await run([
+    call(delegateName, { specialist: 'math', goal: 'roots of x^3+x^2-x-1=0' }),
+    call('math_solve', { equation: 'x^3+x^2-x-1=0' }),
+    { content: '(x-1)(x+1)^2=0, roots x=1 and x=-1 (double), verified by substitution.' },
+  ], () => turn('what is root of x^3+x^2-x-1=0?', tools));
+  assert.match(result, /x=-1/);
+  assert.deepEqual(ran, ['math_solve']);
+  const secondTools = calls[1].tools.map((t) => t.function.name);
+  assert.ok(secondTools.includes('math_solve') && !secondTools.includes('web_lookup'));
+  assert.match(JSON.stringify(calls[1].messages), /math specialist/);
+});
+
+test('mock delegation: coding specialist edits and tests, no email', async () => {
+  const ran = [];
+  const tools = [
+    tool('file_read', async () => { ran.push('file_read'); return { ok: true, data: 'code' }; }),
+    tool('file_write', async () => { ran.push('file_write'); return { ok: true }; }),
+    tool('email_send', async () => { ran.push('email_send'); return { ok: true }; }),
+  ];
+  const { result, calls } = await run([
+    call(delegateName, { specialist: 'coding', goal: 'fix the parser bug and run tests' }),
+    call('file_read', { path: 'src/parser.ts' }),
+    { content: 'Read the parser; next edit and test.' },
+  ], () => turn('fix the parser bug in my project', tools));
+  assert.match(result, /parser/);
+  assert.deepEqual(ran, ['file_read']);
+  const secondTools = calls[1].tools.map((t) => t.function.name);
+  assert.ok(secondTools.includes('file_write') && !secondTools.includes('email_send'));
+  assert.match(JSON.stringify(calls[1].messages), /coding specialist/);
 });

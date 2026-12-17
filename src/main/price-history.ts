@@ -105,8 +105,12 @@ export async function fetchPriceHistory(
 ): Promise<PriceHistoryResult> {
   const symbol = ticker.trim().toUpperCase();
   if (!symbol) return { ok: false, error: 'No ticker symbol was given for the price history.' };
+  // Test seam: GUI validation points this at a local mock market-data
+  // server so the packaged flow runs without live network. Unset in
+  // production, where the real Yahoo endpoint is used.
+  const base = process.env.ZEN_PRICE_HISTORY_YAHOO_BASE || 'https://query1.finance.yahoo.com';
   const url =
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}` +
+    `${base}/v8/finance/chart/${encodeURIComponent(symbol)}` +
     `?range=${yahooRangeForDays(days)}&interval=1d`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PRICE_HISTORY_FETCH_TIMEOUT_MS);
@@ -317,13 +321,25 @@ export function priceHistoryContext(company: string, history: PriceHistory): str
  *  turn; the model only writes a short commentary and must NOT emit
  *  its own ```chart block. The chart is a line chart (change over
  *  time); the table lists the same dated closes so the numbers stay
- *  readable and copyable. At most MAX_CHART_POINTS (the chart-spec cap)
- *  — for a longer range the most recent points are used. */
+ *  readable and copyable. At most MAX_CHART_POINTS (the chart-spec cap),
+ *  sampled across the full range so the window is never shortened. */
+/** Downsample a series to at most `max` points spanning the FULL range
+ *  (first and last always kept), so a 6-month chart shows 6 months -
+ *  slicing the most recent points would silently shorten the window. */
+export function samplePricePoints(points: PricePoint[], max = MAX_CHART_POINTS): PricePoint[] {
+  if (points.length <= max) return points;
+  const sampled: PricePoint[] = [];
+  for (let i = 0; i < max; i++) {
+    sampled.push(points[Math.round((i * (points.length - 1)) / (max - 1))]);
+  }
+  return sampled;
+}
+
 export function buildPriceChartMarkdown(company: string, history: PriceHistory): string {
-  const points = history.points.slice(-MAX_CHART_POINTS);
+  const points = samplePricePoints(history.points);
   const labels = points.map((p) => p.date);
   const data = points.map((p) => p.close);
-  const title = `${history.ticker} close price — last ${points.length} trading days`;
+  const title = `${history.ticker} close price — ${points[0]?.date} to ${points.at(-1)?.date}`;
   const spec = JSON.stringify({
     type: 'line',
     title,
@@ -334,7 +350,7 @@ export function buildPriceChartMarkdown(company: string, history: PriceHistory):
   return (
     `\n\n\`\`\`chart\n${spec}\n\`\`\`\n\n` +
     `| Date | Close (USD) |\n| --- | --- |\n${tableRows}\n\n` +
-    `_Source: ${history.source} (fetched just now for ${company})._`
+    `_Source: ${history.source} for ${company}, fetched ${new Date(history.fetchedAt).toISOString().slice(0, 10)}; ${history.points.length} trading days${points.length < history.points.length ? `, chart shows ${points.length} sampled points spanning the full range` : ''}._`
   );
 }
 

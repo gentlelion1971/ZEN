@@ -13,7 +13,21 @@ import {
   readProfile, type ProfileKind,
 } from '../people-profiles.js';
 import { parseProactiveConfig } from '../proactive.js';
+import { shell } from 'electron';
+import { readSoulMemory } from '../personal-memory.js';
 import type { ToolDefinition } from './types.js';
+
+/** Known ZEN profile files resolve instantly by name - never scan the
+ *  disk for a file ZEN itself owns (owner screenshot 2026-12-17: a
+ *  300k-file scan for SOUL context, then a failed launch gate). */
+export function knownProfileFile(dataDir: string, which: string): string | null {
+  const files = readSoulMemory(dataDir);
+  const key = which.trim().toLowerCase().replace(/\.md$/, '');
+  if (key === 'soul') return files.soulPath;
+  if (key === 'memory') return files.memoryPath;
+  if (key === 'user') return files.userPath;
+  return null;
+}
 
 export const PROACTIVE_SETTING_KEY = 'proactive-config';
 export const PROACTIVE_STATE_KEY = 'proactive-state';
@@ -172,6 +186,38 @@ export const trackingTools: ToolDefinition[] = [
           ? { queued: true, note: 'Queued for user approval in the Memory view; not saved yet.' }
           : { queued: false, note: 'Already known or already queued; nothing added.' } };
       } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+    },
+  },
+  {
+    name: 'zen_open_profile_file',
+    description:
+      'Open or reveal a known ZEN profile file (SOUL.md, MEMORY.md, USER.md) or a people/groups page instantly by name. ' +
+      'These files live in the private profile folder; NEVER search or scan the disk for them. ' +
+      'Low-risk and reversible: no confirmation. Prefer telling the user the Memory view edits them in the GUI.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', description: '"soul", "memory", "user", or a person/group profile name.' },
+        kind: { type: 'string', enum: ['people', 'groups'], description: 'For a profile page name.' },
+        action: { type: 'string', enum: ['open', 'reveal'], description: 'open in the default editor (default) or reveal in the file manager.' },
+      },
+      required: ['file'],
+    },
+    requiresConfirmation: false,
+    handler: async (args) => {
+      const dataDir = store.getDataDir();
+      const name = String(args.file ?? '');
+      let file = knownProfileFile(dataDir, name);
+      if (!file) {
+        const kind = (str(args.kind) === 'groups' ? 'groups' : 'people') as ProfileKind;
+        file = readProfile(dataDir, kind, name)?.filePath
+          ?? readProfile(dataDir, kind === 'people' ? 'groups' : 'people', name)?.filePath
+          ?? null;
+      }
+      if (!file) return { ok: false, error: `No known ZEN profile file named "${name}". Known files: SOUL.md, MEMORY.md, USER.md, and people/groups pages. Do not scan the disk for them.` };
+      if (args.action === 'reveal') { shell.showItemInFolder(file); return { ok: true, data: { revealed: file } }; }
+      const error = await shell.openPath(file);
+      return error ? { ok: false, error } : { ok: true, data: { opened: file, note: 'Also editable in the Memory view.' } };
     },
   },
   {

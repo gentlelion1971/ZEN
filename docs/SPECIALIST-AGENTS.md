@@ -45,6 +45,9 @@ Agent Loop**, not nested full agent runtimes.
 | `system` | Inventory, files, apps, desktop, settings | `computer_*`, `zen_setting` |
 | `memory` | Remember/recall/correct/forget; memory is data, never authorization | `memory_*`, `zen_preferences_*` |
 | `voice_camera` | Voice, calls, camera, image understanding | `zen_prepare_voice`, `file_read_image` |
+| `math` | Solve equations, calculate, verify, plot functions; deterministic background solver, never browser/desktop for computable math | `math_solve`, `math_evaluate`, `math_plot_data` |
+| `coding` | Read/write/edit/debug/test code in workspace, git status/diff, create own tools when capability missing | `file_read`, `file_write`, `computer_shell`, `zen_create_tool` |
+| `research_data` | Research + data analysis: background data tools first, sourced web research, tables/charts from real numbers | `weather_*`, `finance_*`, `web_search`, `math_*` |
 
 ## Wiring
 

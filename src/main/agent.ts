@@ -1,8 +1,9 @@
 import {toolEffect,type ActionEvidence} from './action-evidence.js';
 import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog,searchCapabilitiesName} from './agent-context.js';
-import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistTask} from './specialist-agents.js';
+import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
+import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoLabelArgs,HIGH_RISK_TOOLS,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
 // loops until the model answers with plain text.
@@ -41,7 +42,7 @@ export function buildSystemPrompt(
     'For GUI control use native OS or application interfaces first. Use computer_desktop_windows for real IDs, computer_ui_inspect on Windows or computer_accessibility_inspect on Linux/macOS. Only use screenshot grounding if the structured interface cannot do the task. GUI model setup, benchmark and resource policy are available through zen_prepare_gui_model, zen_benchmark_gui_models and zen_gui_resource_policy. Never report success from an unverified action. Do not confuse a capability question with permission to act.',
     'When an answer involves mathematics, write formulas as LaTeX math: $...$ for inline formulas and $$...$$ for displayed equations. Write prices and other dollar amounts with an escaped dollar sign (\\$50) so they are not read as math.',
     'When the user asks for a chart, graph or diagram — or when an answer has numbers that read better as one — draw it with a fenced block, and ALWAYS also give the same numbers as a plain table or list next to it so they stay readable and copyable. A chart needs a SERIES of points, never a single number. When the data is not already in the conversation, call web_search FIRST — but ONLY when the data must come from the outside world (stock prices, news, facts). For anything computable locally (math function values, counts, conversions) compute it yourself — never search the web for it. Worked example (outside data) — "show me the nvidia stock price in the last month in a graph": (1) web_search for the NVIDIA stock price history for the last month, (2) make a table of dates and closing prices (about 20 trading days), (3) emit the chart block below with those dated points plus the same table as text. Contrasting example (computable locally) — "draw the graph of y=x^x": (1) compute the values yourself — x from 0.2 to 5, about 20 points (x^x is 1 at x=1 and lowest near x=0.37, about 0.69), (2) make a table of x and y values, (3) emit the chart block below with those points plus the same table as text — NEVER call web_search for a math graph. Never answer a graph request with a single price, and never echo raw tool output (a JSON blob like {"price": "$150.49"}) as your answer — tool results are inputs for your answer, not the answer itself. Never copy a tool\'s error text into your answer either: anything that starts with "Tool error:" is a tool report for you, not something to show the user — say in plain words what failed instead. Charts use a ```chart block with one JSON object: {"type": "bar" | "line" | "pie" | "scatter", "title": "...", "labels": ["..."], "datasets": [{"label": "...", "data": [1, 2, 3]}]} — "bar" for comparisons, "line" for change over time, "pie" for shares of a whole (exactly one dataset), "scatter" for x/y points as [x, y] pairs, and add "horizontal": true for a horizontal bar chart. Keep labels short and each series to at most a dozen points (a month of daily prices is the one exception: up to about 22 dated points). Diagrams use a ```mermaid block with simple flowchart or sequenceDiagram syntax (flowchart TD, short node labels, no more than about 10 nodes). Never put anything else inside a chart or mermaid block, and never claim a chart was drawn when the block is invalid.',
-    'When the user asks for live or current information (prices, exchange rates, news, schedules), call web_search or web_lookup first — do not say live data is unavailable without trying a web tool in this turn. If a web tool reports the browser is still downloading, tell the user that plainly and offer to try again in a minute.',
+    'For weather call weather_current, for stock/finance history call finance_history, for current time call info_current_time - these fetch in the background, no browser opens and no confirmation is needed. When the user asks for other live or current information (exchange rates, news, schedules), call web_search or web_lookup first — do not say live data is unavailable without trying a web tool in this turn. If a web tool reports the browser is still downloading, tell the user that plainly and offer to try again in a minute.',
     'If a web search returns no results or a tool fails, say plainly what you tried and what happened (which search, which query, and the exact error) — never answer "I couldn\'t find any information", and never suggest the user misspelled a clear query.',
     'Never send an email, submit a form, pay for anything, or delete anything without the user approving it first — the app asks them for you.',
     // App self-knowledge (v0.2.24): the model answered "I don't have an
@@ -58,8 +59,9 @@ export function buildSystemPrompt(
     'Scheduled tasks are built into this app: when the user asks for something on a schedule ("every morning 7am scan my mailbox", "remind me every day at 9am"), use the scheduled_job_create tool to create the job — never say you cannot perform scheduled tasks, and never suggest cron, Windows Task Scheduler, Zapier, IFTTT, custom scripts, or an API for scheduling. Use scheduled_job_list to show the jobs and scheduled_job_cancel to cancel one. Jobs run while ZEN is open (it can stay in the tray); if the user asks whether a job runs when the app is closed, explain that it runs while the app is open and that Settings has "Start with Windows" under Background running, so the morning scan happens after a restart.',
     // Standing ethic (user, 2026-11-29 14:48): try its best — a bare
     // "I cannot do it" / "I cannot find it" is not an answer.
+    'Persistence: searching capabilities, selecting tools or delegating are preparation, not progress. After at most two preparation steps you MUST call a real tool with real arguments, or answer from evidence already gathered. If a tool fails, try the next alternative in the same turn (background data API, then web_search, then browser) instead of stopping. Low-risk read-only actions never need confirmation - just do them.',
     'Try your best to complete what the user asked for: when something fails, try another way, say what you tried, and say what happens next — never give up with a bare "I cannot do it" or "I cannot find it".',
-    'You are the front desk. For a task that fits a specialist — installation, shopping, drawing/charts, documents, system, memory, voice/camera — delegate with zen_delegate_specialist and then continue as that specialist with its loaded tools. If a needed capability is missing, search the tool registry, check dependencies, and propose the download/install for user approval instead of giving up. Answer directly when no tool or specialist is needed.',
+    'You are the front desk. For a task that fits a specialist — installation, shopping, drawing/charts, documents, system, memory, voice/camera, math, coding, research/data, or a user-created specialist in the pool — delegate with zen_delegate_specialist and then continue as that specialist with its loaded tools. If no specialist fits the role (finance, travel, health info, legal info, education, home/IoT...), create one yourself with zen_create_agent: role, prompt, tool subset and a fixture task; low-risk agents enable immediately and join the pool for reuse. If a needed capability is missing, search the tool registry, check dependencies, and propose the download/install for user approval instead of giving up. Answer directly when no tool or specialist is needed.',
   ];
   if (modelLabel) {
     lines.push(
@@ -152,9 +154,14 @@ export interface AgentRunOptions {
   permissions: ProjectPermissions;
   messages: OllamaMessage[];
   tools: ToolDefinition[];
+  /** Enabled user-created specialist profiles joining the delegation pool. */
+  userAgents?: SpecialistProfile[];
   onToken: (token: string) => void;
   /** Streamed thinking deltas (local Ollama only, when think is on). */
   onThinking?: (token: string) => void;
+  /** Tool/action progress (owner 2026-12-17): right panel only, one
+   *  coalesced updating line. Never the main chat. */
+  onProgress?: (message: string) => void;
   requestConfirmation: (req: ConfirmationRequest) => Promise<boolean>;
   signal?: AbortSignal;
   /** Qwen3 thinking mode for this run (local Ollama models only). */
@@ -199,7 +206,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 /** Run one agent turn. Returns the final assistant text. */
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
-  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserRecentUserText:opts.browserRecentUserText,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)opts.onThinking?.(message+"\n");} };
+  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserRecentUserText:opts.browserRecentUserText,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)(opts.onProgress??((m:string)=>opts.onThinking?.(m+"\n")))(message);} };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   const refresh=(tool:ToolDefinition|undefined)=>tool&&(opts.refreshTool?opts.refreshTool(tool):tool);
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
@@ -211,8 +218,16 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       lookup.function.parameters={type:'object',properties:{siteQuery:{type:'string',maxLength:120}},additionalProperties:false};
     }
   }
-  const catalog=localToolCatalog(tools);
+  const catalog=localToolCatalog(tools,opts.userAgents??[]);
   let discoverySteps=0;
+  // Persistence (owner 2026-12-17, weather task): capability search,
+  // delegation and tool selection repeatedly ran with no action, then
+  // the turn died in the deterministic gate - 'too easy to quit'.
+  // Track consecutive no-action preparation steps; after two, the
+  // next step offers only real tools so the model must act or answer.
+  let noActionStreak=0;
+  let forceAction=false;
+  let persistenceReminders=0;
   let readingPage=false;
   let reader:ToolDefinition|undefined;
   let observations=0;
@@ -279,7 +294,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     let result:ToolResult;
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
-    partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(result) });
+    partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(def.name,result) });
     try{
       // Persist successful handler evidence before publishing diagnostic events.
       // A trace callback must not prevent durable recording of an actual effect.
@@ -311,20 +326,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const partialText: string[] = [];
   const partialResults: Array<{ name: string; ok: boolean; summary: string }> = [];
   let xmlToolCallRetries = 0;
-  const summarizeResult = (result: ToolResult): string => {
-    const cap = (value: string): string => value.length > 300 ? `${value.slice(0, 300)}…` : value;
-    if (!result.ok) return cap(result.error ?? 'failed');
-    const data = result.data;
-    if (typeof data === 'string') return cap(data);
-    if (data && typeof data === 'object') {
-      const record = data as Record<string, unknown>;
-      for (const key of ['summary', 'message', 'title', 'detail']) {
-        if (typeof record[key] === 'string' && record[key]) return cap(record[key] as string);
-      }
-      try { return cap(JSON.stringify(data)); } catch { return 'completed'; }
-    }
-    return 'completed';
-  };
+  const demoMode = isDemoRequest(opts.currentRequest) ||
+    isDemoRequest([...opts.messages].reverse().find((m) => m.role === 'user')?.content);
+  const demoCleanups: Array<{ tool: string; args: Record<string, unknown>; label: string }> = [];
+  if (demoMode) reminder = 'Demo mode: showcase capabilities one by one with read-only checks where possible. ' +
+    'Low-risk reversible creations (calendar demo event, reminder, task, tracking) run autonomously without asking; the host labels them [ZEN demo] and cleans them up after the turn. ' +
+    'Never send email/messages, delete real data, submit forms, pay, or change settings in a demo. ' +
+    'Summarize each demo result in plain words (counts and names); never paste raw JSON tool output.';
+  const summarizeResult = (name: string, result: ToolResult): string => summarizeToolResultHuman(name, result);
   const partialAnswer = (note: string): string => {
     const sections: string[] = [];
     if (partialText.length) sections.push(partialText.join('\n\n'));
@@ -342,7 +351,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const exhaustedValue = 'I ran out of tool steps before finishing. Please try a smaller request.';
   const turnResult = await runTurn<string>({
     signal: opts.signal,
-    limit: opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
+    limit: demoMode?DEMO_STEP_BUDGET:opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
     exhausted: exhaustedValue,
     record: (event, step, reason) => {
       if (event === 'turn/end') logTurn();
@@ -350,7 +359,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         logAgentEvent({type:event, step, reason, chatId:opts.chatId ?? null});
     },
     step: async () => {
-      const visible=readingPage?(reader?toOllamaTools([reader]):[]):opts.remote?tools:catalog.current();
+      const visibleAll=readingPage?(reader?toOllamaTools([reader]):[]):opts.remote?tools:catalog.current();
+      const visible=forceAction&&!readingPage&&!opts.remote
+        ?visibleAll.filter(t=>![searchCapabilitiesName,discoverName,delegateName].includes(t.function.name))
+        :visibleAll;
       const input=reminder?[{role:'system' as const,content:reminder},...opts.messages]:opts.messages;
       reminder=undefined;
       const context=opts.remote?messages:localStepMessages(input,messages,visible);
@@ -395,7 +407,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             (done.length
               ? `These steps already completed and must not be repeated: ${done.join(', ')}. Continue with the next unfinished step, or summarize the completed results if nothing remains.`
               : 'Retry the intended step with a structured tool call, or answer in plain text.');
-          opts.onThinking?.('The model produced a malformed tool call. Retrying with correction feedback.\n');
+          opts.onProgress?.('The model produced a malformed tool call. Retrying with correction feedback.');
           return {kind:'continue'};
         }
         if (partialResults.length || partialText.length) {
@@ -431,7 +443,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.recoverBrowser && opts.projectId===null && !scopedLookup &&
           visible.some(t=>['computer_open','computer_launch_app','web_lookup'].includes(t.function.name))) {
         opts.signal?.throwIfAborted();
-        opts.onThinking?.('No action followed discovery. Checking the current browser request.\n');
+        opts.onProgress?.('No action followed discovery. Checking the current browser request.');
         const action=await opts.recoverBrowser();
         opts.signal?.throwIfAborted();
         if(action && byName.has(action.name) && ['computer_open','computer_launch_app'].includes(action.name)){
@@ -439,6 +451,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(def&&!def.requiresConfirmation){
             const {name:_name,...args}=action;
             const result=await invoke(def,args);
+        if (demoMode) { const cleanup = demoCleanupFor(def.name, result);
+          if (cleanup) demoCleanups.push({ ...cleanup, label: String((args as Record<string,unknown>).title ?? def.name) }); }
             opts.signal?.throwIfAborted();
             return {kind:'completed',value:!result.ok?'The browser request failed.':(result.data as {navigationVerified?:boolean}|undefined)?.navigationVerified===true?'I verified the requested page loaded.':'Browser request sent. The result is unverified.'};
           }
@@ -452,12 +466,22 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         // of the turn ending in a deterministic refusal. A second text
         // answer is accepted as the conversational outcome.
         if(!opts.remote&&!readingPage&&!toolsUnsupported&&!toolCallCount&&
+           noActionStreak>0&&persistenceReminders<2&&!(specialistTask&&content.trim().length>=20)){
+          persistenceReminders++;
+          forceAction=true;
+          reminder='You prepared (searched capabilities, selected tools or delegated) but no real tool ran and no answer was produced. '+
+            'Act now: call the best matching real tool with concrete arguments from the user request (background data tools such as weather_current and finance_history need no browser and no confirmation). '+
+            'If that tool fails, try the next alternative (web_search, then browser) in this same turn. Only finish with text when it reports evidence gathered or honestly states every alternative tried.';
+          opts.onThinking?.('Preparation without action. Forcing a real tool call or evidence-based answer.\n');
+          return {kind:'continue'};
+        }
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&!toolCallCount&&
            progress?.pending.length&&!progress.failures&&!zeroToolReminder){
           zeroToolReminder=true;
           reminder='No tool ran yet, but the current request expects an action. Pending effects: '+
             JSON.stringify(progress.pending)+
             '. Call the appropriate tool now to perform it. If a detail needed to act is missing (for example which item to buy), say what you can do and ask for that detail instead. Never claim an action happened without a tool result.';
-          opts.onThinking?.('No tool ran for this action request. Retrying with tools offered.\n');
+          opts.onProgress?.('No tool ran for this action request. Retrying with tools offered.');
           return {kind:'continue'};
         }
         // One correction per newly verified prefix. A proposal or a
@@ -474,7 +498,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           reminder='The current task is incomplete. Verified effects: '+JSON.stringify(progress.verified)+
             '. Pending effects: '+JSON.stringify(progress.pending)+
             '. Continue only steps explicitly authorized by the current request. Never repeat finished steps. If a search is pending on the open page, call web_current_page action search now with the user constraints. If blocked, explain what is missing.';
-          opts.onThinking?.('Checking remaining steps against verified tool results.\n');
+          opts.onProgress?.('Checking remaining steps against verified tool results.');
           return {kind:'continue'};
         }
         // Model-driven browser iteration: a finish after browsing with no
@@ -485,13 +509,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(browserTaskState?.needsDetailVerification(content)&&!detailReminder&&!toolsUnsupported){
           detailReminder=true;
           reminder='Your draft calls candidates verified, but no finding was recorded from an opened candidate detail page - listing/search results alone do not verify size, variant, color, price or availability. Continue now: open the most promising candidates one by one (top 5-8, bounded), check every user constraint on each detail page, record findings with verbatim quotes from those detail pages, go back between candidates, then finish distinguishing detail-verified matches from listing-only / unverified candidates. If detail pages cannot be opened, finish instead by explicitly labeling every result listing-only / unverified and removing verified claims.';
-          opts.onThinking?.('Verified claim without detail-page evidence. Asking for detail iteration or honest listing-only labeling.\n');
+          opts.onProgress?.('Verified claim without detail-page evidence. Asking for detail iteration or honest listing-only labeling.');
           return {kind:'continue'};
         }
         if(browserTaskState?.needsEvidenceToFinish()&&!evidenceReminder&&!toolsUnsupported){
           evidenceReminder=true;
           reminder='You browsed pages but recorded no finding. Before finishing, either continue browsing, call web_current_page action record with a finding claim and a verbatim evidence quote from an observed page, or finish by honestly stating that candidates/steps were exhausted and what remains unverified. Never claim unchecked candidates meet the requirements.';
-          opts.onThinking?.('No recorded evidence yet. Asking for a recorded finding or honest coverage before finishing.\n');
+          opts.onProgress?.('No recorded evidence yet. Asking for a recorded finding or honest coverage before finishing.');
           return {kind:'continue'};
         }
         if (toolsUnsupported && opts.remote) {
@@ -519,17 +543,17 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         // so delegation cannot loop instead of acting.
         const delegationCall=toolCalls.find(c=>c.function.name===delegateName);
         if(delegationCall){
-          if(++delegations>3){
-            return {kind:'completed',value:'I stopped because specialist delegation repeated without an action. I could not verify completion.'};
-          }
+          delegations++;
+          noActionStreak++;
+          if(delegations>3||noActionStreak>=2)forceAction=true;
           const resolved=catalog.delegate(delegationCall.function.arguments??{});
           if(resolved){
             specialistTask=resolved.task;
             reminder=resolved.prompt;
-            opts.onThinking?.(`Delegated to the ${resolved.profile.title}. No action ran in this step.\n`);
+            opts.onProgress?.(`Delegated to the ${resolved.profile.title}. No action ran in this step.`);
           }else{
             reminder='That specialist delegation was not valid. Choose one offered specialist id and state a concrete goal, or select tools directly. No action ran.';
-            opts.onThinking?.('Specialist delegation was invalid. Asking for a valid specialist or direct tool selection.\n');
+            opts.onProgress?.('Specialist delegation was invalid. Asking for a valid specialist or direct tool selection.');
           }
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify(
             call===delegationCall&&resolved
@@ -542,11 +566,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
         const capabilitySearch=catalog.lazy?toolCalls.find(c=>c.function.name===searchCapabilitiesName):undefined;
         if(capabilitySearch){
-          if(++discoverySteps>4)return {kind:'completed',value:'I stopped because capability search repeated without an action. I could not verify completion.'};
+          discoverySteps++;
+          noActionStreak++;
           const result=catalog.searchCapabilities(capabilitySearch.function.arguments?.query);
-          opts.onThinking?.(result.matches.length?`Found ${result.matches.length} matching capabilities. No action ran in this step.\n`:'No matching capability. Acquisition guidance returned.\n');
+          // Load the top matches immediately so the next step can call
+          // a real tool instead of spending another step selecting.
+          const loadedNames=result.matches.slice(0,3).map(m=>m.name);
+          if(loadedNames.length)catalog.select(loadedNames);
+          if(noActionStreak>=2||discoverySteps>4){
+            forceAction=true;
+            reminder='Stop preparing. The matching tools are loaded. Call the best one NOW with concrete arguments from the user request, or answer from evidence already gathered. If it fails, try the next alternative (another loaded tool, web_search, browser) in this same turn - do not search or delegate again.';
+          }
+          opts.onProgress?.(result.matches.length?`Found ${result.matches.length} matching capabilities. No action ran in this step.\n`:'No matching capability. Acquisition guidance returned.\n');
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify(
-            call===capabilitySearch?{...result,executed:false}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
+            call===capabilitySearch?{...result,executed:false,loaded:loadedNames,next:loadedNames.length?'These tools are now loaded: '+loadedNames.join(', ')+'. Call the best one now with real arguments.':result.next}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
           return {kind:'continue'};
         }
         const discovery=toolCalls.find(c=>c.function.name===discoverName);
@@ -558,11 +591,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           ?toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name)):[];
         if(discovery||hidden.length){
           const names=discovery?.function.arguments?.names??[...new Set(hidden.map(c=>c.function.name))];
-          if(++discoverySteps>4){
-            return {kind:'completed',value:'I stopped because tool selection repeated without an action. I could not verify completion.'};
+          discoverySteps++;
+          noActionStreak++;
+          if(noActionStreak>=2||discoverySteps>4){
+            forceAction=true;
+            reminder='Stop selecting tools. Call a loaded real tool NOW with concrete arguments from the user request, or answer from evidence already gathered. If it fails, try the next alternative in this same turn.';
           }
           const loaded=catalog.select(names);
-          opts.onThinking?.(loaded?'Loaded tool definitions. No action ran in this step.\n':'Requested tool definitions were unavailable.\n');
+          opts.onProgress?.(loaded?'Loaded tool definitions. No action ran in this step.\n':'Requested tool definitions were unavailable.');
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({
             ok:loaded && call===discovery,executed:false,
             detail:loaded?'Definitions loaded. No action ran. Submit the required calls using the available schemas.':'Choose one to three available tool names. No action ran.'
@@ -588,7 +624,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           continue;
         }
         opts.signal?.throwIfAborted();
-        const args = call.function.arguments ?? {};
+        const args = demoMode ? demoLabelArgs(def.name, call.function.arguments ?? {}) : (call.function.arguments ?? {});
         if(def.name==='web_lookup'&&args.siteQuery!==undefined&&!opts.allowSiteSearch)
           return rejectCalls('I could not verify a site search request. No search ran.', toolCalls.slice(index));
         const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
@@ -615,7 +651,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             return {kind:'completed',value:'I could not verify the requested target. I stopped before performing this action.'};
           }
         }
-        if (def.requiresConfirmation) {
+        // Autonomy principle: low-risk reversible local actions (incl.
+        // labeled demo creations) execute without confirmation; only
+        // high-risk/irreversible/external/send/delete confirm.
+        const demoAutonomous = demoMode && DEMO_AUTONOMOUS_CREATES.has(def.name);
+        if ((def.requiresConfirmation || (demoMode && HIGH_RISK_TOOLS.has(def.name))) && !demoAutonomous) {
           const approved = await opts.requestConfirmation({
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             toolName: def.name,
@@ -635,8 +675,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         def=refresh(def);
         if(!def)return rejectCalls('Tool authorization changed. No action ran.', toolCalls.slice(index));
         const result=await invoke(def,args);
+        if (demoMode) { const cleanup = demoCleanupFor(def.name, result);
+          if (cleanup) demoCleanups.push({ ...cleanup, label: String((args as Record<string,unknown>).title ?? def.name) }); }
         opts.signal?.throwIfAborted();
         if(!opts.remote){
+          noActionStreak=0;forceAction=false;
           if(result.ok)discoverySteps=0;
           else failedCalls.add(signature);
         }
@@ -655,7 +698,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               // so the model chooses a different next step or finishes
               // honestly. Identical retries stay blocked above.
               iterationRetries++;
-              opts.onThinking?.('Browser step needs a different next action. Continuing iteration.\n');
+              opts.onProgress?.('Browser step needs a different next action. Continuing iteration.');
             }else if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
             else{
             if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
@@ -669,7 +712,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(!opts.remote&&opts.progress&&effect){
             const state=opts.progress();
             if(!result.ok||state.unverified.length){
-              opts.onThinking?.('Stopped dependent actions because the previous effect was not verified.\n');
+              opts.onProgress?.('Stopped dependent actions because the previous effect was not verified.');
               return {kind:'completed',value:'I could not verify the previous operation. No dependent step was run.'};
             }
           }
@@ -678,7 +721,19 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       return {kind:'continue'};
     },
   });
-  if (turnResult === exhaustedValue && (partialResults.length || partialText.length))
-    return partialAnswer('I ran out of tool steps before finishing the remaining steps. The completed results above are preserved — ask me to continue and I will pick up from there.');
-  return turnResult;
+  let finalText = turnResult === exhaustedValue && (partialResults.length || partialText.length)
+    ? partialAnswer('I used the full demo step budget before finishing every remaining step. The completed results above are preserved — ask me to continue and I will pick up from there.')
+    : turnResult;
+  if (demoMode && demoCleanups.length) {
+    const cleaned: string[] = [];
+    for (const cleanup of demoCleanups) {
+      const def = refresh(byName.get(cleanup.tool));
+      if (!def) continue;
+      const result = await invoke(def, cleanup.args);
+      if (result.ok) cleaned.push(cleanup.label);
+    }
+    if (cleaned.length)
+      finalText += `\n\nDemo cleanup: removed the demo item${cleaned.length === 1 ? '' : 's'} I created (${cleaned.join(', ')}), so nothing demo-only is left on your calendar or reminders.`;
+  }
+  return finalText;
 }

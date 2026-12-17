@@ -1028,7 +1028,7 @@ export interface SetupStatus {
 export async function runSetupSelfCheck(snapshot?: {ollama: OllamaStatus; voice: VoiceStatus}): Promise<SelfCheckReport> {
   const report = await runSelfCheck({
     ollama: async () => snapshot?.ollama ?? checkOllama(),
-    acceptableModels: ['qwen3.5:9b', 'qwen3:14b', 'qwen3:8b', 'qwen3:4b', 'qwen3:1.7b', 'qwen2.5:7b'],
+    acceptableModels: ['qwen3.5:9b', 'qwen3:14b', 'qwen3:8b', 'qwen3:4b', 'qwen3:1.7b', 'qwen2.5:7b', 'qwen3:0.6b', 'qwen2.5:1.5b', 'qwen2.5:0.5b'],
     voice: async () => snapshot?.voice ?? checkVoice(false),
     cameraBinding: probeCameraBinding,
     browser: () => probeManagedBrowser(),

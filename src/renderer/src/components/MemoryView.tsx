@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import type { ChatSummary, Memory, MemoryProposal, ProfilePage, ProfileProposal, Project } from '../../../preload/preload.js';
 
 // SOUL / MEMORY cards (local Markdown files the user owns) plus the
@@ -27,6 +28,10 @@ export default function MemoryView() {
   const [people, setPeople] = useState<ProfilePage[]>([]);
   const [groups, setGroups] = useState<ProfilePage[]>([]);
   const [profileProposals, setProfileProposals] = useState<ProfileProposal[]>([]);
+  const [saved, setSaved] = useState({ soul: '', memory: '', user: '' });
+  const [search, setSearch] = useState('');
+  const [editing, setEditing] = useState<{ kind: 'people' | 'groups'; name: string; content: string; savedContent: string } | null>(null);
+  const [newProfile, setNewProfile] = useState({ kind: 'people' as 'people' | 'groups', name: '' });
 
   const load = () => {
     // v0.2.32: a list IPC resolving null is an empty list, never a
@@ -41,6 +46,7 @@ export default function MemoryView() {
     window.agent.soulMemory.get().then((f) => {
       setSoul(f.soul); setMemoryMd(f.memory); setSoulPath(f.soulPath); setMemoryPath(f.memoryPath);
       setUserMd(f.user ?? ''); setUserPath(f.userPath ?? '');
+      setSaved({ soul: f.soul, memory: f.memory, user: f.user ?? '' });
     }).catch(() => undefined);
     window.agent.soulMemory.autoProposals().then((v) => setAutoProposals(v === true)).catch(() => undefined);
     window.agent.soulMemory.proposals().then((v) => setProposals(Array.isArray(v) ? v : [])).catch(() => undefined);
@@ -86,6 +92,7 @@ export default function MemoryView() {
     try {
       const files = await window.agent.soulMemory.save(which, which === 'soul' ? soul : which === 'user' ? userMd : memoryMd);
       setSoul(files.soul); setMemoryMd(files.memory); setUserMd(files.user ?? '');
+      setSaved({ soul: files.soul, memory: files.memory, user: files.user ?? '' });
       setStatus(which === 'soul' ? 'SOUL.md saved.' : which === 'user' ? 'USER.md saved.' : 'MEMORY.md saved.');
     } catch (e) {
       setStatus(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
@@ -115,6 +122,35 @@ export default function MemoryView() {
     } finally { setBusy(false); }
   };
 
+  // One editor for every profile file: edit, preview, save, discard.
+  // Save is host-validated (caps, atomic write, versioned backup).
+  const editor = (opts: {
+    title: string; path: string; value: string; savedValue: string; max: number;
+    onChange: (v: string) => void; onSave: () => void; saveLabel: string;
+    onOpenFile?: (action: 'open' | 'reveal') => void;
+  }) => {
+    const dirty = opts.value !== opts.savedValue;
+    const over = opts.value.length > opts.max;
+    return (
+      <div className="card">
+        <h3>{opts.title}{dirty ? ' — unsaved changes' : ''}</h3>
+        <p className="muted">{opts.path} · {opts.value.length}/{opts.max} characters{over ? ' — over the limit' : ''}</p>
+        <textarea aria-label={opts.title} rows={10} value={opts.value}
+          onChange={(e) => opts.onChange(e.target.value)} style={{ width: '100%' }} />
+        <details>
+          <summary>Preview</summary>
+          <div className="markdown-preview"><ReactMarkdown>{opts.value}</ReactMarkdown></div>
+        </details>
+        <button className="btn primary" disabled={busy || !dirty || over || !opts.value.trim()} onClick={opts.onSave}>{opts.saveLabel}</button>{' '}
+        <button className="btn" disabled={busy || !dirty} onClick={() => opts.onChange(opts.savedValue)}>Discard changes</button>
+        {opts.onOpenFile && <> {' '}
+          <button className="btn" onClick={() => opts.onOpenFile?.('open')}>Open file</button>{' '}
+          <button className="btn" onClick={() => opts.onOpenFile?.('reveal')}>Show in folder</button>
+        </>}
+      </div>
+    );
+  };
+
   const table = (items: Memory[], s: 'global' | 'project') => (
     <table>
       <thead><tr><th>Key</th><th>Value</th><th /></tr></thead>
@@ -133,23 +169,24 @@ export default function MemoryView() {
       <p className="muted">Your SOUL and MEMORY live as plain files on this computer only — never uploaded. Edit or delete anything here, or in any text editor.</p>
       {status && <p className="muted">{status}</p>}
       <div className="card">
-        <h3>SOUL — how ZEN should behave</h3>
-        <p className="muted">{soulPath}</p>
-        <textarea rows={8} value={soul} onChange={(e) => setSoul(e.target.value)} style={{ width: '100%' }} />
-        <button className="btn primary" disabled={busy} onClick={() => saveFile('soul')}>Save SOUL.md</button>
+        <h3>Search memory</h3>
+        <input aria-label="Search memory" value={search} onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search SOUL, MEMORY, USER, people and groups…" style={{ width: '100%' }} />
+        {search.trim() && (
+          <ul>
+            {[['SOUL.md', soul], ['MEMORY.md', memoryMd], ['USER.md', userMd],
+              ...[...people, ...groups].map((pg) => [`${pg.kind}/${pg.name}`, pg.content] as [string, string])]
+              .filter(([, content]) => content.toLowerCase().includes(search.trim().toLowerCase()))
+              .map(([label, content]) => {
+                const at = content.toLowerCase().indexOf(search.trim().toLowerCase());
+                return <li key={label}><strong>{label}</strong>: …{content.slice(Math.max(0, at - 40), at + 80).replace(/\n/g, ' ')}…</li>;
+              })}
+          </ul>
+        )}
       </div>
-      <div className="card">
-        <h3>MEMORY — curated long-term facts</h3>
-        <p className="muted">{memoryPath}</p>
-        <textarea rows={10} value={memoryMd} onChange={(e) => setMemoryMd(e.target.value)} style={{ width: '100%' }} />
-        <button className="btn primary" disabled={busy} onClick={() => saveFile('memory')}>Save MEMORY.md</button>
-      </div>
-      <div className="card">
-        <h3>USER — who you are</h3>
-        <p className="muted">{userPath}</p>
-        <textarea rows={8} value={userMd} onChange={(e) => setUserMd(e.target.value)} style={{ width: '100%' }} />
-        <button className="btn primary" disabled={busy} onClick={() => saveFile('user')}>Save USER.md</button>
-      </div>
+      {editor({ title: 'SOUL — how ZEN should behave', path: soulPath, value: soul, savedValue: saved.soul, max: 20000, onChange: setSoul, onSave: () => saveFile('soul'), saveLabel: 'Save SOUL.md', onOpenFile: (action) => window.agent.soulMemory.openFile('soul', action).catch((e) => setStatus(String(e))) })}
+      {editor({ title: 'MEMORY — curated long-term facts', path: memoryPath, value: memoryMd, savedValue: saved.memory, max: 50000, onChange: setMemoryMd, onSave: () => saveFile('memory'), saveLabel: 'Save MEMORY.md', onOpenFile: (action) => window.agent.soulMemory.openFile('memory', action).catch((e) => setStatus(String(e))) })}
+      {editor({ title: 'USER — who you are', path: userPath, value: userMd, savedValue: saved.user, max: 20000, onChange: setUserMd, onSave: () => saveFile('user'), saveLabel: 'Save USER.md', onOpenFile: (action) => window.agent.soulMemory.openFile('user', action).catch((e) => setStatus(String(e))) })}
       <div className="card">
         <h3>Proposed memories — your approval required</h3>
         <label className="muted">
@@ -186,16 +223,46 @@ export default function MemoryView() {
       <div className="card">
         <h3>People &amp; groups</h3>
         <p className="muted">One local Markdown page per person or group (profile/people, profile/groups) — never uploaded, never shared. Model-proposed facts need your approval below.</p>
-        {[...people, ...groups].length === 0 ? <p className="muted">No profiles yet.</p> : (
+        {[...people, ...groups].filter((pg) => !search.trim() || `${pg.name} ${pg.content}`.toLowerCase().includes(search.trim().toLowerCase())).length === 0 ? <p className="muted">No profiles yet.</p> : (
           <table><tbody>
-            {[...people, ...groups].map((page) => (
+            {[...people, ...groups].filter((pg) => !search.trim() || `${pg.name} ${pg.content}`.toLowerCase().includes(search.trim().toLowerCase())).map((page) => (
               <tr key={`${page.kind}:${page.slug}`}>
                 <td>{page.name}<div className="muted">{page.kind} · {page.filePath}</div></td>
-                <td><button className="btn danger" onClick={async () => { await window.agent.profiles.remove(page.kind, page.name); load(); }}>Delete</button></td>
+                <td>
+                  <button className="btn" onClick={() => setEditing({ kind: page.kind, name: page.name, content: page.content, savedContent: page.content })}>Edit</button>{' '}
+                  <button className="btn danger" onClick={async () => { await window.agent.profiles.remove(page.kind, page.name); if (editing?.name === page.name) setEditing(null); load(); }}>Delete</button>
+                </td>
               </tr>
             ))}
           </tbody></table>
         )}
+        <div className="field"><label>New profile</label>
+          <select value={newProfile.kind} onChange={(e) => setNewProfile({ ...newProfile, kind: e.target.value as 'people' | 'groups' })}>
+            <option value="people">Person</option><option value="groups">Group</option>
+          </select>{' '}
+          <input value={newProfile.name} onChange={(e) => setNewProfile({ ...newProfile, name: e.target.value })} placeholder="Name" />{' '}
+          <button className="btn" disabled={!newProfile.name.trim()} onClick={() => {
+            const content = '# ' + newProfile.name.trim() + '\n\n- \n';
+            setEditing({ kind: newProfile.kind, name: newProfile.name.trim(), content, savedContent: '' });
+            setNewProfile({ ...newProfile, name: '' });
+          }}>Create &amp; edit</button>
+        </div>
+        {editing && editor({
+          title: `${editing.kind === 'people' ? 'Person' : 'Group'}: ${editing.name}`,
+          path: `profile/${editing.kind}/`, value: editing.content, savedValue: editing.savedContent, max: 20000,
+          onChange: (v) => setEditing({ ...editing, content: v }),
+          onSave: async () => {
+            setBusy(true); setStatus('');
+            try {
+              const page = await window.agent.profiles.save(editing.kind, editing.name, editing.content);
+              setEditing({ kind: page.kind, name: page.name, content: page.content, savedContent: page.content });
+              setStatus(`${page.name} profile saved.`);
+              load();
+            } catch (e) { setStatus(`Could not save: ${e instanceof Error ? e.message : String(e)}`); }
+            finally { setBusy(false); }
+          },
+          saveLabel: 'Save profile',
+        })}
         {profileProposals.length > 0 && (
           <table><tbody>
             {profileProposals.map((proposal) => (

@@ -233,7 +233,6 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
    *  started in playSpeechAudio, stopped when the chunk ends or the
    *  queue is cancelled. */
   const amplitudeDriverRef = useRef<SpeechAmplitudeHandle | null>(null);
-  const [showThinking, setShowThinking] = useState(false);
   /** Q&A outline + activity trace panel (v0.2.24). `traces` holds the
    *  persisted per-turn traces for the viewed chat; `selectedTurnId`
    *  is the turn the panel shows (null = follow the latest turn, which
@@ -454,7 +453,6 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     });
     const offThinking = window.agent.agent.onThinking((id, token) => {
       setStreamState((prev) => appendChatThinking(prev, id, token));
-      if (id === chatIdRef.current) setShowThinking(true);
     });
     const offDone = window.agent.agent.onDone((id) => {
       // The message list reloads FIRST, then the streaming buffers clear:
@@ -821,7 +819,6 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     // follows the running turn until the user picks another one.
     setSelectedTurnId(null);
     setStreamState((prev) => startChatTurn(prev, id!));
-    setShowThinking(false);
     const receipt=await window.agent.chats.send(
       id,
       fullText,
@@ -1597,15 +1594,9 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
             )}
           </div>
         ))}
-        {thinkingText && (
-          <div className="msg assistant">
-            <div className="role">Thinking</div>
-            <button className="btn" onClick={() => setShowThinking((v) => !v)}>
-              {showThinking ? 'Hide thinking' : 'Show thinking'}
-            </button>
-            {showThinking && <div style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{thinkingText}</div>}
-          </div>
-        )}
+        {/* Thinking/action progress renders in the right panel only
+            (owner 2026-12-17); main chat keeps the compact task-state
+            bar below the messages. */}
         {streaming && (
           <div className="msg assistant">
             <div className="role">ZEN</div>
