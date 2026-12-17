@@ -32,14 +32,18 @@ export function mockProvider({coldMs = 30, firstTokenMs = 5, totalMs = 12} = {})
   return {
     name: 'mock',
     get calls() { return calls; },
-    async chat({model, prompt}) {
+    async chat({model, prompt, signal}) {
       calls++;
       const cold = !loaded.has(model);
       loaded.add(model);
       const start = performance.now();
-      await new Promise(r => setTimeout(r, cold ? coldMs : firstTokenMs));
+      const wait = delay => new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, delay);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, {once: true});
+      });
+      await wait(cold ? coldMs : firstTokenMs);
       const first = ms(start);
-      await new Promise(r => setTimeout(r, Math.max(0, totalMs - firstTokenMs)));
+      await wait(Math.max(0, totalMs - firstTokenMs));
       return {
         answer: prompt.includes('6 times 7') ? '42' : 'ok',
         cold, firstTokenMs: first, totalMs: ms(start),
@@ -63,12 +67,12 @@ export function ollamaProvider(model, request = fetch, base = 'http://127.0.0.1:
       const entry = (models ?? []).find(m => (m.name ?? m.model) === model);
       return entry?.size_vram ?? 0;
     },
-    async chat({prompt}) {
+    async chat({prompt, signal}) {
       calls++;
       const before = await this.vramBytes().catch(() => null);
       const start = performance.now();
       const res = await request(base + '/api/chat', {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(180000),
+        method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000),
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({model, stream: true, think: false, keep_alive: '5m',
           messages: [{role: 'user', content: prompt}],
@@ -121,16 +125,24 @@ function summarize(samples) {
   });
 }
 
-export async function benchmarkTurns({provider, model = 'mock', rounds = 5, turnTypes = TURN_TYPES} = {}) {
-  if (!provider || !Number.isInteger(rounds) || rounds < 1 || rounds > 50) {
-    throw Error('Supply a provider and 1-50 rounds.');
+export async function benchmarkTurns({provider, model = 'mock', rounds = 5, turnTypes = TURN_TYPES,
+  concurrency = 1, cancelProbe = false} = {}) {
+  if (!provider || !Number.isInteger(rounds) || rounds < 1 || rounds > 50 ||
+      !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+    throw Error('Supply a provider, 1-50 rounds and concurrency 1-8.');
   }
-  const samples = [];
-  for (let round = 0; round < rounds; round++) {
-    for (const turn of turnTypes) {
-      const callsBefore = provider.calls;
+  const jobs = [];
+  for (let round = 0; round < rounds; round++)
+    for (const turn of turnTypes) jobs.push({turn, round});
+  const samples = new Array(jobs.length);
+  let next = 0, active = 0, peakConcurrency = 0;
+  const worker = async () => {
+    while (next < jobs.length) {
+      const index = next++;
+      const {turn, round} = jobs[index];
       const sample = {kind: turn.kind, round, model, at: new Date().toISOString(),
         ramBefore: ramSample(), ok: false};
+      active++; peakConcurrency = Math.max(peakConcurrency, active);
       try {
         const result = await provider.chat({model, prompt: turn.prompt});
         Object.assign(sample, {cold: result.cold, firstTokenMs: result.firstTokenMs,
@@ -138,20 +150,40 @@ export async function benchmarkTurns({provider, model = 'mock', rounds = 5, turn
         sample.ok = turn.expect === null || result.answer?.trim() === turn.expect;
       } catch (error) {
         sample.error = error.name;
-      }
-      sample.modelCalls = provider.calls - callsBefore;
+      } finally { active--; }
+      sample.modelCalls = 1; // one chat attempt per sample; parallel-safe attribution
       sample.ramAfter = ramSample();
-      samples.push(sample);
+      samples[index] = sample;
     }
+  };
+  const wallStart = performance.now();
+  await Promise.all(Array.from({length: Math.min(concurrency, jobs.length)}, worker));
+  const wallMs = ms(wallStart);
+  let cancellation = null;
+  if (cancelProbe) {
+    // Abort an in-flight request, measure settlement, then prove the next
+    // request still succeeds (no wedged lease/queue after cancellation).
+    const controller = new AbortController();
+    const start = performance.now();
+    const pending = provider.chat({model, prompt: turnTypes[0].prompt, signal: controller.signal})
+      .then(() => 'completed', error => error.name);
+    setTimeout(() => controller.abort(), 2);
+    const outcome = await pending;
+    const settleMs = ms(start);
+    let recovered = false;
+    try { recovered = !!(await provider.chat({model, prompt: turnTypes[0].prompt})); } catch {}
+    cancellation = {outcome, settleMs, recovered, ok: outcome === 'AbortError' && recovered};
   }
-  return {provider: provider.name, model, rounds, generatedAt: new Date().toISOString(),
+  return {provider: provider.name, model, rounds, concurrency, peakConcurrency, wallMs,
+    cancellation, generatedAt: new Date().toISOString(),
     summary: summarize(samples), samples,
-    failures: samples.filter(s => !s.ok).length};
+    failures: samples.filter(s => !s.ok).length + (cancellation && !cancellation.ok ? 1 : 0)};
 }
 
 export function renderMarkdown(report) {
   const lines = [`# ZEN turn benchmark — ${report.provider}`, '',
-    `Generated ${report.generatedAt}; rounds ${report.rounds}; failures ${report.failures}.`, '',
+    `Generated ${report.generatedAt}; rounds ${report.rounds}; concurrency ${report.concurrency ?? 1} (peak ${report.peakConcurrency ?? 1}); wall ${report.wallMs ?? 'n/a'} ms; failures ${report.failures}.`, '',
+    ...(report.cancellation ? [`Cancellation probe: outcome ${report.cancellation.outcome}, settled in ${report.cancellation.settleMs} ms, recovered ${report.cancellation.recovered}.`, ''] : []),
     '| Group | Attempts | OK | Model calls | First-token p50/p95 ms | Total p50/p95 ms | Peak VRAM MiB |',
     '|---|---:|---:|---:|---:|---:|---:|'];
   for (const row of report.summary) {
@@ -172,7 +204,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const tag = value('--ollama');
     const provider = tag ? ollamaProvider(tag) : mockProvider();
     const report = await benchmarkTurns({provider, model: tag ?? 'mock',
-      rounds: Number(value('--rounds') ?? 5)});
+      rounds: Number(value('--rounds') ?? 5), concurrency: Number(value('--concurrency') ?? 1),
+      cancelProbe: args.includes('--cancel-probe')});
     const out = value('--out') ?? 'benchmark-turns-report.json';
     writeFileSync(out, JSON.stringify(report, null, 2));
     writeFileSync(out.replace(/\.json$/, '') + '.md', renderMarkdown(report));
@@ -181,7 +214,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (report.failures) process.exitCode = 1;
   } catch (error) {
     console.error(`Benchmark failed: ${error.message}`);
-    console.error('Usage: node scripts/benchmark-turns.mjs [--ollama <installed-local-tag>] [--rounds 1-50] [--out report.json]');
+    console.error('Usage: node scripts/benchmark-turns.mjs [--ollama <installed-local-tag>] [--rounds 1-50] [--concurrency 1-8] [--cancel-probe] [--out report.json]');
     process.exitCode = 2;
   }
 }
