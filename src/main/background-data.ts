@@ -59,7 +59,7 @@ export async function geocodePlace(place: string, fetchJson: FetchJson = default
   const zip = query.match(/\b(\d{5})(?:-\d{4})?\b/)?.[1];
   if (zip) {
     try {
-      const data = await fetchJson(`https://api.zippopotam.us/us/${zip}`) as {
+      const data = await fetchJson(`${process.env.ZEN_ZIPPOPOTAM_BASE || 'https://api.zippopotam.us'}/us/${zip}`) as {
         places?: Array<Record<string, unknown>>;
       };
       const hit = data.places?.[0];
@@ -73,7 +73,7 @@ export async function geocodePlace(place: string, fetchJson: FetchJson = default
       }
     } catch { /* fall through to name geocoding */ }
   }
-  const url = 'https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name='
+  const url = (process.env.ZEN_OPEN_METEO_GEO_BASE || 'https://geocoding-api.open-meteo.com') + '/v1/search?count=5&language=en&format=json&name='
     + encodeURIComponent(query);
   const data = await fetchJson(url) as { results?: Array<Record<string, unknown>> };
   const hit = data.results?.[0];
@@ -89,7 +89,7 @@ export async function geocodePlace(place: string, fetchJson: FetchJson = default
 
 export async function fetchWeather(place: string, fetchJson: FetchJson = defaultFetchJson): Promise<WeatherResult> {
   const geo = await geocodePlace(place, fetchJson);
-  const url = 'https://api.open-meteo.com/v1/forecast'
+  const url = (process.env.ZEN_OPEN_METEO_BASE || 'https://api.open-meteo.com') + '/v1/forecast'
     + `?latitude=${geo.latitude}&longitude=${geo.longitude}`
     + '&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m'
     + '&hourly=temperature_2m,precipitation_probability'

@@ -38,6 +38,12 @@ const mock = http.createServer((req, res) => {
       const ts = Array.from({ length: 126 }, (_, i) => Math.floor(Date.UTC(2026, 5, 17) / 1000) + i * 86400);
       return send({ chart: { result: [{ timestamp: ts, indicators: { quote: [{ close: ts.map((_, i) => 100 + i) }] } }] } });
     }
+    if (req.url.startsWith('/us/')) return send({ places: [{ 'place name': 'Merion Station', 'state abbreviation': 'PA', latitude: '40.0', longitude: '-75.25' }] });
+    if (req.url.startsWith('/v1/search')) return send({ results: [{ name: 'Merion Station', admin1: 'Pennsylvania', country_code: 'US', latitude: 40.0, longitude: -75.25, timezone: 'America/New_York' }] });
+    if (req.url.startsWith('/v1/forecast')) return send({ timezone: 'America/New_York',
+      current: { time: '2026-12-17T17:00', temperature_2m: 39.3, apparent_temperature: 34, relative_humidity_2m: 55, precipitation: 0, weather_code: 2, wind_speed_10m: 6 },
+      daily: { weather_code: [2], temperature_2m_max: [44], temperature_2m_min: [31], precipitation_probability_max: [10] },
+      hourly: { time: ['2026-12-17T17:00'], temperature_2m: [39.3], precipitation_probability: [10] } });
     if (req.url === '/api/tags') return send({ models: [{ name: 'qwen3.5:9b', model: 'qwen3.5:9b', size: 1, details: {} }] });
     if (req.url === '/api/ps') return send({ models: [{ name: 'qwen3.5:9b', model: 'qwen3.5:9b', size_vram: 1 }] });
     if (req.url === '/api/pull') return send('{"status":"success"}\n', 'application/x-ndjson');
@@ -60,12 +66,13 @@ const mock = http.createServer((req, res) => {
       } catch {}
       let content; let toolCalls;
       const toolResult = msgs.filter(m=>m.role==='tool').slice(-1)[0];
-      if (!parsed.format && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
+      if (!parsed.format && !/try all of them/i.test(text) && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
         content = /chart/i.test(toolResult.content)
           ? 'NVDA trend from background data:\n\n```chart\n{"type":"line","title":"NVDA close","labels":["2026-06","2026-09","2026-12"],"datasets":[{"label":"NVDA close ($)","data":[100,110,121]}]}\n```\n\n| Date | Close |\n|---|---|\n| 2026-12 | $121 |'
           : 'Weather in Merion Station, PA 19066: ' + (String(toolResult.content).match(/"temperatureF":([0-9.]+)/)?.[1] ?? '?') + '°F right now (background data, no browser).';
       } else if (!parsed.format && /weather/i.test(text) && (parsed.tools||[]).some(t=>t.function?.name==='weather_current')) {
-        toolCalls = [{ function: { name: 'weather_current', arguments: { place: '19066' } } }]; content = '';
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        toolCalls = [{ function: { name: 'weather_current', arguments: { place: /error|failed/i.test(toolResults) ? 'Merion Station, PA' : '19066' } } }]; content = '';
       } else if (!parsed.format && /weather/i.test(text) && (parsed.tools||[]).some(t=>t.function?.name==='zen_search_capabilities')) {
         toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'current weather forecast for a ZIP code' } } }]; content = '';
       } else if (!parsed.format && /nvidia|nvda|stock/i.test(text) && (parsed.tools||[]).some(t=>t.function?.name==='finance_history')) {
@@ -75,6 +82,41 @@ const mock = http.createServer((req, res) => {
         content = JSON.stringify({ kind, effort: 'small', intent: 'question', contextScope: 'standalone', continuation: false, requiredEffects: [], goal: 'answer' });
       } else if (/root of|x\^3/i.test(text)) {
         content = 'x^3+x^2-x-1 = (x-1)(x+1)^2, so the roots are x = 1 and x = -1 (multiplicity 2).';
+      } else if (!parsed.format && /create a demo Calendar/i.test(text)) {
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        const when = new Date(Date.now()+86400000).toISOString();
+        if (/remindAt|reminder/i.test(toolResults) && /startAt|calendar/i.test(toolResults))
+          content = 'Created a demo calendar event and a demo reminder with calendar_add/reminder_add (labeled, cleaned up after the turn). No document was created.';
+        else if (names.includes('calendar_add') && !/startAt/.test(toolResults)) {
+          toolCalls = [{ function: { name: 'calendar_add', arguments: { title: 'demo event', startAt: when } } }]; content = '';
+        } else if (names.includes('reminder_add')) {
+          toolCalls = [{ function: { name: 'reminder_add', arguments: { title: 'demo reminder', remindAt: when } } }]; content = '';
+        } else if (names.includes('zen_search_capabilities')) {
+          toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'create calendar event and reminder' } } }]; content = '';
+        } else content = 'Calendar tools unavailable in mock.';
+      } else if (!parsed.format && /status of my disks/i.test(text)) {
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        if (/lsblk|SIZE|totalRAM|disks/i.test(toolResults) && !/matching capabilities/i.test(toolResults.slice(-400)))
+          content = 'Disk and RAM status from real inventory:\n\n```chart\n{"type":"bar","title":"Disk/RAM","labels":["Disk used","RAM used"],"datasets":[{"label":"GB","data":[120,9]}]}\n```';
+        else if (names.includes('computer_inventory')) {
+          toolCalls = [{ function: { name: 'computer_inventory', arguments: { category: 'disks' } } }]; content = '';
+        } else if (names.includes('zen_search_capabilities')) {
+          toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'computer disk RAM inventory status' } } }]; content = '';
+        } else content = 'Inventory unavailable in mock.';
+      } else if (!parsed.format && /try all of them one by one/i.test(text)) {
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        if (/temperatureF/.test(toolResults))
+          content = 'Demo one by one: weather checked in the background, current time checked, calendar/reminder and finance capabilities are next in the same demo. No gate failure.';
+        else if (names.includes('weather_current')) {
+          const retry = /error|failed/i.test(toolResults);
+          toolCalls = [{ function: { name: 'weather_current', arguments: { place: retry ? 'Merion Station, PA' : '19066' } } }]; content = '';
+          if (retry && /Merion/.test(JSON.stringify(msgs))) content = 'Demo one by one: weather lookup tried twice in the background and the API did not return data; time/calendar/finance capabilities remain. No gate failure.', toolCalls = undefined;
+        } else if (names.includes('zen_search_capabilities')) {
+          toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'current weather and time background data' } } }]; content = '';
+        } else content = 'Demo tools unavailable in mock.';
       } else if (/demo/i.test(text)) {
         content = 'Demo: email (1 account connected), calendar (demo event created, labeled, then cleaned up), reminders (demo reminder created and completed). No confirmation was needed for these low-risk reversible steps, and no raw JSON is shown.';
       } else if (/write a function/i.test(text)) {
@@ -126,7 +168,7 @@ await new Promise((r) => mock.listen(mockPort, '127.0.0.1', r));
 // ---- Launch packaged app ----
 const logFd = fs.openSync(path.join(tmp, 'app.log'), 'w');
 const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x900x24', appPath, '--no-sandbox', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`],
-  { detached: true, stdio: ['ignore', logFd, logFd], env: { ...process.env, HOME: tmp, OLLAMA_HOST: `127.0.0.1:${mockPort}`, ZEN_PRICE_HISTORY_YAHOO_BASE: `http://127.0.0.1:${mockPort}` } });
+  { detached: true, stdio: ['ignore', logFd, logFd], env: { ...process.env, HOME: tmp, OLLAMA_HOST: `127.0.0.1:${mockPort}`, ZEN_PRICE_HISTORY_YAHOO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_ZIPPOPOTAM_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_GEO_BASE: `http://127.0.0.1:${mockPort}` } });
 let page = null;
 for (let i = 0; i < 40 && !page; i++) {
   try { const t = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json(); page = t.find((x) => x.type === 'page'); } catch {}
@@ -220,6 +262,21 @@ try {
   await shot('07b-demo');
   const demoText = await bodyText();
   check('demo: readable summary, no raw JSON dump', demoOk && !/\{"id":|imap\./.test(demoText));
+  // Owner evening screenshots (Direct Loop default): exact phrases must
+  // finish via LLM-owned tools, never deterministic-gate Failed.
+  for (const [label, prompt, expect] of [
+    ['try-all', 'try all of them one by one', /Demo one by one/],
+    ['demo-calendar', 'create a demo Calendar events and reminders', /demo calendar event and a demo reminder/],
+    ['disk-ram', 'show the status of my disks and ram with graph', /Disk and RAM status/],
+  ]) {
+    await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+      setter.call(t,${JSON.stringify(prompt)}); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+    await clickText('Send', true);
+    const ok = await waitFor(label, async () => expect.test(await bodyText()), 90000);
+    await shot('07e-' + label);
+    const tail = (await bodyText()).slice(-600);
+    check(`direct loop ${label}: LLM-owned finish, no gate Failed`, ok && !/I could not verify the whole task|No successful call for/.test(tail), tail.replace(/\n/g, ' '));
+  }
   // Math: direct answer, never computer/gate failure
   await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
     setter.call(t,'what is root of x^3+x^2-x-1=0?'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);

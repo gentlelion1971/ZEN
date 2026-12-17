@@ -12,7 +12,8 @@ export function isDemoRequest(text: string | undefined): boolean {
   if (!text) return false;
   return /\b(demo|demonstrate|showcase)\b/i.test(text) ||
     /(list|show).{0,60}(things|skills|capabilities).{0,80}(one by one|demo)/i.test(text) ||
-    /one by one/i.test(text) && /(skill|capabilit|thing)/i.test(text);
+    /one by one/i.test(text) && /(skill|capabilit|thing|try|all of them)/i.test(text) ||
+    /\btry (all|them all|each)\b/i.test(text);
 }
 
 /** Creations that are low-risk and reversible: autonomous in demo mode,

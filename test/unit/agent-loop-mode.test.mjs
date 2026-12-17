@@ -25,9 +25,10 @@ const baseFacts = {
   previousTaskActive: false, resultValidatorOn: false, textLength: 40,
 };
 
-test('flag: default off, env wins, planner value is rollback', () => {
-  assert.equal(agentLoopDirectEnabled({}, undefined), false);
-  assert.equal(agentLoopDirectEnabled({}, ''), false);
+test('flag: direct loop default on, env wins, planner value is rollback', () => {
+  assert.equal(agentLoopDirectEnabled({}, undefined), true);
+  assert.equal(agentLoopDirectEnabled({}, ''), true);
+  assert.equal(agentLoopDirectEnabled({}, 'planner'), false);
   assert.equal(agentLoopDirectEnabled({ ZEN_AGENT_LOOP: 'direct' }, undefined), true);
   assert.equal(agentLoopDirectEnabled({}, 'direct'), true);
   assert.equal(agentLoopDirectEnabled({ ZEN_AGENT_LOOP: 'planner' }, 'direct'), false);
@@ -38,8 +39,7 @@ test('eligibility is structural: planner-retained classes stay planner', () => {
   assert.equal(directLoopEligible(baseFacts), true);
   for (const patch of [
     { enabled: false }, { sourceLocal: false }, { projectChat: true },
-    { remote: true }, { localModel: false }, { hasCurrentAttachment: true },
-    { hasPriorAttachment: true }, { previousTaskActive: true },
+    { remote: true }, { localModel: false },
     { resultValidatorOn: true }, { textLength: 0 },
     { textLength: DIRECT_LOOP_MAX_TEXT + 1 },
   ]) assert.equal(directLoopEligible({ ...baseFacts, ...patch }), false, JSON.stringify(patch));
@@ -47,7 +47,7 @@ test('eligibility is structural: planner-retained classes stay planner', () => {
 
 test('direct plan keeps tools available and bounded recent context', () => {
   const plan = directLoopPlan('qwen3.5:9b');
-  assert.equal(plan.kind, 'chat'); // desktop/image tools stay planner-gated
+  assert.equal(plan.kind, 'chat'); // container only; directLoop tool filters open the pool
   assert.equal(plan.intent, 'uncertain'); // not question: tools are not stripped
   assert.equal(plan.contextScope, 'recent');
   assert.equal(plan.plannerModel, 'qwen3.5:9b');
@@ -146,6 +146,29 @@ test('translation instruction at end: long source stays planner, short goes dire
   assert.equal(calls.length, 1);
 });
 
+test('direct zero-tool false claim gets one bounded correction, then stands for the gate', async () => {
+  const calls = [];
+  const answer = await withFetch([
+    { content: 'I typed the requested text successfully.' },
+    { content: 'I typed the requested text successfully.' },
+  ], calls, () => turn('Type the text sample into the test editor.'));
+  assert.equal(calls.length, 2, 'claim plus one correction, no planner call');
+  assert.ok(calls.every(c => c.format === undefined));
+  assert.match(JSON.stringify(calls[1].messages), /No tool ran yet/);
+  assert.equal(answer, 'I typed the requested text successfully.',
+    'loop returns the repeated claim; main suppresses it with no tool receipt');
+});
+
+test('direct honest answer after correction is accepted without a tool', async () => {
+  const calls = [];
+  const answer = await withFetch([
+    { content: 'I typed the requested text successfully.' },
+    { content: 'I cannot type into that editor because no window is selected. Which editor should I use?' },
+  ], calls, () => turn('Type the text sample into the test editor.'));
+  assert.equal(calls.length, 2);
+  assert.match(answer, /cannot type/);
+});
+
 test('wrong tool name is an honest failure, never false completion', async () => {
   const calls = [];
   const answer = await withFetch([
@@ -196,8 +219,12 @@ test('shadow: current upload matches planner identity despite identical filename
   for (const plan of [legacy,direct])
     assert.deepEqual(resolveExecutionSources(plan,registry).map(e=>e.id),['attachment:now:new.txt']);
   assert.equal(calls.length,2);
-  for (const attachments of [[upload('x'),upload('y')],[{...upload('x'),kind:'image'}], [upload('')]])
-    assert.equal(directLoopCandidate(facts,'fixture',buildContentRegistry(history,row('now',text,attachments),text)),undefined);
+  assert.equal(directLoopCandidate(facts,'fixture',
+    buildContentRegistry(history,row('now',text,[{...upload('x'),kind:'image'}]),text)),undefined,
+    'current image keeps vision/planner fallback');
+  assert.ok(directLoopCandidate(facts,'fixture',
+    buildContentRegistry(history,row('now',text,[upload('x'),upload('y')]),text)),
+    'multiple documents are model-owned context, not a planner reason');
   assert.equal(directLoopCandidate({...facts,enabled:false},'fixture',registry),undefined);
 });
 
@@ -210,10 +237,8 @@ test('shadow: continuation requires a bound request and offered source, preserve
   const registry = buildContentRegistry(history,current,text,previous);
   const facts = {...baseFacts,textLength:text.length,hasPriorAttachment:true,previousTaskActive:true};
   const candidate = (id,task=previous)=>directLoopCandidate(facts,'fixture',registry,task,id);
-  for (const id of [undefined,'first','now']) assert.equal(candidate(id),undefined);
-  assert.equal(candidate('old',{...previous,kind:'web'}),undefined);
-  assert.equal(candidate('old',{...previous,sourceIds:['missing']}),undefined);
-  const plan = candidate('old');
+  const plan = candidate(undefined);
+  assert.ok(plan, 'active previous task is offered as context; model decides continuation');
   assert.equal(plan.contextScope,'task');
   const calls = [];
   const legacy = await withFetch([
@@ -229,8 +254,6 @@ test('shadow: continuation requires a bound request and offered source, preserve
   assert.deepEqual(next.requestIds,['old','now']);
   assert.deepEqual(next.sourceIds,previous.sourceIds);
   assert.deepEqual(next.ledger,previous.ledger);
-  registry.offered = registry.offered.filter(e=>e.type==='text');
-  assert.equal(candidate('old'),undefined);
 });
 
 const proposal = {function:{name:'read_fixture',arguments:{}}};
@@ -298,9 +321,29 @@ test('production composition: directPlan precedence, candidate intact, planner f
   assert.equal(chooseDirectLoopPlan(undefined, {...facts, enabled:false},
     'fixture', registry), undefined, 'flag off falls back to planner');
   const previous = {kind:'chat', status:'stopped', goal:'old', requestIds:['old'], sourceIds:[]};
-  assert.equal(chooseDirectLoopPlan(undefined,
+  const continued = chooseDirectLoopPlan(undefined,
     {...baseFacts, textLength:5, previousTaskActive:true}, 'fixture',
     buildContentRegistry([row('old','hello')], row('now','again'), 'again'),
-    previous, undefined), undefined,
-    'active task without explicit continuation falls back, never inferred');
+    previous, undefined);
+  assert.equal(continued.contextScope, 'task',
+    'previous task offered as context; the model creates/decides the task');
+});
+
+test('owner screenshots: finance chart auto-appended, demo try-all recognized', async () => {
+  const finance = {
+    name: 'finance_price_history', description: 'stock history',
+    parameters: { type: 'object', properties: { symbol: { type: 'string' } } },
+    requiresConfirmation: false,
+    handler: async () => ({ ok: true, data: { symbol: 'NVDA',
+      chartMarkdown: '```chart\n{"type":"line","data":{"labels":["2026-06-01"],"datasets":[{"data":[100]}]}}\n```' } }),
+  };
+  const calls = [];
+  const answer = await withFetch([
+    { toolCalls: [{ function: { name: 'finance_price_history', arguments: { symbol: 'NVDA' } } }] },
+    { content: 'NVDA trend summary from the fetched data.' },
+  ], calls, () => turn('show me nvidia stock price last 6 months draw graph trend', [finance]));
+  assert.match(answer, /```chart/, 'successful fetch always shows its graph');
+  const { isDemoRequest } = await import('../../dist/main/demo-mode.js');
+  assert.equal(isDemoRequest('try all of them one by one'), true);
+  assert.equal(isDemoRequest('create a demo Calendar events and reminders'), true);
 });

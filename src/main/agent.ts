@@ -1,4 +1,4 @@
-import {toolEffect,type ActionEvidence} from './action-evidence.js';
+import {falseCompletionClaim,toolEffect,type ActionEvidence} from './action-evidence.js';
 import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog,searchCapabilitiesName} from './agent-context.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
@@ -230,7 +230,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let zeroToolReminder=false;
   let searchBindingRetries=0;
   let iterationRetries=0;
-  let evidenceReminder=false;let detailReminder=false;
+  let evidenceReminder=false;let detailReminder=false;let repeatReminders=0;
   let reminder:string|undefined;
   // Active specialist delegation (profile inside this same loop, not a
   // nested runtime). Receipts are host-recorded tool outcomes.
@@ -285,6 +285,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
     partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(def.name,result) });
+    const chartBlock=(result.data as {chartMarkdown?:unknown}|undefined)?.chartMarkdown;
+    if(result.ok&&typeof chartBlock==='string'&&chartBlock.includes('```chart')&&!chartBlocks.includes(chartBlock))chartBlocks.push(chartBlock);
     try{
       // Persist successful handler evidence before publishing diagnostic events.
       // A trace callback must not prevent durable recording of an actual effect.
@@ -315,6 +317,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   // later failure returns what was actually completed, in plain words.
   const partialText: string[] = [];
   const partialResults: Array<{ name: string; ok: boolean; summary: string }> = [];
+  // Host-built chart blocks returned by data tools (finance): appended
+  // to the final answer if the model did not include them, so a
+  // successful fetch always shows its graph (owner NVIDIA chart,
+  // 2026-12-17: fetch succeeded, final was partial text, no chart).
+  const chartBlocks: string[] = [];
   let xmlToolCallRetries = 0;
   const demoMode = isDemoRequest(opts.currentRequest) ||
     isDemoRequest([...opts.messages].reverse().find((m) => m.role === 'user')?.content);
@@ -468,11 +475,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onThinking?.('Preparation without action. Forcing a real tool call or evidence-based answer.\n');
           return {kind:'continue'};
         }
+        // Direct-loop turns declare no pending effects, so a zero-tool
+        // completion claim is the other trigger for the same one bounded
+        // correction: perform it with a real tool, or answer honestly.
         if(!opts.remote&&!readingPage&&!toolsUnsupported&&!toolCallCount&&
-           progress?.pending.length&&!progress.failures&&!zeroToolReminder){
+           (progress?.pending.length||falseCompletionClaim(content))&&!progress?.failures&&!zeroToolReminder){
           zeroToolReminder=true;
           reminder='No tool ran yet, but the current request expects an action. Pending effects: '+
-            JSON.stringify(progress.pending)+
+            JSON.stringify(progress?.pending??[])+
             '. Call the appropriate tool now to perform it. If a detail needed to act is missing (for example which item to buy), say what you can do and ask for that detail instead. Never claim an action happened without a tool result.';
           opts.onProgress?.('No tool ran for this action request. Retrying with tools offered.');
           return {kind:'continue'};
@@ -484,13 +494,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         // (web_current_page search), not end as "website loaded".
         if(!opts.remote&&!toolsUnsupported&&progress?.pending.length&&
            (!readingPage||progress.pending.includes('search'))&&
-           !progress.failures&&!progress.unverified.length&&progress.verified.length>0&&
-           progress.verified.length>lastRecovery&&recoveryCount<2){
+           (progress.calls>0||progress.verified.length>0)&&
+           recoveryCount<2&&progress.verified.length>=lastRecovery){
           lastRecovery=progress.verified.length;
           recoveryCount++;
-          reminder='The current task is incomplete. Verified effects: '+JSON.stringify(progress.verified)+
-            '. Pending effects: '+JSON.stringify(progress.pending)+
-            '. Continue only steps explicitly authorized by the current request. Never repeat finished steps. If a search is pending on the open page, call web_current_page action search now with the user constraints. If blocked, explain what is missing.';
+          reminder='Tools already ran this turn. Planner-declared pending effects: '+JSON.stringify(progress.pending)+
+            '. You own completion: if a pending effect is something the user explicitly asked for and it has not happened, do it now; otherwise finish by summarizing the evidence gathered (include any chart block a tool returned). Never repeat finished steps. If a search is pending on the open page, call web_current_page action search now with the user constraints.';
           opts.onProgress?.('Checking remaining steps against verified tool results.');
           return {kind:'continue'};
         }
@@ -631,12 +640,26 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         // state (identical action on the same page returns correctable
         // feedback), so the generic repeat stops do not apply to it.
         if(!opts.remote&&effect&&def.name!=='web_current_page'&&completedCalls.has(signature)){
+          // Repeat of a completed effect: correction feedback, not a
+          // terminal stop - the model owns completion and can move on.
+          if(repeatReminders<2){repeatReminders++;
+            reminder='That exact action already completed this turn; do not repeat it. Continue with the next unfinished step, or finish summarizing the evidence gathered.';
+            for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({ok:false,executed:false,detail:'Already completed; not repeated.'})});
+            return {kind:'continue'};}
           return rejectCalls('Stopped before repeating a completed operation.', toolCalls.slice(index));
         }
         if(readingPage&&def.name==='web_current_page'&&['compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return rejectCalls('The same page action was repeated without a new observation. I stopped.', toolCalls.slice(index));
-        if(!opts.remote && def.name!=='web_current_page' && failedCalls.has(signature))
+        if(!opts.remote && def.name!=='web_current_page' && failedCalls.has(signature)){
+          // Identical retry of a failed action (GUI weather flow): hand
+          // correction feedback so the model tries an alternative or
+          // different arguments instead of the turn dying here.
+          if(repeatReminders<2){repeatReminders++;
+            reminder='That exact action already failed this turn; repeating it unchanged will not help. Try the next alternative now (different tool, different arguments, web_search, then browser), or finish honestly stating what you tried.';
+            for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({ok:false,executed:false,detail:'Same action already failed; choose an alternative.'})});
+            return {kind:'continue'};}
           return rejectCalls('The same action already failed. I stopped before repeating it.', toolCalls.slice(index));
+        }
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
           try{parseNativeAction({...args,name:def.name},opts.currentRequest??'');}
           catch{
@@ -715,8 +738,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     },
   });
   let finalText = turnResult === exhaustedValue && (partialResults.length || partialText.length)
-    ? partialAnswer('I used the full demo step budget before finishing every remaining step. The completed results above are preserved — ask me to continue and I will pick up from there.')
+    ? partialAnswer('I used the full step budget before finishing every remaining step. The completed results above are preserved — ask me to continue and I will pick up from there.')
     : turnResult;
+  for (const block of chartBlocks) {
+    if (!finalText.includes('```chart')) finalText = `${finalText.trim()}\n\n${block}`;
+  }
   if (demoMode && demoCleanups.length) {
     const cleaned: string[] = [];
     for (const cleanup of demoCleanups) {
