@@ -40,6 +40,8 @@ test('read-only install dir is reported, not failed, when data dir is writable',
   const dataDir = path.join(root, 'data');
   fs.mkdirSync(installDir);
   fs.chmodSync(installDir, 0o555);
+  // Restore writability so temp cleanup succeeds for non-root CI users.
+  t.after(() => { try { fs.chmodSync(installDir, 0o755); } catch {} });
   const report = await runSelfCheck(healthyProbes(dataDir, {installDir}));
   const item = report.items.find((entry) => entry.id === 'data-dir');
   // Root can write anywhere, so only assert the semantics that hold for
