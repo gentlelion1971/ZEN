@@ -13,6 +13,8 @@
 // The TurnTrace shape is mirrored in src/preload/preload.ts (the preload
 // cannot import from src/main — its tsconfig rootDir is src/preload);
 // keep the two in sync.
+import { deriveTaskState, type TaskState } from './task-state.js';
+export type { TaskState } from './task-state.js';
 
 /** Minimal message shape buildOutline needs — both the store's
  *  MessageRow and the preload's ChatMessage satisfy it. */
@@ -113,6 +115,8 @@ export interface TurnTrace {
   startedAt: number;
   endedAt: number | null;
   outcome: TraceOutcome;
+  /** Authoritative unified task lifecycle (Stage 6); absent on old traces. */
+  taskState?: TaskState;
   error?: string;
 }
 
@@ -168,6 +172,7 @@ export function newTurnTrace(
     startedAt,
     endedAt: null,
     outcome: 'running',
+    taskState: 'running',
   };
 }
 
@@ -215,13 +220,19 @@ export function traceAddFile(trace: TurnTrace, file: TraceCreatedFile): TurnTrac
   return { ...trace, files: [...trace.files, file] };
 }
 
+export function traceSetTaskState(trace: TurnTrace, taskState: TaskState): TurnTrace {
+  return { ...trace, taskState };
+}
+
 export function traceFinish(
   trace: TurnTrace,
   outcome: Exclude<TraceOutcome, 'running'>,
   error?: string,
   endedAt = Date.now(),
+  taskState?: TaskState,
 ): TurnTrace {
-  return { ...trace, outcome, error, endedAt };
+  return { ...trace, outcome, error, endedAt,
+    taskState: taskState ?? deriveTaskState({ outcome, toolErrors: trace.tools.map(t => t.error) }) };
 }
 
 /** Downloads that happened while this turn was running. */

@@ -92,6 +92,7 @@ export interface TraceModelEvent {
 }
 /** Which code path produced the turn's answer (v0.2.35). */
 export type TraceAnswerSource = 'model' | 'deterministic';
+export type TaskState = 'running' | 'waiting-answer' | 'waiting-permission' | 'done' | 'blocked' | 'cancelled' | 'failed';
 export interface TurnPlan {
   kind: string;
   thinking: boolean;
@@ -113,6 +114,7 @@ export interface TurnTrace {
   startedAt: number;
   endedAt: number | null;
   outcome: 'running' | 'done' | 'stopped' | 'error';
+  taskState?: TaskState;
   error?: string;
 }
 
