@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { HardwareSurvey } from '../../../preload/preload.js';
 import VoiceInstallProgress, { type VoiceProgress } from './VoiceInstallProgress.js';
 
@@ -111,12 +111,36 @@ export default function SetupWizard({ onDone }: Props) {
    *  default); an explicit earlier choice is kept as-is. */
   useEffect(() => {
     if (selectedTag === null) return;
+    if (status?.ollama.models.length) return; // installed model wins (above)
     if (selectedTag === DEFAULT_MODEL && survey && survey.recommendedModel !== DEFAULT_MODEL) {
       setModelTag(survey.recommendedModel);
     } else {
       setModelTag(selectedTag);
     }
   }, [selectedTag, survey]);
+
+  // Prefer an already-installed model over downloading the recommendation:
+  // a PC with qwen3.5:9b installed should not be pushed to download qwen3:4b
+  // just because the survey prefers it (GUI validation 2026-12-17).
+  const installedPreferred = useRef(false);
+  useEffect(() => {
+    if (installedPreferred.current || !status?.ollama.models.length) return;
+    installedPreferred.current = true;
+    const installed = status.ollama.models;
+    const matches = (tag: string) => installed.some((m) => {
+      const last = m.split('/').pop() ?? m;
+      return m === tag || m.startsWith(`${tag}:`) || last === tag || last.startsWith(`${tag}:`);
+    });
+    if (!matches(modelTag)) {
+      setModelTag(installed[0]);
+      // Also select it for chat — otherwise setup finishes on the default
+      // tag that was never downloaded and the first message fails.
+      void window.agent.models.addLocal(installed[0])
+        .then((entry) => window.agent.models.select(entry.id))
+        .catch(() => undefined);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
 
   const ollamaOk = Boolean(status?.ollama.available);
   // Registry-aware: a model pulled via registry.ollama.com installs
