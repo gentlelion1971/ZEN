@@ -46,7 +46,8 @@ export class ResourceRuntime {
   private readonly closing = new AbortController();
   private readonly jobs = new Set<Promise<unknown>>();
   private pendingBudget?: ResourceBudget;
-  constructor(budget: ResourceBudget, private readonly maxQueued = 20) { this.admission = new ResourceAdmission(budget, maxQueued); }
+  private readonly maxQueued: number;
+  constructor(budget: ResourceBudget, maxQueued = 20) { this.maxQueued = maxQueued; this.admission = new ResourceAdmission(budget, maxQueued); }
   // Capacity can change only at an idle setup/settings checkpoint. Never
   // shrink or replace the allocator while a lease or waiter exists.
   refreshBudget(budget: ResourceBudget): boolean {

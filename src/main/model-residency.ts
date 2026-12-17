@@ -136,9 +136,14 @@ export class OllamaResidency {
   private readonly completed = new Map<string,number>();
   private readonly footprints = new Map<string,number>();
 
-  constructor(private readonly budget = currentVramBudgetMiB,
-    // Loopback alone is never proof that no other client can use a runner.
-    private exclusive: (base: string) => boolean = () => false) {}
+  private readonly budget: () => number;
+  // Loopback alone is never proof that no other client can use a runner.
+  private exclusive: (base: string) => boolean;
+  constructor(budget: () => number = currentVramBudgetMiB,
+    exclusive: (base: string) => boolean = () => false) {
+    this.budget = budget;
+    this.exclusive = exclusive;
+  }
 
   // Only the composition root can supply this check. It must cover all
   // clients of this endpoint and remain valid through the expiry request.

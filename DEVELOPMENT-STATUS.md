@@ -519,3 +519,5 @@ P0.3 verified: primitive actions (search/read/open/back/record/compare) are the 
 Evidence is Linux fixture/mock only; physical Windows/qwen3.5:9b acceptance and CI on PR #70 remain. Parent pushes/merges PR #70; no main/stable release.
 
 Full local unit suite after Center wiring: 1092/1092 pass, 0 fail/skip (bundled Chromium via ZEN_TEST_CHROMIUM, Linux fixture evidence only).
+
+PR #70 CI fix: runtime/build failed on all OS (mcp green) while unit suite passed 1092/1092. Root cause was not snapshot loss — remote tree 40a2fcd is identical to local a54ff63 (38 files vs develop). Runtime/acceptance run Node strip-only types without the unit loader; new fast-response -> model-residency -> resource-runtime chain contained TypeScript parameter properties, unsupported in strip-only mode (ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX). Rewrote OllamaResidency and ResourceRuntime constructors with explicit fields. Local: runtime 19/19, build pass, acceptance pass.
