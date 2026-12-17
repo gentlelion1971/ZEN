@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 test('windows acceptance checklist writes physical plan and human steps', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-checklist-'));
   const sha = 'a'.repeat(40);
   execFileSync(process.execPath,
     ['scripts/windows-acceptance-checklist.mjs', sha, dir],
-    {cwd: new URL('../..', import.meta.url).pathname});
+    {cwd: fileURLToPath(new URL('../..', import.meta.url))});
   const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
   assert.equal(run.source, 'physical');
   assert.equal(run.platform, 'win32');
