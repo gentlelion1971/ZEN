@@ -1,6 +1,7 @@
 import {toolEffect,type ActionEvidence} from './action-evidence.js';
 import {peekBrowserTask} from './browser-iteration.js';
-import {discoverName,localStepMessages,localToolCatalog,searchCapabilitiesName} from './agent-context.js';
+import {discoverName,localStepMessages,localToolCatalog} from './agent-context.js';
+import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
@@ -58,6 +59,7 @@ export function buildSystemPrompt(
     // Standing ethic (user, 2026-11-29 14:48): try its best — a bare
     // "I cannot do it" / "I cannot find it" is not an answer.
     'Try your best to complete what the user asked for: when something fails, try another way, say what you tried, and say what happens next — never give up with a bare "I cannot do it" or "I cannot find it".',
+    'You are the front desk. For a task that fits a specialist — installation, shopping, drawing/charts, documents, system, memory, voice/camera — delegate with zen_delegate_specialist and then continue as that specialist with its loaded tools. If a needed capability is missing, search the tool registry, check dependencies, and propose the download/install for user approval instead of giving up. Answer directly when no tool or specialist is needed.',
   ];
   if (modelLabel) {
     lines.push(
@@ -225,6 +227,10 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let iterationRetries=0;
   let evidenceReminder=false;
   let reminder:string|undefined;
+  // Active specialist delegation (profile inside this same loop, not a
+  // nested runtime). Receipts are host-recorded tool outcomes.
+  let specialistTask:SpecialistTask|undefined;
+  let delegations=0;
   let toolsUnsupported = false;
   // Diagnostics for this turn (logged to agent-log.jsonl, never containing
   // tool arguments, message bodies, passwords or tokens). Before this, a
@@ -240,10 +246,16 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       projectId: opts.projectId,
       toolCalls: toolCallCount,
       lastError: lastToolError ? 'tool_failed' : null,
+      // Specialist id and receipt counts only - never the goal text.
+      specialist: specialistTask ? { id: specialistTask.specialist,
+        receipts: specialistTask.receipts.length,
+        summary: specialistTaskSummary({ ...specialistTask, goal: '' }) } : null,
     });
   };
   const recordToolResult = (toolName: string, ok: boolean, error?: string, durationMs?: number, handlerReceiptSaved=false): void => {
     toolCallCount += 1;
+    if (specialistTask && toolName !== delegateName && toolName !== discoverName)
+      recordSpecialistReceipt(specialistTask, toolName, ok);
     if (!ok && error) lastToolError = error;
     logAgentEvent({
       type: 'tool',
@@ -417,21 +429,44 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(opts.browserRequest&&['web_lookup','computer_open'].includes(call.function.name))))
         return rejectCalls('I could not safely combine page inspection with other actions. No action ran in this step.');
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
-      if(!opts.remote && catalog.lazy){
-        const capabilitySearch=toolCalls.find(c=>c.function.name===searchCapabilitiesName);
-        if(capabilitySearch){
-          if(++discoverySteps>4)return {kind:'completed',value:'I stopped because capability search repeated without an action. I could not verify completion.'};
-          const result=catalog.searchCapabilities(capabilitySearch.function.arguments?.query);
-          opts.onThinking?.(result.matches.length?`Found ${result.matches.length} matching capabilities. No action ran in this step.\n`:'No matching capability. Acquisition guidance returned.\n');
+      if(!opts.remote){
+        // Specialist delegation: no side effect in this step. The host
+        // validates the profile against the allowed registry, loads its
+        // tool subset, and injects its prompt for the next step. Bounded
+        // so delegation cannot loop instead of acting.
+        const delegationCall=toolCalls.find(c=>c.function.name===delegateName);
+        if(delegationCall){
+          if(++delegations>3){
+            return {kind:'completed',value:'I stopped because specialist delegation repeated without an action. I could not verify completion.'};
+          }
+          const resolved=catalog.delegate(delegationCall.function.arguments??{});
+          if(resolved){
+            specialistTask=resolved.task;
+            reminder=resolved.prompt;
+            opts.onThinking?.(`Delegated to the ${resolved.profile.title}. No action ran in this step.\n`);
+          }else{
+            reminder='That specialist delegation was not valid. Choose one offered specialist id and state a concrete goal, or select tools directly. No action ran.';
+            opts.onThinking?.('Specialist delegation was invalid. Asking for a valid specialist or direct tool selection.\n');
+          }
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify(
-            call===capabilitySearch?{...result,executed:false}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
+            call===delegationCall&&resolved
+              ?{ok:true,executed:false,specialist:resolved.profile.id,tools:resolved.toolNames,
+                modelRole:resolved.profile.modelRole,
+                ...(resolved.task.acquisition?{acquisition:resolved.task.acquisition}:{}),
+                detail:'Specialist loaded. Continue the task with the loaded tools.'}
+              :{ok:false,executed:false,detail:'No action ran in this step.'})});
           return {kind:'continue'};
         }
         const discovery=toolCalls.find(c=>c.function.name===discoverName);
-        const hidden=toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name));
+        // Hidden-tool loading only when discovery was actually offered
+        // (lazy catalog or after delegation); otherwise an unknown tool
+        // name stays an honest unknown-tool failure below.
+        const discoveryOffered=visible.some(t=>t.function.name===discoverName);
+        const hidden=discoveryOffered
+          ?toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name)):[];
         if(discovery||hidden.length){
           const names=discovery?.function.arguments?.names??[...new Set(hidden.map(c=>c.function.name))];
-          if(++discoverySteps>4){
+          if(++discoverySteps>2){
             return {kind:'completed',value:'I stopped because tool selection repeated without an action. I could not verify completion.'};
           }
           const loaded=catalog.select(names);
