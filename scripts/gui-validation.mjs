@@ -45,7 +45,19 @@ const mock = http.createServer((req, res) => {
     if (req.url === '/api/chat') {
       let parsed = {}; try { parsed = JSON.parse(body); } catch {}
       chatRequests.push(parsed);
-      const msgs = parsed.messages || []; const text = JSON.stringify(msgs.filter(m=>m.role==='user').slice(-1));
+      const msgs = parsed.messages || [];
+      // Match on the LATEST request only. Follow-up/planner payloads embed
+      // the whole recent history as one JSON user message ({history,request}
+      // or {adjacent,latestRequest}); scanning that blob makes an earlier
+      // prompt (e.g. "write a function") shadow the current one (e.g.
+      // "create an algebra tutor agent"), which is exactly how the
+      // self-created-agent flow used to fail with a repeated coding reply.
+      const lastUser = msgs.filter(m=>m.role==='user').slice(-1)[0]?.content || '';
+      let text = lastUser;
+      try { const p = JSON.parse(lastUser);
+        if (typeof p.request === 'string') text = p.request;
+        else if (typeof p.latestRequest === 'string') text = p.latestRequest;
+      } catch {}
       let content; let toolCalls;
       const toolResult = msgs.filter(m=>m.role==='tool').slice(-1)[0];
       if (!parsed.format && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
@@ -71,18 +83,24 @@ const mock = http.createServer((req, res) => {
         const toolResults = msgs.filter(m => m.role === 'tool').map(m => m.content).join(' ');
         const call = (name, args) => ({ message: { role: 'assistant', content: '', tool_calls: [{ function: { name, arguments: args } }] }, done: true });
         let payload;
-        if (!/zen_create_agent|Created, fixture-tested/.test(toolResults) && !msgs.some(m => JSON.stringify(m.tool_calls || '').includes('zen_create_agent'))) {
-          payload = !(parsed.tools||[]).some(t=>['zen_create_agent','zen_select_tools'].includes(t.function?.name)) && (parsed.tools||[]).some(t=>t.function?.name==='zen_search_capabilities')
-            ? call('zen_search_capabilities', { query: 'create a specialist agent' })
-            : /Loaded tool definitions|Definitions loaded|matching capabilities|loaded/i.test(toolResults)
-            ? call('zen_create_agent', { id: 'algebra_tutor', title: 'Algebra tutor agent',
-                description: 'Solve math problems: algebra, calculus, units and numeric checks.',
-                systemPrompt: 'You are the math specialist. Solve step by step, compute deterministically, verify by substitution and cite the evidence for every value. Never search the web for computable data.',
-                tools: ['web_search'], createdBy: 'frontdesk',
-                fixture: { goal: 'root of x^3+x^2-x-1=0', expectIncludes: ['math', 'verify'] } })
-            : call('zen_select_tools', { names: ['zen_create_agent'] });
-        } else {
+        const offered = (parsed.tools||[]).map(t=>t.function?.name);
+        // Success only on the host's real creation receipt. A mere mention
+        // of zen_create_agent (search matches, unknown-tool error) must not
+        // let the mock claim the agent was created.
+        if (/Created, fixture-tested and enabled as user_algebra_tutor/.test(toolResults)) {
           payload = { message: { role: 'assistant', content: 'Created the Algebra tutor agent (user_algebra_tutor), fixture-tested and enabled in the agent pool.' }, done: true };
+        } else if (offered.includes('zen_create_agent')) {
+          payload = call('zen_create_agent', { id: 'algebra_tutor', title: 'Algebra tutor agent',
+            description: 'Solve math problems: algebra, calculus, units and numeric checks.',
+            systemPrompt: 'You are the math specialist. Solve step by step, compute deterministically, verify by substitution and cite the evidence for every value. Never search the web for computable data.',
+            tools: ['web_search'], createdBy: 'frontdesk',
+            fixture: { goal: 'root of x^3+x^2-x-1=0', expectIncludes: ['math', 'verify'] } });
+        } else if (offered.includes('zen_search_capabilities') && !/matches/.test(toolResults)) {
+          payload = call('zen_search_capabilities', { query: 'create a specialist agent' });
+        } else if (offered.includes('zen_select_tools')) {
+          payload = call('zen_select_tools', { names: ['zen_create_agent'] });
+        } else {
+          payload = { message: { role: 'assistant', content: 'I could not create the agent: no capability discovery tools were offered this turn.' }, done: true };
         }
         if (parsed.stream) { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(JSON.stringify(payload) + '\n'); }
         else send(payload);

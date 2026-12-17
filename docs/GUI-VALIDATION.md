@@ -55,3 +55,26 @@ renderer console errors.
 - Fix: demo mode host-labels low-risk creations, executes autonomously (autonomy principle: no confirmation for reversible local actions), cleans up demo calendar/reminder/tracking items, human-readable summaries only, 30-step demo budget. Confirmation remains for high-risk/external/send/delete.
 - Retest: demo-mode unit 4/4; GUI validation demo flow added (mock model boundary).
 | 7 | Weather PA 19066 (owner Windows): capability search + delegation repeated, no action ran, canned "No tool succeeded" gate failure — too easy to quit. | high | Background data tools (weather_current Open-Meteo, finance_history Stooq, info_current_time; no browser, no confirmation); search auto-loads top matches; two preparation steps force real-tool-only next step; info answers with no pending effects stand | unit persistence scenario 20/20 focused; GUI weather+stock flows added to harness (mock model, real API fetch) |
+
+## Result (2026-12-17 evening, clean serial rerun, prompt-slimming tree 792d7a5 = develop d59c8a2 content)
+
+- Packaged GUI validation: **25/25 passed** (mock model boundary only;
+  Electron/preload/IPC/SQLite/renderer are the real packaged build).
+- The long-standing 24/25 failure (self-created-agent flow) had two causes:
+  1. Harness mock matched prompt keywords against the whole serialized
+     history payload, so an earlier "write a function" prompt shadowed
+     "create an algebra tutor agent" and the mock repeated the coding
+     reply. The mock now matches only the latest request
+     (`request`/`latestRequest` field) and claims creation only on the
+     host's real "Created, fixture-tested and enabled" receipt.
+  2. Real product bug: a follow-up chat turn was handed an empty tool
+     pool (`followUp && kind==='chat'`), so the catalog offered only
+     delegation and `zen_create_agent` was an unknown-tool dead end.
+     Follow-up chat turns now keep the permission-filtered catalog
+     (lazy: search/select/delegate initially); history-recall turns
+     stay answer-only.
+- Evidence: create-agent turn offered search/select/delegate, mock
+  searched, host auto-loaded `zen_create_agent`, creation receipt
+  `ok:true` with agent `user_algebra_tutor`; focused unit
+  capability-search + self-created-agents 9/9 incl. new regression test.
+- Still untested here: real Windows, real qwen/GPU inference, live sites.
