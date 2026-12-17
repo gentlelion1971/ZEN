@@ -132,3 +132,13 @@ export const DIRECT_LOOP_GUIDANCE =
   + 'user-provided parameters and constraints from recent messages. Never claim '
   + 'an action, search, or result happened without a tool result in this turn; '
   + 'if a tool fails, say so plainly and what happens next.';
+
+// Production composition: an existing directPlan always wins; otherwise
+// the candidate plan is used intact, or undefined means planner fallback.
+export function chooseDirectLoopPlan(
+  directPlan: SemanticPlan | undefined, facts: DirectLoopFacts, model: string,
+  registry: ContentRegistry, previous?: ActiveTask, continueRequestId?: string,
+): SemanticPlan | undefined {
+  if (directPlan) return directPlan;
+  return directLoopCandidate(facts, model, registry, previous, continueRequestId);
+}

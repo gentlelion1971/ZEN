@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { prepareSimilarityText } from './vendor/openclaw/tokenize.js';
 import { applyMMRToHybridResults } from './vendor/openclaw/mmr.js';
 import type { MemoryRow } from './store.js';
+import { ollamaResidency } from './model-residency.js';
 
 export const SOUL_MAX_CHARS = 20_000;
 export const MEMORY_MAX_CHARS = 50_000;
@@ -245,11 +246,7 @@ export async function extractProposals(
   history: string,
   signal: AbortSignal,
 ): Promise<{ text: string; kind: ProposalKind }[]> {
-  const response = await fetch(`${base}/api/chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
+  const response = await ollamaResidency.chat({base,model,signal}, {
       stream: false,
       think: false,
       format: {
@@ -280,11 +277,9 @@ export async function extractProposals(
         { role: 'user', content: history },
       ],
       options: { num_ctx: 8192, num_predict: 800, temperature: 0 },
-    }),
-    signal,
   });
   if (!response.ok) throw new Error(`Memory extraction model HTTP ${response.status}`);
-  const body = (await response.json()) as { message: { content: string } };
+  const body = response.body as { message: { content: string } };
   return parseProposals(body.message.content);
 }
 

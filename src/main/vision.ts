@@ -23,6 +23,7 @@ import { logSetup } from './setup.js';
 import { VISION_MODEL } from './orchestrator.js';
 import { resolveVisionModel, pickVisionModel, VISION_MODEL_PREFERENCE, parseVisionTag } from './vision-models.js';
 import { recognizeImage } from './tools/ocr.js';
+import { ollamaResidency } from './model-residency.js';
 
 export { VISION_MODEL };
 export { resolveVisionModel } from './vision-models.js';
@@ -250,13 +251,10 @@ export interface VisionResult {
  *  attached. That is caught by the capability check in
  *  getInstalledVisionModel and by the refusal retry below.) */
 async function callVisionOnce(model: string, base64: string, prompt: string, signal?:AbortSignal,transcription=false): Promise<string> {
-  let res: Response;
+  let res: {status:number;ok:boolean;body:any};
   try {
-    res = await fetch(`${ollamaBaseUrl()}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
+    res = await ollamaResidency.chat({base:ollamaBaseUrl(),model,
+      signal: signal?AbortSignal.any([signal,AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS)]):AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS)}, {
         ...(transcription?{format:{type:'object',required:['lines'],additionalProperties:false,properties:{lines:{type:'array',items:{type:'string'}}}},options:{temperature:0}}:{}),
         messages: [
           {
@@ -267,9 +265,6 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
         ],
         stream: false,
         think: false,
-      }),
-      redirect:'error',
-      signal: signal?AbortSignal.any([signal,AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS)]):AbortSignal.timeout(VISION_CHAT_TIMEOUT_MS),
     });
   } catch (e) {
     // Fetch aborted by the timeout, or the connection dropped: plain
@@ -282,14 +277,14 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
     // retry message, never as a raw status dump.
     let detail = '';
     try {
-      const body = (await res.json()) as { error?: string };
+      const body = res.body as { error?: string };
       detail = body.error ?? '';
     } catch {
       detail = '';
     }
     throw new Error(describeVisionError(new Error(detail || `Vision model failed (${res.status})`), res.status));
   }
-  const data = (await res.json()) as { message?: { content?: string }; error?: string; done?:boolean; done_reason?:string };
+  const data = res.body as { message?: { content?: string }; error?: string; done?:boolean; done_reason?:string };
   signal?.throwIfAborted();
   if (data.error) throw new Error(describeVisionError(new Error(data.error)));
   if(data.done===false||data.done_reason==='length')return '';

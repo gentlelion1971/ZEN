@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  agentLoopDirectEnabled, directLoopCandidate, directLoopEligible, directLoopPlan, DIRECT_LOOP_MAX_TEXT,
+  agentLoopDirectEnabled, chooseDirectLoopPlan, directLoopCandidate, directLoopEligible, directLoopPlan, DIRECT_LOOP_MAX_TEXT,
 } from '../../dist/main/agent-loop-mode.js';
 import { runAgentTurn } from '../../dist/main/agent.js';
 import { semanticPlan } from '../../dist/main/semantic-planner.js';
@@ -282,4 +282,25 @@ test('unsafe page batch reports both rejected proposals without handler evidence
   }));
   assert.match(answer,/No action ran/);
   assert.deepEqual(traces,[['web_current_page',false,false],['read_fixture',false,false]]);
+});
+
+test('production composition: directPlan precedence, candidate intact, planner fallback', () => {
+  const text = 'Summarize the attached report';
+  const current = row('now', text, [upload('new.txt')]);
+  const registry = buildContentRegistry([], current, text);
+  const facts = {...baseFacts, textLength:text.length, hasCurrentAttachment:true};
+  const existing = {kind:'web', intent:'action', effort:'normal', contextScope:'task'};
+  assert.equal(chooseDirectLoopPlan(existing, facts, 'fixture', registry), existing);
+  const candidate = chooseDirectLoopPlan(undefined, facts, 'fixture', registry);
+  assert.equal(candidate.sourceMode, 'single');
+  assert.deepEqual(resolveExecutionSources(candidate, registry).map(e=>e.id),
+    ['attachment:now:new.txt']);
+  assert.equal(chooseDirectLoopPlan(undefined, {...facts, enabled:false},
+    'fixture', registry), undefined, 'flag off falls back to planner');
+  const previous = {kind:'chat', status:'stopped', goal:'old', requestIds:['old'], sourceIds:[]};
+  assert.equal(chooseDirectLoopPlan(undefined,
+    {...baseFacts, textLength:5, previousTaskActive:true}, 'fixture',
+    buildContentRegistry([row('old','hello')], row('now','again'), 'again'),
+    previous, undefined), undefined,
+    'active task without explicit continuation falls back, never inferred');
 });

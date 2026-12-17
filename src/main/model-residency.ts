@@ -221,6 +221,25 @@ export class OllamaResidency {
       return result;
     });
   }
+
+  // Complete non-streaming chat lifecycle under the residency lease:
+  // request, body read and JSON parse all settle before ownership releases.
+  async chat(opts: ProviderUse, body: Record<string, unknown>):
+    Promise<{status:number;ok:boolean;body:any;text:string}> {
+    return this.use(opts, async keepAlive => {
+      const fetcher = opts.fetcher ?? fetch;
+      const base = opts.base.replace(/\/$/,'');
+      const response = await fetcher(base + '/api/chat', {method:'POST',redirect:'error',
+        headers:{'Content-Type':'application/json'},signal:opts.signal,
+        body:JSON.stringify({...body,model:opts.model,keep_alive:keepAlive})});
+      let text = ''; let parsed: any;
+      if (typeof response.text === 'function') {
+        text = await response.text();
+        try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+      } else { parsed = await response.json(); text = JSON.stringify(parsed ?? ''); }
+      return {status:response.status,ok:response.ok,body:parsed,text};
+    });
+  }
 }
 
 export const ollamaResidency = new OllamaResidency();

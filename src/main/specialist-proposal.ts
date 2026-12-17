@@ -2,6 +2,7 @@
 // operation; the host owns source references, text bytes and language bindings.
 import type {ContentRegistry} from './content-registry.js';
 import type {SemanticPlan} from './semantic-planner.js';
+import {ollamaResidency} from './model-residency.js';
 
 type Binding = {language?:string;instruction?:string};
 type Offer = {request:string;ref:string;operations:string[];language?:string;instruction?:string};
@@ -37,14 +38,13 @@ export async function proposeSpecialist(base:string,model:string,current:string,
     const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
     const format={type:'object',required:['operation','request','sourceRef'],additionalProperties:false,
       properties:{operation:{enum:['delegate',...offer.operations]},request:{type:'string'},sourceRef:{enum:['',offer.ref]}}};
-    const response=await fetcher(base.replace(/\/$/,'')+'/api/chat',{
-      method:'POST',redirect:'error',signal:deadline,headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({model,stream:false,think:false,format,options:{temperature:0,num_predict:512},messages:[
+    const response=await ollamaResidency.chat({base,model,signal:deadline,fetcher},
+      {stream:false,think:false,format,options:{temperature:0,num_predict:512},messages:[
         {role:'system',content:'Choose an offered read-only specialist operation only if the latest user request explicitly asks for that operation on its supplied source. Copy request and sourceRef exactly. translate_current_text translates the supplied inline source, not the instruction. read_current_document reads or analyzes the supplied document without external actions. translate_current_document translates the supplied document to the bound target. Delegate for quoted examples, negations, capability questions, ambiguous references, other sources, mixed operations, external actions, or uncertain intent. Do not infer a language or use history. Do not execute or claim completion.'},
         {role:'user',content:JSON.stringify({request:offer.request,sourceRef:offer.ref,operations:offer.operations,targetLanguage:offer.language})}
-      ]})});
+      ]});
     if(!response.ok||deadline.aborted)return;
-    const result=await response.json() as {done?:boolean;done_reason?:string;error?:string;message?:{content?:string}};
+    const result=response.body as {done?:boolean;done_reason?:string;error?:string;message?:{content?:string}};
     if(deadline.aborted||result.error||result.done!==true||result.done_reason==='length')return;
     const value=JSON.parse(result.message?.content??'');
     if(!value||typeof value!=='object'||Object.keys(value).length!==3||

@@ -35,6 +35,7 @@ import { checkOllama, findInstalledTag, waitForOllama } from './setup.js';
 import { pullModel } from './setup.js';
 import { DEFAULT_MODEL } from './setup.js';
 import { logSetup } from './setup.js';
+import { ollamaResidency } from './model-residency.js';
 
 /** Dependencies of ensureChatModelReady, injectable so unit tests can
  *  drive every branch without Ollama. Production passes the real ones. */
@@ -108,13 +109,11 @@ async function listLoadedOllamaModels(): Promise<string[]> {
 // synthetic prompt. Check the same server the executor will actually use.
 async function loadModelWithoutGeneration(model: string, signal?: AbortSignal): Promise<void> {
   const timeout = AbortSignal.timeout(180_000);
-  const response = await fetch(ollamaBaseUrl() + '/api/chat', {
-    method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
-    signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-    body:JSON.stringify({model, messages:[], stream:false, options:{num_ctx:DEFAULT_NUM_CTX}}),
-  });
+  const response = await ollamaResidency.chat(
+    {base:ollamaBaseUrl(),model,signal:signal ? AbortSignal.any([signal,timeout]) : timeout,frontDesk:true},
+    {messages:[], stream:false, options:{num_ctx:DEFAULT_NUM_CTX}});
   if (!response.ok) throw Error('Ollama load failed (HTTP ' + response.status + ')');
-  const data = await response.json() as {done?: boolean; error?: string};
+  const data = response.body as {done?: boolean; error?: string};
   if (data.done !== true || data.error) throw Error('Ollama did not confirm the load');
 }
 
