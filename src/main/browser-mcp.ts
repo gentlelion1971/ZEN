@@ -4,6 +4,7 @@ import {detectAccessChallenge,accessChallengeMessage} from './browser-access.js'
 // Keep the transport private. Only navigation is exposed here, never arbitrary
 // MCP requests, script evaluation, file operations or a debugging port.
 import {createRequire} from 'node:module';
+import {appVersion} from './app-version.js';
 import type {BrowserSession} from './browser-session.js';
 import type {BrowserContext} from 'playwright';
 
@@ -56,7 +57,7 @@ export async function navigateVisible(context:BrowserContext,url:string,signal?:
   }
   try{
     await server.connect(transport);
-    await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ZEN',version:'0.3.0'}});
+    await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'ZEN',version:appVersion()}});
     transport.onmessage!({jsonrpc:'2.0',method:'notifications/initialized'});
     const revision=await session?.checkpoint();
     if(expectedRevision!==undefined&&revision!==expectedRevision)throw Error('Browser control changed before navigation.');
