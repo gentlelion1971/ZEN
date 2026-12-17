@@ -423,7 +423,8 @@ for (const target of ['registry','renderer','package']) {
 
 for (const side of ['live', 'rollback']) {
  test('published receipt survives altered '+side+' bytes after interrupted registration', t => {
-  const root=fixture();
+  // Recovery rejects symlinked ancestors; macOS tmpdir resolves via /private.
+  const root=fs.realpathSync(fixture());
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const initial=stageFixture(root,'1');
   installStage(initial);
