@@ -80,6 +80,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const [voiceTestMsg, setVoiceTestMsg] = useState('');
   const [ocr, setOcr] = useState<{ ready: boolean; detail: string } | null>(null);
   const [ocrBusy, setOcrBusy] = useState(false);
+  const [selfCheck, setSelfCheck] = useState<{ ok: boolean; summary: string; items: { id: string; label: string; ok: boolean; detail: string; repair?: string }[] } | null>(null);
   const [retention, setRetention] = useState('60');
   const [cleanupMsg, setCleanupMsg] = useState('');
   /** Data folder (v0.2.31 Part C): where ZEN keeps its data,
@@ -200,8 +201,9 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     setTtsVoices(voices);
     const savedVoice = await safe(() => window.agent.settings.get('tts_voice', 'zh_CN-huayan-medium'), 'zh_CN-huayan-medium');
     setTtsVoice(voices.some((v) => v && v.id === savedVoice) ? savedVoice : 'zh_CN-huayan-medium');
-    const s = await safe(() => window.agent.setup.getStatus(), null) as { ocr?: { ready: boolean; detail: string } } | null;
+    const s = await safe(() => window.agent.setup.getStatus(), null) as { ocr?: { ready: boolean; detail: string }; selfCheck?: typeof selfCheck } | null;
     if (s?.ocr) setOcr(s.ocr);
+    if (s?.selfCheck) setSelfCheck(s.selfCheck);
     setRemoteEnabled((await safe(() => window.agent.settings.get('remoteEnabled', 'false'), 'false')) === 'true');
     setMsClientId(await safe(() => window.agent.settings.get('ms_client_id', ''), ''));
     const storedSurvey = await safe(() => window.agent.setup.getHardwareSurvey(), null);
@@ -1341,6 +1343,15 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           </button>
         )}
         <p className="muted">Without this, Word, PDF and Excel attachments still work — only images need OCR data.</p>
+        <h4 style={{ marginTop: 16 }}>Installation self-check</h4>
+        <p>{selfCheck === null ? 'Checking…' : selfCheck.summary}</p>
+        {selfCheck && !selfCheck.ok && (
+          <ul>
+            {selfCheck.items.filter((item) => !item.ok).map((item) => (
+              <li key={item.id}><strong>{item.label}:</strong> {item.detail}{item.repair ? ` ${item.repair}` : ''}</li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="card">
         <h3>Microsoft sign-in (Outlook / Hotmail)</h3>

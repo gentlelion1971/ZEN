@@ -20,6 +20,9 @@ import { createWriteStream } from 'node:fs';
 import { ollamaBaseUrl } from './ollama.js';
 import {resourceDir,checkResourceSpace,resourceInfo,configureFreshOllama} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
+import { runSelfCheck, formatSelfCheckLog, type SelfCheckReport } from './self-check.js';
+import { probeManagedBrowser } from './browser-setup.js';
+import { isEncryptionAvailable } from './credentials.js';
 import { describeDownloadError } from './download-errors.js';
 import {
   ALTERNATE_OLLAMA_REGISTRY,
@@ -1014,6 +1017,26 @@ export interface SetupStatus {
   voice: VoiceStatus;
   ocr: OcrStatus;
   setupComplete: boolean;
+  /** Post-install/repair functional self-check (Stage 5, Lane E). */
+  selfCheck: SelfCheckReport;
+}
+
+/** Verify actual functionality after install or repair. Read-only: it
+ *  never downloads or repairs by itself; failing items name the repair
+ *  and whether it needs a download (and therefore approval). The full
+ *  report is appended to setup-log.txt for diagnosis. */
+export async function runSetupSelfCheck(): Promise<SelfCheckReport> {
+  const report = await runSelfCheck({
+    ollama: () => checkOllama(),
+    acceptableModels: ['qwen3.5:9b', 'qwen3:14b', 'qwen3:8b', 'qwen3:4b', 'qwen3:1.7b', 'qwen2.5:7b'],
+    voice: () => checkVoice(),
+    browser: () => probeManagedBrowser(),
+    dataDir: resolveDataDir(),
+    installDir: (() => { try { return app.getAppPath(); } catch { return undefined; } })(),
+    credentials: () => isEncryptionAvailable(),
+  });
+  for (const line of formatSelfCheckLog(report)) logSetup(line);
+  return report;
 }
 
 export interface OcrStatus {
@@ -1057,5 +1080,5 @@ export async function installOcrData(onProgress: (p: SetupProgress) => void): Pr
 }
 
 export async function getSetupStatus(setupComplete: boolean): Promise<SetupStatus> {
-  return { ollama: await checkOllama(), voice: await checkVoice(), ocr: checkOcr(), setupComplete };
+  return { ollama: await checkOllama(), voice: await checkVoice(), ocr: checkOcr(), setupComplete, selfCheck: await runSetupSelfCheck() };
 }
