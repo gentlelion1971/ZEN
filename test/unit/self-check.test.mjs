@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {runSelfCheck, probeDirWritable, formatSelfCheckLog} from '../../dist/main/self-check.js';
+import {runSelfCheck, probeCameraBinding, probeDirWritable, formatSelfCheckLog} from '../../dist/main/self-check.js';
 import {CameraTurn} from '../../dist/main/camera-turn.js';
 
 function tempDir(t) {
@@ -120,4 +120,25 @@ test('consecutive camera captures keep their own attachments', () => {
   assert.equal(cache.take(secondId, [second.file]).answer, 'photo second');
   assert.equal(cache.take(firstId, [first.file]).answer, 'photo first');
   assert.equal(cache.take(firstId, [first.file]), undefined);
+});
+
+test('post-install camera binding verifies isolation without claiming physical devices',async t=>{
+ const report=await runSelfCheck(healthyProbes(tempDir(t),{cameraBinding:probeCameraBinding}));
+ const item=report.items.find(x=>x.id==='camera-binding');
+ assert.equal(item.ok,true);
+ assert.match(item.detail,/hardware and OCR untested/);
+ assert.match(report.summary,/hardware were not tested/);
+});
+
+test('camera and voice failures retain separate local and approved repair paths',async t=>{
+ let calls=0;
+ const report=await runSelfCheck(healthyProbes(tempDir(t),{
+  cameraBinding(){throw Error('private capture path');},
+  voice:async()=>{calls++;return {ready:false,detail:'Speech sample failed'};},
+ }));
+ assert.equal(report.ok,false);
+ assert.equal(calls,1);
+ assert.deepEqual(report.items.filter(i=>!i.ok).map(i=>[i.id,i.repairNeedsDownload]),
+  [['voice',true],['camera-binding',false]]);
+ assert.doesNotMatch(formatSelfCheckLog(report).join('\n'),/private capture path/);
 });
