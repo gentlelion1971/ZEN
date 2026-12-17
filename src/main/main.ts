@@ -1821,6 +1821,17 @@ function registerIpc(): void {
     if(!trustedMainFrame(_e))throw Error('Chat submission requires the trusted main window.');
     let accepted:string|null=null;
     await handleChatSend(chatId,text,'local',attachments,captureId,id=>{accepted=id;},submissionId);
+    // Fire-and-forget opt-in memory proposals; never blocks the reply.
+    void maybeAutoExtract(store.getSetting('memory-auto-proposals', '0') === '1', ollamaBaseUrl(), async () => {
+      const installed = await listOllamaModels();
+      const model = ['qwen3:8b', 'qwen2.5:7b', 'qwen3:4b', RESIDENT_MODEL].find((t) => installed.includes(t));
+      if (!model) return [];
+      const chat = store.listChats(undefined, true).find((c) => c.id === chatId);
+      const history = store.listMessages(chatId, 30).map((m) => `${m.role}: ${m.content.slice(0, 1800)}`).join('\n').slice(-18000);
+      const existing = readSoulMemory(dataDir()).memory.split('\n').filter((l) => /^[-*]\s/.test(l.trim())).map((l) => l.trim().replace(/^[-*]\s*/, '').replace(/\s*\([^)]*\)\s*$/, ''));
+      const candidates = await extractProposals(ollamaBaseUrl(), model, history, AbortSignal.timeout(120000), existing);
+      return queueProposals(dataDir(), candidates, chat?.projectId ? 'project' : 'global', chat?.projectId ?? null, chatId, true);
+    }).catch(() => undefined);
     return accepted;
   });
 
@@ -1889,7 +1900,7 @@ function registerIpc(): void {
   ipcMain.handle('memories:delete', (_e, id: string) => store.deleteMemory(id));
   // SOUL.md / MEMORY.md cards + extraction proposal queue (local only).
   ipcMain.handle('soul-memory:get', () => readSoulMemory(dataDir()));
-  ipcMain.handle('soul-memory:save', (_e, which: 'soul' | 'memory', content: string) =>
+  ipcMain.handle('soul-memory:save', (_e, which: 'soul' | 'memory' | 'user', content: string) =>
     writeSoulMemory(dataDir(), which, content));
   ipcMain.handle('soul-memory:proposals', () => listProposals(dataDir()));
   ipcMain.handle('soul-memory:propose-from-chat', async (_e, chatId: string) => {
@@ -1900,7 +1911,8 @@ function registerIpc(): void {
     if (!model) throw new Error('No local model available');
     const chat = store.listChats(undefined, true).find((c) => c.id === chatId);
     const history = store.listMessages(chatId, 30).map((m) => `${m.role}: ${m.content.slice(0, 1800)}`).join('\n').slice(-18000);
-    const candidates = await extractProposals(ollamaBaseUrl(), model, history, AbortSignal.timeout(120000));
+    const existing = readSoulMemory(dataDir()).memory.split('\n').filter((l) => /^[-*]\s/.test(l.trim())).map((l) => l.trim().replace(/^[-*]\s*/, '').replace(/\s*\([^)]*\)\s*$/, ''));
+    const candidates = await extractProposals(ollamaBaseUrl(), model, history, AbortSignal.timeout(120000), existing);
     return queueProposals(dataDir(), candidates, chat?.projectId ? 'project' : 'global', chat?.projectId ?? null, chatId);
   });
   ipcMain.handle('soul-memory:approve', (_e, id: string) => {
@@ -1909,6 +1921,13 @@ function registerIpc(): void {
     return proposal;
   });
   ipcMain.handle('soul-memory:reject', (_e, id: string) => rejectProposal(dataDir(), id));
+  // Opt-in automatic post-turn proposals: default OFF, local Ollama only,
+  // approval queue only - nothing is remembered without user approval.
+  ipcMain.handle('soul-memory:auto-proposals', () => store.getSetting('memory-auto-proposals', '0') === '1');
+  ipcMain.handle('soul-memory:set-auto-proposals', (_e, enabled: boolean) => {
+    store.setSetting('memory-auto-proposals', enabled ? '1' : '0');
+    return enabled;
+  });
 
   // Tasks
   ipcMain.handle('tasks:list', (_e, projectId: string | null) => store.listTasks(projectId));
@@ -2435,7 +2454,7 @@ import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js'
 import { AGENT_LOOP_SETTING, agentLoopDirectEnabled, chooseDirectLoopPlan, DIRECT_LOOP_GUIDANCE } from './agent-loop-mode.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
 import { ollamaResidency } from './model-residency.js';
-import { approveProposal, buildPersonalContext, extractProposals, listProposals, queueProposals, readSoulMemory, rejectProposal, writeSoulMemory } from './personal-memory.js';
+import { approveProposal, buildPersonalContext, extractProposals, isLocalOllamaBase, listProposals, maybeAutoExtract, queueProposals, readSoulMemory, rejectProposal, writeSoulMemory } from './personal-memory.js';
 let startupProbe: AbortController | undefined;
 let residentTag: string | undefined;
 function startResident(): void {

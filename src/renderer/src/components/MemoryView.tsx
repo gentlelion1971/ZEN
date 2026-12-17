@@ -16,6 +16,9 @@ export default function MemoryView() {
   const [memoryMd, setMemoryMd] = useState('');
   const [soulPath, setSoulPath] = useState('');
   const [memoryPath, setMemoryPath] = useState('');
+  const [userMd, setUserMd] = useState('');
+  const [userPath, setUserPath] = useState('');
+  const [autoProposals, setAutoProposals] = useState(false);
   const [proposals, setProposals] = useState<MemoryProposal[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [chatId, setChatId] = useState('');
@@ -34,7 +37,9 @@ export default function MemoryView() {
     }).catch(() => undefined);
     window.agent.soulMemory.get().then((f) => {
       setSoul(f.soul); setMemoryMd(f.memory); setSoulPath(f.soulPath); setMemoryPath(f.memoryPath);
+      setUserMd(f.user ?? ''); setUserPath(f.userPath ?? '');
     }).catch(() => undefined);
+    window.agent.soulMemory.autoProposals().then((v) => setAutoProposals(v === true)).catch(() => undefined);
     window.agent.soulMemory.proposals().then((v) => setProposals(Array.isArray(v) ? v : [])).catch(() => undefined);
     window.agent.chats.list().then((c) => {
       const list = Array.isArray(c) ? c : [];
@@ -68,12 +73,12 @@ export default function MemoryView() {
     }
   };
 
-  const saveFile = async (which: 'soul' | 'memory') => {
+  const saveFile = async (which: 'soul' | 'memory' | 'user') => {
     setBusy(true); setStatus('');
     try {
-      const files = await window.agent.soulMemory.save(which, which === 'soul' ? soul : memoryMd);
-      setSoul(files.soul); setMemoryMd(files.memory);
-      setStatus(which === 'soul' ? 'SOUL.md saved.' : 'MEMORY.md saved.');
+      const files = await window.agent.soulMemory.save(which, which === 'soul' ? soul : which === 'user' ? userMd : memoryMd);
+      setSoul(files.soul); setMemoryMd(files.memory); setUserMd(files.user ?? '');
+      setStatus(which === 'soul' ? 'SOUL.md saved.' : which === 'user' ? 'USER.md saved.' : 'MEMORY.md saved.');
     } catch (e) {
       setStatus(`Could not save: ${e instanceof Error ? e.message : String(e)}`);
     } finally { setBusy(false); }
@@ -132,7 +137,22 @@ export default function MemoryView() {
         <button className="btn primary" disabled={busy} onClick={() => saveFile('memory')}>Save MEMORY.md</button>
       </div>
       <div className="card">
+        <h3>USER — who you are</h3>
+        <p className="muted">{userPath}</p>
+        <textarea rows={8} value={userMd} onChange={(e) => setUserMd(e.target.value)} style={{ width: '100%' }} />
+        <button className="btn primary" disabled={busy} onClick={() => saveFile('user')}>Save USER.md</button>
+      </div>
+      <div className="card">
         <h3>Proposed memories — your approval required</h3>
+        <label className="muted">
+          <input type="checkbox" checked={autoProposals} onChange={async (e) => {
+            const enabled = e.target.checked;
+            setAutoProposals(enabled);
+            try { await window.agent.soulMemory.setAutoProposals(enabled); }
+            catch { setAutoProposals(!enabled); }
+          }} />{' '}
+          Automatically suggest memories after each chat (local model only, off by default; approval still required)
+        </label>
         <p className="muted">The local model can suggest durable facts from a chat. Nothing is remembered until you approve it here.</p>
         <div className="field"><label>Chat</label>
           <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
@@ -145,7 +165,7 @@ export default function MemoryView() {
             <thead><tr><th>Proposal</th><th>Kind</th><th>Scope</th><th /></tr></thead>
             <tbody>
               {proposals.map((p) => (
-                <tr key={p.id}><td>{p.text}</td><td>{p.kind}</td><td>{p.scope}</td>
+                <tr key={p.id}><td>{p.text}{p.supersedes ? <div className="muted">Supersedes: {p.supersedes}</div> : null}{p.auto ? <div className="muted">Automatic suggestion</div> : null}</td><td>{p.kind}</td><td>{p.scope}</td>
                   <td>
                     <button className="btn primary" disabled={busy} onClick={() => decide(p.id, true)}>Approve</button>{' '}
                     <button className="btn danger" disabled={busy} onClick={() => decide(p.id, false)}>Reject</button>
