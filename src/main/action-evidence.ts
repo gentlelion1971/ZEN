@@ -116,3 +116,21 @@ export function zeroToolAnswerStands(answer: string, pending: ActionEffect[] = [
   return !/\b(opened|launched|started|sent|created|deleted|submitted|clicked|typed|moved|completed|done|finished|searched|found|bought|ordered)\b/i.test(answer)
     && !/(已打开|已启动|已发送|已创建|已删除|已提交|已完成|已搜索|找到了)/.test(answer);
 }
+
+// Direct-loop turns have no planner-declared pending effects, so the gate
+// above cannot tell a plain answer from a completion claim. This narrower
+// check is the evidence-receipt guard for that path: it only fires on a
+// declarative claim that an external action already happened (typed,
+// opened, sent, created, ...), never on ordinary chat, math, questions,
+// negations, or an inline chart/diagram/code artifact the answer itself
+// contains. The caller combines it with "no tool ran this turn"; a claim
+// backed by a real tool receipt is never flagged here.
+const claimVerbs = 'typed|clicked|opened|launched|submitted|deleted|sent|emailed|bought|ordered|booked|installed|downloaded|created|searched';
+export function falseCompletionClaim(answer: string): boolean {
+  const text = answer.trim();
+  if (!text || /[?？]\s*$/.test(text) || text.includes('```')) return false;
+  if (new RegExp(`\\b(not|never|n't|unable|could not|cannot|can't)\\b[^.]{0,40}\\b(${claimVerbs})\\b`, 'i').test(text)) return false;
+  return new RegExp(`\\b(${claimVerbs})\\b`, 'i').test(text)
+    || /\bmoved (the )?(cursor|mouse|pointer|window|file|folder)\b/i.test(text)
+    || /(已打开|已启动|已发送|已创建|已删除|已提交|已搜索|已输入|已点击|已移动|已下载|已安装|已购买|已预订)/.test(text);
+}

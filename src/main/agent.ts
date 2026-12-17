@@ -1,4 +1,4 @@
-import {toolEffect,type ActionEvidence} from './action-evidence.js';
+import {falseCompletionClaim,toolEffect,type ActionEvidence} from './action-evidence.js';
 import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog,searchCapabilitiesName} from './agent-context.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
@@ -475,11 +475,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onThinking?.('Preparation without action. Forcing a real tool call or evidence-based answer.\n');
           return {kind:'continue'};
         }
+        // Direct-loop turns declare no pending effects, so a zero-tool
+        // completion claim is the other trigger for the same one bounded
+        // correction: perform it with a real tool, or answer honestly.
         if(!opts.remote&&!readingPage&&!toolsUnsupported&&!toolCallCount&&
-           progress?.pending.length&&!progress.failures&&!zeroToolReminder){
+           (progress?.pending.length||falseCompletionClaim(content))&&!progress?.failures&&!zeroToolReminder){
           zeroToolReminder=true;
           reminder='No tool ran yet, but the current request expects an action. Pending effects: '+
-            JSON.stringify(progress.pending)+
+            JSON.stringify(progress?.pending??[])+
             '. Call the appropriate tool now to perform it. If a detail needed to act is missing (for example which item to buy), say what you can do and ask for that detail instead. Never claim an action happened without a tool result.';
           opts.onProgress?.('No tool ran for this action request. Retrying with tools offered.');
           return {kind:'continue'};

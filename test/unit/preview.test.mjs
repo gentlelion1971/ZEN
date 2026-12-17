@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {ActionEvidence,zeroToolAnswerStands} from '../../dist/main/action-evidence.js';
+import {ActionEvidence,falseCompletionClaim,zeroToolAnswerStands} from '../../dist/main/action-evidence.js';
 import {importProfile,previousProfiles} from '../../dist/main/profile-migration.js';
 
 function fixture(t) {
@@ -103,4 +103,18 @@ test('zero-tool answer stands only as a clarifying question',()=>{
   assert.equal(zeroToolAnswerStands('OK',['type']),true);
   assert.equal(zeroToolAnswerStands('OK',['search']),false);
   assert.equal(zeroToolAnswerStands('I opened Walmart for you.',[]),false);
+});
+
+test('false completion claim guard is narrow: actions only, not chat or math',()=>{
+  assert.equal(falseCompletionClaim('I typed the requested text successfully.'),true);
+  assert.equal(falseCompletionClaim('I opened Walmart for you.'),true);
+  assert.equal(falseCompletionClaim('Created a demo calendar event and a demo reminder.'),true);
+  assert.equal(falseCompletionClaim('False in standard arithmetic. 1+1=2.'),false);
+  assert.equal(falseCompletionClaim('The meeting moved to Friday.'),false);
+  assert.equal(falseCompletionClaim('Moved the cursor to 123, 212.'),true);
+  assert.equal(falseCompletionClaim('Which editor should I type into?'),false);
+  assert.equal(falseCompletionClaim('I could not type into the editor; nothing was entered.'),false);
+  assert.equal(falseCompletionClaim('I have not typed anything yet.'),false);
+  assert.equal(falseCompletionClaim('Here is the chart:\n```chart\n{}\n```'),false);
+  assert.equal(falseCompletionClaim('Rayleigh scattering.'),false);
 });

@@ -24,26 +24,26 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     requests.push(JSON.parse(body));
     await delay(120);
-    if (requests.length === 7 || requests.length === 8) {
-      // Executor claims completion without a tool; the one bounded
-      // zero-tool correction (request 8) repeats the false claim.
+    if (requests.length === 6 || requests.length === 7) {
+      // Direct-loop executor claims completion without a tool; the one
+      // bounded zero-tool correction (request 7) repeats the false claim.
+      // No semantic-planner request exists on the default path.
       res.end(JSON.stringify({done:true,message:{content:'I typed the requested text successfully.'}}) + '\n');
       return;
     }
-    if (requests.length >= 9) {
+    if (requests.length >= 8) {
       const response = [
         {mode:'delegate',tool:'computer_process_diagnostics',subject:'direct child process events'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
         {mode:'respond',answer:'False in standard arithmetic. 1+1=2.'},
-      ][requests.length-9];
+      ][requests.length-8];
       res.end(JSON.stringify({done:true,message:{content:JSON.stringify(response)}}));
       return;
     }
     const reply = [
       {mode:'identity',answer:'invented version'}, {mode:'respond',answer:'42'},
       ...[123,99999].map(x=>({mode:'call',call:{name:'computer_mouse_move',x,y:212,request:'Move the cursor to '+x+', 212.'}})),
-      {mode:'delegate'}, {intent:'action',kind:'computer',contextScope:'standalone',effort:'normal',
-        requiredEffects:['type']},
+      {mode:'delegate'},
     ][requests.length-1];
     res.end(JSON.stringify({done:true, message:{content:JSON.stringify(reply)}}));
   } else res.writeHead(404).end();
@@ -116,10 +116,10 @@ try {
     await chats.send(chat.id,'Type the text sample into the test editor.');
     return {messages:await chats.messages(chat.id), traces:await trace.list(chat.id)};
   });
-  assert.equal(requests.length,8);
+  assert.equal(requests.length,7);
+  assert.ok(requests[5].tools.length);
   assert.ok(requests[6].tools.length);
-  assert.ok(requests[7].tools.length);
-  assert.ok(JSON.stringify(requests[7].messages).includes('No tool ran yet'));
+  assert.ok(JSON.stringify(requests[6].messages).includes('No tool ran yet'));
   assert.match(unsupported.messages[1].content,/No tool succeeded/);
   assert.doesNotMatch(unsupported.messages[1].content,/successfully/);
   assert.equal(unsupported.traces[0].outcome,'error');
@@ -140,7 +140,7 @@ try {
     assert.match(result.messages.at(-1).content,/1\+1=2/);
     assert.ok(result.traces.every(t=>t.tools.every(tool=>tool.name==='computer_process_diagnostics')));
   }
-  assert.equal(requests.length,11);
+  assert.equal(requests.length,10);
   console.log('PASS fresh and post-diagnostics math stays tool-free with fixture replies');
 } finally {
   if (app) await app.close();

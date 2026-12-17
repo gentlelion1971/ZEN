@@ -146,6 +146,29 @@ test('translation instruction at end: long source stays planner, short goes dire
   assert.equal(calls.length, 1);
 });
 
+test('direct zero-tool false claim gets one bounded correction, then stands for the gate', async () => {
+  const calls = [];
+  const answer = await withFetch([
+    { content: 'I typed the requested text successfully.' },
+    { content: 'I typed the requested text successfully.' },
+  ], calls, () => turn('Type the text sample into the test editor.'));
+  assert.equal(calls.length, 2, 'claim plus one correction, no planner call');
+  assert.ok(calls.every(c => c.format === undefined));
+  assert.match(JSON.stringify(calls[1].messages), /No tool ran yet/);
+  assert.equal(answer, 'I typed the requested text successfully.',
+    'loop returns the repeated claim; main suppresses it with no tool receipt');
+});
+
+test('direct honest answer after correction is accepted without a tool', async () => {
+  const calls = [];
+  const answer = await withFetch([
+    { content: 'I typed the requested text successfully.' },
+    { content: 'I cannot type into that editor because no window is selected. Which editor should I use?' },
+  ], calls, () => turn('Type the text sample into the test editor.'));
+  assert.equal(calls.length, 2);
+  assert.match(answer, /cannot type/);
+});
+
 test('wrong tool name is an honest failure, never false completion', async () => {
   const calls = [];
   const answer = await withFetch([

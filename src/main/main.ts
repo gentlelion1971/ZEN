@@ -11,7 +11,7 @@ import {type ResourceCatalog,importResources,initializeResources,resourceInfo,ch
 import { installedRuntime, startRuntime } from './ollama-runtime.js';
 import Database from 'better-sqlite3';
 import { previousProfiles, importProfile, ProfileAlreadyActive, identifyProfile, verifyProfile } from './profile-migration.js';
-import { ActionEvidence, zeroToolAnswerStands } from './action-evidence.js';
+import { ActionEvidence, falseCompletionClaim, zeroToolAnswerStands } from './action-evidence.js';
 import {localBase} from './fast-response.js';
 import {CameraTurn} from './camera-turn.js';
 import { localTurn, imageToolRequest } from './local-turn.js';
@@ -4191,7 +4191,16 @@ async function executeChatSend(
     // evidence for a chart task: the gate must never replace it with a
     // canned "No tool succeeded" failure (owner 2026-12-17: NVDA chart
     // routed computer, browser results open unused, gate Failed).
-    const rawIssue = checkAction && !priceChartMarkdown && !mathChartMarkdown && (toolAttempts>0 || !zeroToolAnswerStands(answer,evidence.snapshot().pending))
+    // Direct-loop turns have no planner pending effects and checkAction is
+    // off, but the evidence-receipt guard still applies: a declarative
+    // external-action claim with zero tool attempts and no created file is
+    // a false completion, suppressed after the loop's one correction. A
+    // claim backed by any real tool attempt is never gated here.
+    const directFalseClaim = directLoop && toolAttempts===0 && !createdFiles.length
+      && !priceChartMarkdown && !mathChartMarkdown && falseCompletionClaim(answer);
+    const rawIssue = directFalseClaim
+      ? (/chinese|zh|中文/i.test(conversationLanguage) ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.')
+      : checkAction && !priceChartMarkdown && !mathChartMarkdown && (toolAttempts>0 || !zeroToolAnswerStands(answer,evidence.snapshot().pending))
       ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
     // Gate never terminally fails a turn whose relevant tools succeeded
     // (owner 2026-12-17 evening: weather/time, finance and inventory all
