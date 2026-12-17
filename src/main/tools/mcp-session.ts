@@ -2,6 +2,7 @@ import { isAbsolute, extname } from 'node:path';
 import { bindApprovedMcpTool } from './mcp-approved.js';
 import type { McpGrant, McpSession } from './mcp-approved.js';
 import type { ToolDefinition } from './types.js';
+import { appVersion } from '../app-version.js';
 
 // Only a trusted host configuration UI may construct this object. Never accept
 // executable, arguments, cwd or approval callbacks from the model or a server.
@@ -49,7 +50,7 @@ export async function sdkStdioEndpoint(server: ApprovedMcpServer,
   const { ToolListChangedNotificationSchema } = await load('@modelcontextprotocol/sdk/types.js') as {
     ToolListChangedNotificationSchema: unknown
   };
-  const client = new Client({ name: 'ZEN', version: '0.3.0-preview.1' }, { capabilities: {} });
+  const client = new Client({ name: 'ZEN', version: appVersion() }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: server.command, args: [...server.args], cwd: server.cwd,
     // The SDK inherits its own limited default environment. Never forward

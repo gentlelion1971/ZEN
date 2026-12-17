@@ -1,8 +1,16 @@
 # Release blockers
 
+Status refresh 2026-12-17 (Stage 8 audit, develop e04f8e6): gate-by-gate
+status is in [RELEASE-READINESS.md](RELEASE-READINESS.md). Entries below are
+kept as the historical record; superseded items are marked inline. In
+particular the console-flash P0 was confirmed fixed by the owner on
+2026-12-16 and removed from tracking (formal watch-console capture on the
+release candidate is still required for the record), and visible browser
+sessions no longer expire while the user controls them or a task is active.
+
 - Camera capture now stages a draft. Physical camera input, model readiness, cancellation and cross-session scheduling still require verification. Adjacent-turn equation delivery passed a simulated transport check only. Windows process isolation passed in run 49356946461. The chat switch fix passed the packaged test at cca1c4b. Newer queue and image changes need separate verification. Shared chat execution remains serialized, with a 20-turn admission cap and a two-minute queue deadline. Transcription with real weights remains open.
 
-- Visible sessions are isolated in memory and expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and general multi-page interaction remain open. Only unique visible GET search forms and declared same-route numeric pagination with in-session return are supported by the scoped search path.
+- Visible sessions are isolated in memory. Superseded 2026-12-16: sessions never auto-close while the user controls/pauses them or a task is active; idle close warns with countdown and offers one-click reopen. Originally: expire after five minutes idle or paused. Same-origin read restrictions limit dynamic sites. Durable shopping sessions, physical Windows takeover verification, browser selection and general multi-page interaction remain open. Only unique visible GET search forms and declared same-route numeric pagination with in-session return are supported by the scoped search path.
 
 - Orchestrator V2 still needs real multilingual model comparisons, durable action recovery and visible browser shopping acceptance. Inventory matches identify candidate Ollama stores only. External service relocation, nonportable runtime migration and NTFS recovery remain open.
 
@@ -13,7 +21,7 @@
 - Real installation, upgrade, power interruption, rollback, shortcut, uninstall and GPU tests remain open. File-system tests exercise synthetic fixtures. No stable artifacts are approved. The Windows and macOS packages still need native validation.
 - Cross-platform physical verification, full document coverage, service provisioning, task isolation, recovery, multi-agent coordination and end-to-end voice, mail and calendar scenarios remain release gates. See [acceptance criteria](ACCEPTANCE-CRITERIA.md).
 
-## P0: deterministic Windows console-flash regression
+## P0: deterministic Windows console-flash regression — RESOLVED by owner report 2026-12-16, formal capture pending
 
 Owner's latest observation on the installed 0.2.57 build: each chat submission immediately triggers exactly six visible command-console flashes, even for simple text/math requests. Earlier versions did not exhibit this. This is a reproducible owner observation, not yet a captured process trace. Treat per-turn hardware/resource probing and Ollama descendant processes as hypotheses, not established causes. Static inspection shows the explicit full hardware survey is primarily exposed through setup/settings; CPU/RAM and disk queries use native Node APIs, while GPU probing can spawn nvidia-smi or wmic. The exact installed-build call chain remains to be verified.
 
