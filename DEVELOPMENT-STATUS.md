@@ -568,3 +568,18 @@ Audit: remote API (port 47831, QR pairing, hashed device tokens, revocation, Tai
 
 ## Goals tracking, proactive patrol, people/groups profiles (2026-12-17, branch feature/goals-proactive-people)
 Base develop `abc9530`. Owner-approved roadmap from mature personal-agent patterns (concepts only, original implementation, Apache-2.0 clean; docs/GOALS-PROACTIVE-PEOPLE.md). (1) Tracked goals/commitments/reservations/deliveries/projects in SQLite `tracked_items`: lifecycle open/waiting/blocked -> completed/cancelled only with evidence, progress logging never closes, credential-shaped text refused; tools tracking_create/list/update/close; Tasks view section. (2) Proactive patrol opt-in default OFF, local data only, quiet hours 22:00-07:00: morning briefing (tracked attention + tasks + reminders + calendar, honest empty state) and overdue/blocked follow-up on the scheduler tick into local notifications; proactive_patrol tool (confirmation to change) + Tasks toggle. (3) People/groups Markdown profiles under profile/people|groups: model proposals behind user approval (Memory view), dedupe, credential refusal, bounded cited retrieval injected beside SOUL/MEMORY; people_profile/people_profile_propose tools; memory specialist tool pool extended. Evidence (Linux fixture): full build incl. typecheck pass; goals-proactive-people + personal-memory + specialist-agents + scheduled-jobs 33/33. Physical Windows notifications/tray timing and real-model tool choice pending owner acceptance; integrator push/PR/CI/merge to develop (not main).
+
+## Shopping detail verification — 2026-12-17
+
+Owner Windows test: the Walmart boy-shoes size 7 black under $50 table claimed
+"Verified Matches" from search/listing results only; no candidate detail page
+was opened. Fix on feature/fix-shopping-detail-verify (base develop bb20c87):
+browser task state now grades evidence (listing pages/candidates vs opened
+detail pages/detail findings), listing feedback instructs the model to open
+the top 5-8 candidates one by one and check size/variant, color, price and
+availability on each detail page, and the finish gate sends back a verified
+claim with no detail-page finding for detail iteration or explicit
+listing-only / unverified labeling. Tool and shopping-specialist prompts say
+the same. Evidence (Linux fixture, bundled Chromium): full build passed;
+browser-iteration + browser-deep-shopping + shopping-oneshot 22/22. Physical
+Windows retest pending after integration.
