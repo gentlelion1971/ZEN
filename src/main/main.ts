@@ -85,6 +85,8 @@ import {
   traceFinish,
   traceSetAnswerSource,
   traceSetPlanModel,
+  traceSetTaskState,
+  type TaskState,
   withDownloads,
   type TraceAnswerSource,
   type TraceDownloadKind,
@@ -1377,19 +1379,21 @@ interface OAuthFlowState {
 let oauthFlow: OAuthFlowState | null = null;
 let oauthFlowId = 0;
 
-function requestConfirmation(req: ConfirmationRequest, signal:AbortSignal):Promise<boolean>{
+function requestConfirmation(req: ConfirmationRequest, signal:AbortSignal, onState?:(pending:boolean)=>void):Promise<boolean>{
   if(signal.aborted || !mainWindow || mainWindow.isDestroyed() || pendingConfirmations.has(req.id))return Promise.resolve(false);
   return new Promise(resolve=>{
     const cancel=()=>finish(false);
     const timer=setTimeout(cancel,5*60_000);
     const finish=(approved:boolean)=>{
       if(!pendingConfirmations.delete(req.id))return;
+      onState?.(false);
       clearTimeout(timer);
       signal.removeEventListener('abort',cancel);
       resolve(approved===true && !signal.aborted);
       if(mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())sendToRenderer('agent:confirm-closed',req.id);
     };
     pendingConfirmations.set(req.id,finish);
+    onState?.(true);
     signal.addEventListener('abort',cancel,{once:true});
     sendToRenderer('agent:confirm',req);
   });
@@ -2897,7 +2901,7 @@ async function executeChatSend(
         }else store.closeUnsettledTurn(chatId,userMessage.id,e.message);
         let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
-        trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done');
+        trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done',undefined,Date.now(),'waiting-answer');
         getTraceStore().recordTurn(trace);emitTrace(trace);
         sendToRenderer('agent:token',chatId,e.message);
         sendToRenderer('agent:done',chatId);
@@ -3025,7 +3029,7 @@ async function executeChatSend(
   // turn started, so there is no later point to catch it at).
   let settled=false;
   let pendingImageTask:ImageTask|undefined;
-  const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string): void => {
+  const finishTrace = (outcome: 'done' | 'stopped' | 'error', error?: string, answerSource?: TraceAnswerSource, reply?:string, taskState?: TaskState): void => {
     if(settled)return;
     if(controller.signal.aborted && outcome!=='stopped'){outcome='stopped';error=undefined;}
     if(!reply&&createdFiles.length)reply=outcome==='stopped'?'Stopped after producing the attached files.':'Files produced before the turn ended.';
@@ -3039,7 +3043,7 @@ async function executeChatSend(
     const running = runningTraces.get(chatId);
     if (!running) return;
     const withSource = answerSource ? traceSetAnswerSource(running, answerSource) : running;
-    const finished = traceFinish(withSource, outcome, error);
+    const finished = traceFinish(withSource, outcome, error, Date.now(), taskState);
     runningTraces.delete(chatId);
     try{getTraceStore().recordTurn(finished);emitTrace(finished);}
     catch(e){logSetup('Trace publication failed: '+String(e));}
@@ -3057,6 +3061,13 @@ async function executeChatSend(
    *  path and Open / Open-folder buttons. Declared here (not after the
    *  message list) because the deterministic picture draw below runs
    *  before the chat model, and the early answer path needs it too. */
+  const confirmWithTaskState = (req: ConfirmationRequest): Promise<boolean> =>
+    requestConfirmation(req, controller.signal, pending => {
+      const running = runningTraces.get(chatId);
+      if (!running || running.outcome !== 'running') return;
+      const updated = traceSetTaskState(running, pending ? 'waiting-permission' : 'running');
+      runningTraces.set(chatId, updated); emitTrace(updated);
+    });
   let createdFiles: CreatedFile[] = [];
   // Advisory acceptance check: never changes text, never launches a tool,
   // never repeats side effects. Off by default, independent of old setting.
@@ -3359,11 +3370,11 @@ async function executeChatSend(
       }
     }
     if (follow?.kind !== 'show' && (!imageModelReady() || imagePackagesOk!==true) && !imageSetupPromise && !imageModelDownloadApproved) {
-      const approved = await requestConfirmation({
+      const approved = await confirmWithTaskState({
         id:'image-setup-'+userMessage.id, toolName:'image_generate',
         summary:'Install missing local picture components (Python, engine or model, up to several GB) for this request?',
         details:{operation:'install local picture components'},
-      },controller.signal);
+      });
       if (!approved || controller.signal.aborted) {
         const message='Picture setup cancelled. No image was generated.';
         if (!controller.signal.aborted) {
@@ -4022,7 +4033,7 @@ async function executeChatSend(
         }
       },
       requestConfirmation:async req=>{
-        const approved=await requestConfirmation(req,controller.signal);
+        const approved=await confirmWithTaskState(req);
         declined=!approved;
         return approved;
       },
@@ -4059,7 +4070,7 @@ async function executeChatSend(
     }
     await validateCompletedResult(finalText);
 
-    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined);
+    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined, !issue && checkAction && toolAttempts===0 && zeroToolAnswerStands(answer) ? 'waiting-answer' : undefined);
     sendToRenderer('agent:done', chatId);
   } catch (e) {
     // A user-pressed Stop aborts the Ollama stream, which rejects here.

@@ -45,6 +45,7 @@ import {
 import OutlinePanel from './OutlinePanel';
 import TracePanel from './TracePanel';
 import { buildOutline, type OutlineTurn, type TurnTrace } from '../../../main/chat-trace.js';
+import { deriveTaskState, TASK_STATE_LABELS, type TaskState } from '../../../main/task-state.js';
 
 interface Props {
   chatId: string | null;
@@ -729,6 +730,13 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const shownTrace =
     (selectedTurnId ? traces.find((t) => t.turnId === selectedTurnId) ?? null : null) ??
     (traces.length > 0 ? traces[traces.length - 1] : null);
+  // Unified task state (Stage 6): authoritative trace state from the main
+  // process; old traces derive from their recorded outcome/tool receipts.
+  const latestTrace = traces.length > 0 ? traces[traces.length - 1] : null;
+  const taskState: TaskState | null = latestTrace
+    ? (busy && latestTrace.outcome !== 'running' ? 'running'
+      : latestTrace.taskState ?? deriveTaskState({ outcome: latestTrace.outcome, toolErrors: latestTrace.tools.map(t => t.error) }))
+    : (busy ? 'running' : null);
 
   /** Scroll spy (v0.2.24): the outline highlights the turn whose question
    *  is nearest above the top of the visible message area. */
@@ -1605,6 +1613,12 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           </div>
         )}
       </div>
+      {taskState && (
+        <div className="task-state-bar" role="status" aria-label={`Task state: ${TASK_STATE_LABELS[taskState]}`}>
+          <span className={`task-state-dot task-state-${taskState}`} aria-hidden="true" />
+          <span>{TASK_STATE_LABELS[taskState]}</span>
+        </div>
+      )}
       {voiceError && (
         <div style={{ padding: '8px 16px', color: '#dc2626', fontSize: 13 }}>
           {voiceError} {voiceSetupOffered && <button className="btn primary" disabled={voiceSetupBusy} onClick={()=>void prepareVoiceHere()}>{voiceSetupBusy?'Preparing…':'Set up voice (download)'}</button>} <button className="btn" disabled={voiceSetupBusy} onClick={() => {setVoiceError('');setVoiceSetupOffered(false);}}>Dismiss</button>

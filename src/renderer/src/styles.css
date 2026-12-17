@@ -386,6 +386,13 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
 .trace-tool-time, .trace-tool-clock, .trace-download-label, .trace-file-path, .trace-download-message { color: var(--text-muted); font-size: 12px; }
 .trace-tool-error { color: var(--danger); font-size: 12px; flex-basis: 100%; overflow-wrap: anywhere; }
 .trace-file-path, .trace-download-message { flex-basis: 100%; overflow-wrap: anywhere; }
+.task-state-bar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; font-size: 13px; font-weight: 600; border-top: 1px solid var(--border); }
+.task-state-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+.task-state-running { background: var(--info-text); }
+.task-state-waiting-answer, .task-state-waiting-permission { background: #d97706; }
+.task-state-done { background: var(--success-text); }
+.task-state-blocked, .task-state-failed { background: var(--danger); }
+.task-state-cancelled { background: var(--text-muted); }
 .trace-pill { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); }
 .trace-pill-ready { background: var(--success-bg); color: var(--success-text); }
 .trace-pill-failed { background: var(--danger-soft); color: var(--danger); }
