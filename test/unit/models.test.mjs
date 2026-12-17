@@ -76,6 +76,25 @@ test('buildRemoteEntry: OpenAI preset fills in the base URL', () => {
   assert.equal(entry.preset, 'openai');
 });
 
+test('buildRemoteEntry: cloud provider presets fill official OpenAI-compatible URLs', () => {
+  const cases = [
+    ['anthropic', 'https://api.anthropic.com/v1'],
+    ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai'],
+    ['openrouter', 'https://openrouter.ai/api/v1'],
+    ['deepseek', 'https://api.deepseek.com/v1'],
+  ];
+  for (const [preset, baseUrl] of cases) {
+    const entry = buildRemoteEntry({ label: '', preset, baseUrl: '', modelName: 'm' });
+    assert.equal(entry.baseUrl, baseUrl, preset);
+    assert.equal(entry.preset, preset);
+  }
+  // Unknown preset falls back to custom, not to a positional preset.
+  assert.throws(
+    () => buildRemoteEntry({ label: '', preset: 'nope', baseUrl: '', modelName: 'm' }),
+    /valid base URL/,
+  );
+});
+
 test('buildRemoteEntry: custom preset validates the URL and strips trailing slashes', () => {
   const entry = buildRemoteEntry({ label: 'My gateway', preset: 'custom', baseUrl: 'https://example.com/v1/', modelName: 'llama' });
   assert.equal(entry.baseUrl, 'https://example.com/v1');

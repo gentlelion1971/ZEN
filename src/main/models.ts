@@ -43,6 +43,9 @@ export interface RemotePreset {
 /** Well-known OpenAI-compatible endpoints. 'custom' lets the user type any URL. */
 export const REMOTE_PRESETS: RemotePreset[] = [
   { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
+  { id: 'anthropic', label: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com/v1' },
+  { id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1' },
   { id: 'custom', label: 'Custom endpoint', baseUrl: '' },
 ];
@@ -206,7 +209,8 @@ export function buildRemoteEntry(input: {
   baseUrl: string;
   modelName: string;
 }): ModelEntry {
-  const preset = REMOTE_PRESETS.find((p) => p.id === input.preset) ?? REMOTE_PRESETS[2];
+  const preset = REMOTE_PRESETS.find((p) => p.id === input.preset)
+    ?? REMOTE_PRESETS.find((p) => p.id === 'custom')!;
   let baseUrl = preset.id === 'custom' ? input.baseUrl.trim() : preset.baseUrl;
   baseUrl = baseUrl.replace(/\/+$/, '');
   if (!/^https?:\/\/.+/.test(baseUrl)) {
