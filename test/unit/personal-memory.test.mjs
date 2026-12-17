@@ -102,3 +102,43 @@ test('retrieval injection is bounded, relevant and cited', () => {
   const core = buildPersonalContext('hello there', files, rows);
   assert.match(core, /Remembered facts/);
 });
+
+test('USER.md card file round-trips and injects bounded cited context', async () => {
+  const { maybeAutoExtract, isLocalOllamaBase } = await import('../../dist/main/personal-memory.js');
+  const dir = tmp();
+  const files = readSoulMemory(dir);
+  assert.match(files.user, /# USER/);
+  assert.ok(files.userPath.endsWith(path.join('profile', 'USER.md')));
+  writeSoulMemory(dir, 'user', '# USER\n- Jijun, Merion Station, America/New_York.\n');
+  const ctx = buildPersonalContext('hello', readSoulMemory(dir), []);
+  assert.match(ctx, /USER\.md/);
+  assert.match(ctx, /Merion Station/);
+  // Opt-in auto extraction: default-off and non-local are no-ops.
+  let called = 0;
+  const extract = async () => { called += 1; return ['x']; };
+  assert.deepEqual(await maybeAutoExtract(false, 'http://127.0.0.1:11434', extract), []);
+  assert.deepEqual(await maybeAutoExtract(true, 'https://example.com', extract), []);
+  assert.equal(called, 0);
+  assert.deepEqual(await maybeAutoExtract(true, 'http://localhost:11434', extract), ['x']);
+  assert.equal(isLocalOllamaBase('http://[::1]:11434'), true);
+});
+
+test('temporal supersession retains old memory marked and retrieval skips it', () => {
+  const dir = tmp();
+  const [oldP] = queueProposals(dir, [{ text: 'Kai tennis practice is on Saturdays.', kind: 'fact' }], 'global', null, null);
+  approveProposal(dir, oldP.id);
+  const [newP] = queueProposals(dir, [{
+    text: 'Kai tennis practice is on Sundays.',
+    kind: 'fact',
+    supersedes: 'Kai tennis practice is on Saturdays.',
+  }], 'global', null, null, true);
+  assert.equal(newP.auto, true);
+  const result = approveProposal(dir, newP.id);
+  assert.equal(result.superseded, true);
+  const memory = readSoulMemory(dir).memory;
+  assert.match(memory, /~~Kai tennis practice is on Saturdays\.~~ \(superseded \d{4}-\d{2}-\d{2} by:/);
+  assert.match(memory, /Kai tennis practice is on Sundays\..*supersedes:/);
+  const ctx = buildPersonalContext('Kai tennis practice day', readSoulMemory(dir), []);
+  assert.match(ctx, /Sundays/);
+  assert.doesNotMatch(ctx, /Saturdays/);
+});

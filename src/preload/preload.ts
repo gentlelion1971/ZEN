@@ -138,8 +138,10 @@ export interface Memory {
 export interface SoulMemoryFiles {
   soul: string;
   memory: string;
+  user: string;
   soulPath: string;
   memoryPath: string;
+  userPath: string;
 }
 
 export interface MemoryProposal {
@@ -150,6 +152,8 @@ export interface MemoryProposal {
   projectId: string | null;
   sourceChatId: string | null;
   createdAt: string;
+  supersedes?: string;
+  auto?: boolean;
 }
 
 /** A scheduled job, as listed in Settings (v0.2.28). Mirror of the
@@ -474,13 +478,16 @@ const api = {
   },
   soulMemory: {
     get: (): Promise<SoulMemoryFiles> => ipcRenderer.invoke('soul-memory:get'),
-    save: (which: 'soul' | 'memory', content: string): Promise<SoulMemoryFiles> =>
+    save: (which: 'soul' | 'memory' | 'user', content: string): Promise<SoulMemoryFiles> =>
       ipcRenderer.invoke('soul-memory:save', which, content),
     proposals: (): Promise<MemoryProposal[]> => ipcRenderer.invoke('soul-memory:proposals'),
     proposeFromChat: (chatId: string): Promise<MemoryProposal[]> =>
       ipcRenderer.invoke('soul-memory:propose-from-chat', chatId),
     approve: (id: string): Promise<MemoryProposal> => ipcRenderer.invoke('soul-memory:approve', id),
     reject: (id: string): Promise<void> => ipcRenderer.invoke('soul-memory:reject', id),
+    autoProposals: (): Promise<boolean> => ipcRenderer.invoke('soul-memory:auto-proposals'),
+    setAutoProposals: (enabled: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('soul-memory:set-auto-proposals', enabled),
   },
   tasks: {
     list: (projectId?: string | null): Promise<TaskItem[]> => ipcRenderer.invoke('tasks:list', projectId ?? null),

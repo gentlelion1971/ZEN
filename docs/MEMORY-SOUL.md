@@ -105,3 +105,16 @@ is the most valuable future borrow once memory volume grows.
 Remaining: automatic post-turn extraction proposals (opt-in setting),
 USER.md profile card, temporal supersession, optional local embeddings
 behind measured recall need, physical Windows verification.
+
+## Stage 6 improvements (2026-12-16)
+
+- USER.md joins SOUL.md/MEMORY.md as a user-owned card (who the user is),
+  injected as a bounded cited excerpt.
+- Opt-in automatic post-turn memory proposals: default off, local Ollama
+  only, approval queue only; nothing is remembered without approval.
+- Temporal supersession: extraction may mark a proposal as superseding an
+  exact older approved memory; on approval the old bullet is retained
+  struck through with provenance and excluded from retrieval.
+- Retrieval: superseded entries skipped, provenance stripped before
+  injection, approved-date recency boost, near-duplicate suppression.
+  Project isolation unchanged; no second runtime or vector database.
