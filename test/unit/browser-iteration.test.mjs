@@ -235,3 +235,51 @@ test('real session: open a general observed link, then go back', {timeout:90000}
   assert.equal(browserState(chat).mode,'idle');
   session.close();
 });
+
+test('listing-only verified claim is sent back for detail iteration',async()=>{
+  const chat='iteration-listing-only';const actions=[];
+  const request='shop boy shoes size 7 black sneaker less than $50 on walmart.com';
+  const tool=fakePageTool(chat,request,{
+    search:{url:'https://shop.example/search',title:'Results',
+      text:'Shoe A $13.99 size 7 Shoe B $18.99 size 7',
+      listedOffers:[{title:'Shoe A',price:13.99,url:'https://shop.example/a'},
+        {title:'Shoe B',price:18.99,url:'https://shop.example/b'}],
+      links:[{ref:'r1',label:'Shoe A',listing:true},{ref:'r2',label:'Shoe B',listing:true}]},
+    'open:r1':{url:'https://shop.example/a',title:'Shoe A',text:'Shoe A black $13.99 size 7 in stock'},
+    back:{url:'https://shop.example/search',title:'Results',text:'Shoe A $13.99 Shoe B $18.99',
+      links:[{ref:'r3',label:'Shoe B',listing:true}]},
+    'open:r3':{url:'https://shop.example/b',title:'Shoe B',text:'Shoe B black $18.99 sizes 5 6 only'},
+  },actions);
+  const {answer,seen}=await scriptedTurn(chat,request,tool,[
+    {action:'search',query:'boy shoes size 7 black sneaker'},
+    // Model tries to finish from the listing alone, claiming verification.
+    'Verified Matches: Shoe A $13.99 size 7, Shoe B $18.99 size 7.',
+    {action:'open',ref:'r1'},
+    {action:'record',claim:'Shoe A detail-verified black size 7 $13.99 in stock',
+      evidence:'Shoe A black $13.99 size 7 in stock'},
+    {action:'back'},
+    {action:'open',ref:'r3'},
+    {action:'record',claim:'Shoe B rejected: no size 7 on detail page',evidence:'sizes 5 6 only'},
+    'Detail-verified: Shoe A black size 7 $13.99 in stock. Shoe B rejected (no size 7).',
+  ]);
+  assert.deepEqual(actions,['search','open:r1','record','back','open:r3','record']);
+  assert.ok(seen.some(input=>input.messages.some(m=>String(m.content).includes('listing/search results alone do not verify'))));
+  assert.match(answer,/2 candidate detail page\(s\) opened of 2 listing candidate\(s\)/);
+});
+
+test('evidence grading labels listing-only candidates unverified',()=>{
+  const state=new BrowserTaskState('shop size 7 under $50');
+  const feedback=state.observe('search',{query:'shoes'},{
+    url:'https://shop.example/search',text:'Shoe A $13.99',
+    listedOffers:[{title:'Shoe A',price:13.99,url:'https://shop.example/a'}],
+    links:[{ref:'r1',label:'Shoe A',listing:true}]});
+  assert.match(feedback.nextStep,/listing evidence only/);
+  assert.match(feedback.nextStep,/top 5-8/);
+  assert.equal(feedback.browserTask.coverage.detailPagesOpened,0);
+  assert.equal(state.needsDetailVerification('Verified Matches: Shoe A'),true);
+  assert.equal(state.needsDetailVerification('Listing-only / unverified: Shoe A (detail page not opened)'),false);
+  state.observe('open',{ref:'r1'},{url:'https://shop.example/a',text:'Shoe A $13.99 size 7 in stock'});
+  assert.ok(state.record({claim:'Shoe A detail-verified',evidence:'size 7 in stock'}).snapshot);
+  assert.equal(state.needsDetailVerification('Verified Matches: Shoe A'),false);
+  assert.match(state.coverageNote(),/1 candidate detail page\(s\) opened of 1 listing candidate\(s\)/);
+});
