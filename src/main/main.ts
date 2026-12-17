@@ -208,6 +208,10 @@ import { terminateOcr, ocrDataReady, setOcrDataProvider } from './tools/ocr.js';
 import type { ConfirmationRequest, CreatedFile, ToolDefinition } from './tools/types.js';
 import { DEFAULT_PROJECT_PERMISSIONS, MAIN_CHAT_PERMISSIONS } from './tools/types.js';
 import { builtinTools } from './tools/builtin.js';
+import { trackingTools, PROACTIVE_SETTING_KEY } from './tools/tracking.js';
+import { normalizeNewItem, transition, logActivity, type TrackedStatus } from './goals-tracking.js';
+import { approveProfileProposal, buildPeopleContext, deleteProfile, listProfileProposals, listProfiles, rejectProfileProposal, writeProfile, type ProfileKind } from './people-profiles.js';
+import { parseProactiveConfig } from './proactive.js';
 import { createAvatarTools } from './tools/avatar.js';
 import { type ImageGenerationOutcome } from './tools/image.js';
 import { calendarTools } from './tools/calendar.js';
@@ -973,6 +977,7 @@ setPdfRenderer(async (paragraphs) => {
 });
 const ALL_TOOLS: ToolDefinition[] = [
   ...builtinTools,
+  ...trackingTools,
   ...scheduledJobTools,
   ...createAvatarTools((url) => sendToRenderer('avatar:changed', url)),
 
@@ -1941,6 +1946,39 @@ function registerIpc(): void {
     store.createTask(title, projectId, dueAt),
   );
   ipcMain.handle('tasks:set-status', (_e, id: string, status: 'open' | 'done') => store.setTaskStatus(id, status));
+
+  // Tracked goals & commitments + proactive patrol + people/groups profiles.
+  ipcMain.handle('tracking:list', () => store.listTrackedItems());
+  ipcMain.handle('tracking:create', (_e, input: { kind: never; title: string; detail?: string; dueAt?: string | null }) =>
+    store.createTrackedItem(normalizeNewItem({ ...input, projectId: null })));
+  ipcMain.handle('tracking:update', (_e, id: string, patch: { note?: string; status?: TrackedStatus; evidence?: string }) => {
+    const item = store.getTrackedItem(id);
+    if (!item) throw new Error('Tracked item not found.');
+    let next = {};
+    if (patch.note) next = { ...next, ...logActivity(item, patch.note) };
+    if (patch.status) next = { ...next, ...transition(item, patch.status, patch.evidence) };
+    return store.updateTrackedItem(id, next);
+  });
+  ipcMain.handle('tracking:delete', (_e, id: string) => store.deleteTrackedItem(id));
+  ipcMain.handle('proactive:get', () => parseProactiveConfig(store.getSetting(PROACTIVE_SETTING_KEY, '')));
+  ipcMain.handle('proactive:set', (_e, config: Record<string, unknown>) => {
+    const next = parseProactiveConfig(JSON.stringify({
+      ...parseProactiveConfig(store.getSetting(PROACTIVE_SETTING_KEY, '')), ...config,
+    }));
+    store.setSetting(PROACTIVE_SETTING_KEY, JSON.stringify(next));
+    return next;
+  });
+  ipcMain.handle('profiles:list', () => ({
+    people: listProfiles(dataDir(), 'people'),
+    groups: listProfiles(dataDir(), 'groups'),
+    proposals: listProfileProposals(dataDir()),
+  }));
+  ipcMain.handle('profiles:save', (_e, kind: ProfileKind, name: string, content: string) =>
+    writeProfile(dataDir(), kind, name, content));
+  ipcMain.handle('profiles:delete', (_e, kind: ProfileKind, name: string) =>
+    deleteProfile(dataDir(), kind, name));
+  ipcMain.handle('profiles:approve', (_e, id: string) => approveProfileProposal(dataDir(), id));
+  ipcMain.handle('profiles:reject', (_e, id: string) => rejectProfileProposal(dataDir(), id));
 
   // Email
   ipcMain.handle('email:accounts', () =>
@@ -3848,7 +3886,9 @@ async function executeChatSend(
   ];
   // SOUL.md + cited, bounded memory retrieval (local files only).
   // Project memories above are already scoped to this chat's project.
-  const personalContext = buildPersonalContext(text, readSoulMemory(dataDir()), memories);
+  const peopleContext = buildPeopleContext(dataDir(), text);
+  const personalContext = [buildPersonalContext(text, readSoulMemory(dataDir()), memories), peopleContext]
+    .filter(Boolean).join('\n');
   // The dedicated output folder (v0.2.23): the agent is told its path
   // so a created file goes somewhere real instead of an invented path.
   // If the folder cannot be resolved, the prompt line is omitted and

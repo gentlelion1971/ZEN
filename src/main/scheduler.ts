@@ -10,6 +10,7 @@ import { browserService } from './tools/browser.js';
 import { cleanupAttachments } from './tools/attachments.js';
 import { ResourceRuntime, sharedResourceRuntime } from './resource-runtime.js';
 import { ResourceLane } from './turn-lane.js';
+import { buildBriefing, buildFollowUp, parseProactiveConfig, patrolDecision, type PatrolState } from './proactive.js';
 
 export interface SchedulerDeps {
   mailboxLane?: ResourceLane;
@@ -105,6 +106,14 @@ export class Scheduler {
       if(signal.aborted||this.runtime.closed)return;
       store.markWatchRun(w.id, nextRunAt(interval));
     }
+    // Proactive patrol (opt-in, default off, local data only): morning
+    // briefing + follow-up on overdue/blocked tracked items, silent in
+    // quiet hours. Briefings land in local notifications.
+    try {
+      this.runProactivePatrol(now);
+    } catch (e) {
+      console.error('[scheduler] proactive patrol failed:', e);
+    }
     // Scheduled jobs remain detached and deduplicated. Their read and model
     // phases use the same runtime; never lease the orchestration itself.
     if (this.deps.runScheduledJob) {
@@ -121,6 +130,36 @@ export class Scheduler {
         this.tasks.add(task);
       }
     }
+  }
+
+  private runProactivePatrol(now: Date): void {
+    const config = parseProactiveConfig(store.getSetting('proactive-config', ''));
+    if (!config.enabled) return;
+    let state: PatrolState = { lastBriefingDate: null, lastFollowUpAt: null };
+    try { state = { ...state, ...JSON.parse(store.getSetting('proactive-state', '{}')) }; } catch { /* fresh state */ }
+    const action = patrolDecision(config, state, now);
+    if (action === 'none') return;
+    if (action === 'briefing') {
+      const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+      const dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toISOString();
+      const body = buildBriefing({
+        tracked: store.listTrackedItems(),
+        tasks: store.listTasks(undefined),
+        reminders: store.listReminders(false),
+        events: store.listEvents(dayStart, dayEnd),
+      }, now);
+      this.deps.notify('Morning briefing', body);
+      store.addNotification('briefing', 'Morning briefing', body);
+      state.lastBriefingDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    } else {
+      const body = buildFollowUp(store.listTrackedItems(), now);
+      state.lastFollowUpAt = now.toISOString();
+      if (body) {
+        this.deps.notify('Follow-up', body);
+        store.addNotification('follow-up', 'Follow-up', body);
+      }
+    }
+    store.setSetting('proactive-state', JSON.stringify(state));
   }
 
   /**

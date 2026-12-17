@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { ChatSummary, Memory, MemoryProposal, Project } from '../../../preload/preload.js';
+import type { ChatSummary, Memory, MemoryProposal, ProfilePage, ProfileProposal, Project } from '../../../preload/preload.js';
 
 // SOUL / MEMORY cards (local Markdown files the user owns) plus the
 // extraction proposal queue: the model proposes, the user approves.
@@ -24,6 +24,9 @@ export default function MemoryView() {
   const [chatId, setChatId] = useState('');
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
+  const [people, setPeople] = useState<ProfilePage[]>([]);
+  const [groups, setGroups] = useState<ProfilePage[]>([]);
+  const [profileProposals, setProfileProposals] = useState<ProfileProposal[]>([]);
 
   const load = () => {
     // v0.2.32: a list IPC resolving null is an empty list, never a
@@ -41,6 +44,11 @@ export default function MemoryView() {
     }).catch(() => undefined);
     window.agent.soulMemory.autoProposals().then((v) => setAutoProposals(v === true)).catch(() => undefined);
     window.agent.soulMemory.proposals().then((v) => setProposals(Array.isArray(v) ? v : [])).catch(() => undefined);
+    window.agent.profiles.list().then((v) => {
+      setPeople(Array.isArray(v?.people) ? v.people : []);
+      setGroups(Array.isArray(v?.groups) ? v.groups : []);
+      setProfileProposals(Array.isArray(v?.proposals) ? v.proposals : []);
+    }).catch(() => undefined);
     window.agent.chats.list().then((c) => {
       const list = Array.isArray(c) ? c : [];
       setChats(list);
@@ -173,6 +181,33 @@ export default function MemoryView() {
               ))}
             </tbody>
           </table>
+        )}
+      </div>
+      <div className="card">
+        <h3>People &amp; groups</h3>
+        <p className="muted">One local Markdown page per person or group (profile/people, profile/groups) — never uploaded, never shared. Model-proposed facts need your approval below.</p>
+        {[...people, ...groups].length === 0 ? <p className="muted">No profiles yet.</p> : (
+          <table><tbody>
+            {[...people, ...groups].map((page) => (
+              <tr key={`${page.kind}:${page.slug}`}>
+                <td>{page.name}<div className="muted">{page.kind} · {page.filePath}</div></td>
+                <td><button className="btn danger" onClick={async () => { await window.agent.profiles.remove(page.kind, page.name); load(); }}>Delete</button></td>
+              </tr>
+            ))}
+          </tbody></table>
+        )}
+        {profileProposals.length > 0 && (
+          <table><tbody>
+            {profileProposals.map((proposal) => (
+              <tr key={proposal.id}>
+                <td>{proposal.name}: {proposal.text}</td>
+                <td>
+                  <button className="btn primary" onClick={async () => { await window.agent.profiles.approve(proposal.id); load(); }}>Approve</button>{' '}
+                  <button className="btn danger" onClick={async () => { await window.agent.profiles.reject(proposal.id); load(); }}>Reject</button>
+                </td>
+              </tr>
+            ))}
+          </tbody></table>
         )}
       </div>
       <h3>Global memory</h3>
