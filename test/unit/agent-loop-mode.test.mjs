@@ -201,7 +201,7 @@ test('shadow: current upload matches planner identity despite identical filename
   assert.equal(directLoopCandidate({...facts,enabled:false},'fixture',registry),undefined);
 });
 
-test('continuation requires a bound request and offered source, preserves prior receipts', () => {
+test('shadow: continuation requires a bound request and offered source, preserves prior receipts', async () => {
   const text = 'Explain the second line';
   const current = row('now',text);
   const previous = {kind:'chat',status:'stopped',goal:'Read',requestIds:['old'],
@@ -215,7 +215,17 @@ test('continuation requires a bound request and offered source, preserves prior 
   assert.equal(candidate('old',{...previous,sourceIds:['missing']}),undefined);
   const plan = candidate('old');
   assert.equal(plan.contextScope,'task');
+  const calls = [];
+  const legacy = await withFetch([
+    {kind:'chat',intent:'question',contextScope:'task',effort:'normal',continuation:true},
+    {kind:'chat',effort:'normal',sourceMode:'single',sourceRefs:['a2'],continuation:true},
+  ],calls,()=>semanticPlan('http://localhost','fixture',text,'','',new AbortController().signal,'',registry,previous,history));
+  assert.equal(calls.length,2);
   const next = taskForPlan(previous,plan,current,resolveExecutionSources(plan,registry));
+  const baseline = taskForPlan(previous,legacy,current,resolveExecutionSources(legacy,registry));
+  assert.deepEqual(next.sourceIds,baseline.sourceIds);
+  assert.deepEqual(next.requestIds,baseline.requestIds);
+  assert.deepEqual(next.ledger,baseline.ledger);
   assert.deepEqual(next.requestIds,['old','now']);
   assert.deepEqual(next.sourceIds,previous.sourceIds);
   assert.deepEqual(next.ledger,previous.ledger);
@@ -262,4 +272,14 @@ test('Stop inside handler retains one real receipt and skips the next call', asy
     })),{name:'AbortError'});
   assert.deepEqual(events,['saved',[true,true]]);
   assert.equal(calls.length,1);
+});
+
+test('unsafe page batch reports both rejected proposals without handler evidence', async()=>{
+  const traces = [];
+  const page = {function:{name:'web_current_page',arguments:{action:'read'}}};
+  const answer = await withFetch([{toolCalls:[page,proposal]}],[],()=>turn('inspect',[],{
+    onTraceEvent:(e,saved)=>traces.push([e.name,e.ok,saved]),
+  }));
+  assert.match(answer,/No action ran/);
+  assert.deepEqual(traces,[['web_current_page',false,false],['read_fixture',false,false]]);
 });
