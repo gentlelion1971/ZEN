@@ -1,3 +1,6 @@
+import { ResourceAdmission } from './resource-admission.js';
+import { currentVramBudgetMiB } from './resource-runtime.js';
+
 // Adaptive model residency policy (Stage 5, Lane D).
 //
 // Pure decision function: given the VRAM admission budget (from
@@ -103,3 +106,121 @@ export function planResidency(
 export function keepAliveFor(role: ModelRole): number | string {
   return role === 'frontdesk' ? -1 : '5m';
 }
+
+interface ProviderUse {
+  base: string;
+  model: string;
+  frontDesk?: boolean;
+  signal?: AbortSignal;
+  estimatedVramMiB?: number;
+  fetcher?: typeof fetch;
+}
+
+const tag = (name: string) => name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest';
+
+function localEndpoint(base: string): string | undefined {
+  try {
+    const u = new URL(base);
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password ||
+        u.search || u.hash || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) return;
+    return u.href.replace(/\/$/, '');
+  } catch { return; }
+}
+
+// Serialize provider transitions through response/reader settlement. This is
+// a provider mutex, not another claim on the turn's shared hardware budget.
+export class OllamaResidency {
+  private readonly gate = new ResourceAdmission({cpuSlots:0,ramMiB:0,gpuSlots:0,vramMiB:0,modelSlots:1});
+  private sequence = 0;
+  private readonly desks = new Map<string,string>();
+  private readonly completed = new Map<string,number>();
+  private readonly footprints = new Map<string,number>();
+
+  constructor(private readonly budget = currentVramBudgetMiB,
+    // Loopback alone is never proof that no other client can use a runner.
+    private exclusive: (base: string) => boolean = () => false) {}
+
+  // Only the composition root can supply this check. It must cover all
+  // clients of this endpoint and remain valid through the expiry request.
+  setExclusiveProviderCheck(check: (base: string) => boolean) {
+    this.exclusive = check;
+  }
+
+  selectFrontDesk(base: string, model: string) {
+    const endpoint = localEndpoint(base);
+    if (endpoint && model && !/cloud/i.test(model)) this.desks.set(endpoint, tag(model));
+  }
+
+  async use<T>(opts: ProviderUse, execute: (keepAlive?: number | string) => Promise<T>): Promise<T> {
+    const {signal, model, fetcher = fetch} = opts;
+    signal?.throwIfAborted();
+    const base = localEndpoint(opts.base);
+    if (!base || /cloud/i.test(model)) return execute();
+    const name = tag(model);
+    const key = (id: string) => base + '\n' + id;
+    return this.gate.run({owner:'ollama:' + ++this.sequence, resources:{modelSlots:1}, signal}, async () => {
+      if (opts.frontDesk) this.selectFrontDesk(base, model);
+      const role = (): ModelRole => this.desks.get(base) === name ? 'frontdesk' : 'specialist';
+      const budget = this.budget();
+      const inspect = async (): Promise<ResidentModel[]> => {
+        const timeout = AbortSignal.timeout(3000);
+        const response = await fetcher(base + '/api/ps', {redirect:'error',
+          signal: signal ? AbortSignal.any([signal,timeout]) : timeout});
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw Error('Unable to verify Ollama residency');
+        }
+        const data = await response.json() as {models: {name:string;size_vram?:number;busy?:boolean}[]};
+        if (!Array.isArray(data.models)) throw Error('Invalid Ollama residency');
+        return data.models.map(m => {
+          if (!m?.name || typeof m.name !== 'string') throw Error('Invalid resident model');
+          const id = tag(m.name);
+          const vramMiB = nonNegInt(m.size_vram) ? Math.ceil(m.size_vram / 1048576) : 0;
+          if (vramMiB) this.footprints.set(key(id),vramMiB);
+          const used = this.completed.get(key(id));
+          return {model:id, vramMiB, lastUsedAt:used ?? 0,
+            role:this.desks.get(base) === id ? 'frontdesk' : 'specialist',
+            busy:!!m.busy || !used || !vramMiB || !this.exclusive(base)};
+        });
+      };
+      // File size is not a VRAM measurement. Unknown footprints use provider offload.
+      // A missing inventory endpoint is not evidence that any runner is idle.
+      // Keep compatible chat-only servers usable, without sending unloads.
+      const residents = budget ? await inspect().catch(() => undefined) : undefined;
+      signal?.throwIfAborted();
+      const estimate = opts.estimatedVramMiB ?? this.footprints.get(key(name)) ?? 0;
+      const plan = planResidency(estimate && residents ? budget : 0, residents ?? [],
+        {model:name,role:role(),estimatedVramMiB:estimate});
+      if (!plan.admit) throw Error(plan.reason);
+      let current = residents ?? [];
+      for (const id of plan.evict) {
+        signal?.throwIfAborted();
+        if (!current.some(m => m.model === id)) continue;
+        if (current.some(m => m.model === id && m.busy) || !this.exclusive(base) || this.desks.get(base) === id || /cloud/i.test(id)) throw Error('Residency ownership changed');
+        // Once dispatched, wait for acknowledgement even if the requester cancels.
+        const response = await fetcher(base + '/api/generate', {method:'POST',redirect:'error',
+          headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),
+          body:JSON.stringify({model:id,stream:false,keep_alive:0})});
+        const ack = await response.json() as {done?:boolean;error?:string};
+        signal?.throwIfAborted();
+        current = await inspect();
+        if (!response.ok || ack.done !== true || ack.error || current.some(m => m.model === id)) {
+          throw Error('Ollama expiry not confirmed');
+        }
+        this.completed.delete(key(id));
+      }
+      signal?.throwIfAborted();
+      if (plan.evict.length) {
+        const verified = planResidency(budget,current,{model:name,role:role(),estimatedVramMiB:estimate});
+        if (!verified.admit || verified.evict.length) throw Error('Residency changed during expiry');
+      }
+      this.completed.delete(key(name));
+      const result = await execute(keepAliveFor(role()));
+      signal?.throwIfAborted();
+      this.completed.set(key(name),Date.now());
+      return result;
+    });
+  }
+}
+
+export const ollamaResidency = new OllamaResidency();
