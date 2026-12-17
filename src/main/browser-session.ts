@@ -509,7 +509,7 @@ export class BrowserSession {
           const anchors=[];
           for(let index=0;index<Math.min(links.length,500)&&anchors.length<12;index++){
             const link=links[index];
-            if(!(link instanceof HTMLAnchorElement)||link.origin!==location.origin||!inView(link)||!label(link))continue;
+            if(!(link instanceof HTMLAnchorElement)||link.origin!==location.origin||link.hasAttribute('download')||!inView(link)||!label(link))continue;
             anchors.push({index,label:label(link),href:link.href});
           }
           let text='';
