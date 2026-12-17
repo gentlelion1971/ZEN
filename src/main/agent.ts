@@ -8,7 +8,7 @@ import {runTurn} from './vendor/deepseek/turn.js';
 // loops until the model answers with plain text.
 // All code, comments, log messages and docs in this project are English only.
 
-import { ollamaChatStream, trimHistoryForContext, type OllamaMessage, type OllamaToolDef } from './ollama.js';
+import { isOllamaXmlToolCallError, ollamaChatStream, parseXmlToolCalls, trimHistoryForContext, type OllamaMessage, type OllamaToolDef } from './ollama.js';
 import { openAiChatStream } from './openai-chat.js';
 import { logAgentEvent } from './agent-log.js';
 import type { TraceToolCall } from './chat-trace.js';
@@ -279,6 +279,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     let result:ToolResult;
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
+    partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(result) });
     try{
       // Persist successful handler evidence before publishing diagnostic events.
       // A trace callback must not prevent durable recording of an actual effect.
@@ -301,10 +302,48 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   // answer as a second layer.
   const stripToolError = (text: string): string => text;
 
-  return runTurn<string>({
+  // Partial-progress preservation (owner demo crash, 2026-12-17): a
+  // multi-step turn (skill demo one by one) ran two tools, then the
+  // model emitted a malformed XML tool call and the whole turn ended
+  // as a raw parser error with the completed demo results gone. Keep a
+  // bounded record of finished steps and assistant narration so a
+  // later failure returns what was actually completed, in plain words.
+  const partialText: string[] = [];
+  const partialResults: Array<{ name: string; ok: boolean; summary: string }> = [];
+  let xmlToolCallRetries = 0;
+  const summarizeResult = (result: ToolResult): string => {
+    const cap = (value: string): string => value.length > 300 ? `${value.slice(0, 300)}…` : value;
+    if (!result.ok) return cap(result.error ?? 'failed');
+    const data = result.data;
+    if (typeof data === 'string') return cap(data);
+    if (data && typeof data === 'object') {
+      const record = data as Record<string, unknown>;
+      for (const key of ['summary', 'message', 'title', 'detail']) {
+        if (typeof record[key] === 'string' && record[key]) return cap(record[key] as string);
+      }
+      try { return cap(JSON.stringify(data)); } catch { return 'completed'; }
+    }
+    return 'completed';
+  };
+  const partialAnswer = (note: string): string => {
+    const sections: string[] = [];
+    if (partialText.length) sections.push(partialText.join('\n\n'));
+    if (partialResults.length) {
+      sections.push('Completed so far:\n' + partialResults
+        .map((entry) => `- ${entry.name}: ${entry.ok ? 'succeeded' : 'failed'} — ${entry.summary}`)
+        .join('\n'));
+    }
+    sections.push(note);
+    return sections.join('\n\n');
+  };
+  const malformedNote = 'I could not finish the remaining steps because the local model produced a malformed tool call. ' +
+    'The completed results above are preserved — ask me to continue and I will pick up from there without repeating finished steps.';
+
+  const exhaustedValue = 'I ran out of tool steps before finishing. Please try a smaller request.';
+  const turnResult = await runTurn<string>({
     signal: opts.signal,
     limit: opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
-    exhausted: 'I ran out of tool steps before finishing. Please try a smaller request.',
+    exhausted: exhaustedValue,
     record: (event, step, reason) => {
       if (event === 'turn/end') logTurn();
       if (event === 'step/start' || event === 'turn/end')
@@ -320,27 +359,65 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         opts.onToken(value);
         return {kind:'completed',value};
       }
-      const turn = opts.remote
-        ? await openAiChatStream({
-            baseUrl: opts.remote.baseUrl,
-            apiKey: opts.remote.apiKey,
-            model: opts.remote.modelName,
-            messages,
-            tools,
-            onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
-            signal: opts.signal,
-          })
-        : await ollamaChatStream({
-            model: opts.model,
-            messages:context,
-            tools:visible,
-            think: opts.think,
-            onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
-            onThinking: token=>{if(!opts.signal?.aborted)opts.onThinking?.(token);},
-            signal: opts.signal,
-          });
+      let turn: { content: string; toolCalls: Array<{ function: { name: string; arguments: Record<string, unknown> } }>; toolsUnsupported?: boolean };
+      try {
+        turn = opts.remote
+          ? await openAiChatStream({
+              baseUrl: opts.remote.baseUrl,
+              apiKey: opts.remote.apiKey,
+              model: opts.remote.modelName,
+              messages,
+              tools,
+              onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
+              signal: opts.signal,
+            })
+          : await ollamaChatStream({
+              model: opts.model,
+              messages:context,
+              tools:visible,
+              think: opts.think,
+              onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
+              onThinking: token=>{if(!opts.signal?.aborted)opts.onThinking?.(token);},
+              signal: opts.signal,
+            });
+      } catch (error) {
+        opts.signal?.throwIfAborted();
+        const partial = (error as { partialContent?: unknown })?.partialContent;
+        if (typeof partial === 'string' && partial.trim()) {
+          const cleaned = parseXmlToolCalls(partial).content;
+          if (cleaned && !partialText.includes(cleaned)) partialText.push(cleaned);
+        }
+        if (isOllamaXmlToolCallError(error) && xmlToolCallRetries < 2) {
+          xmlToolCallRetries++;
+          const done = partialResults.map((entry) => entry.name);
+          reminder = 'Your previous tool call was malformed XML and could not be parsed. ' +
+            'Emit tool calls only through the structured tool-calling mechanism, never as <function> XML text. ' +
+            (done.length
+              ? `These steps already completed and must not be repeated: ${done.join(', ')}. Continue with the next unfinished step, or summarize the completed results if nothing remains.`
+              : 'Retry the intended step with a structured tool call, or answer in plain text.');
+          opts.onThinking?.('The model produced a malformed tool call. Retrying with correction feedback.\n');
+          return {kind:'continue'};
+        }
+        if (partialResults.length || partialText.length) {
+          return {kind:'completed',value:partialAnswer(isOllamaXmlToolCallError(error)
+            ? malformedNote
+            : 'I could not finish the remaining steps. The completed results above are preserved — ask me to continue and I will pick up from there without repeating finished steps.')};
+        }
+        if (isOllamaXmlToolCallError(error)) {
+          return {kind:'completed',value:'The local model produced a malformed tool call and I could not recover it. Please send the request again.'};
+        }
+        throw error;
+      }
       opts.signal?.throwIfAborted();
+      // A model that answers with XML tool-call text instead of a
+      // structured call: recover the intended calls, strip the markup.
+      if (!turn.toolCalls.length && turn.content.includes('<function')) {
+        const extracted = parseXmlToolCalls(turn.content);
+        if (extracted.toolCalls.length) turn = { ...turn, content: extracted.content, toolCalls: extracted.toolCalls };
+      }
       const { content, toolCalls } = turn;
+      if (toolCalls.length && content.trim() && !partialText.includes(content.trim()))
+        partialText.push(content.trim());
       if ('toolsUnsupported' in turn && turn.toolsUnsupported) toolsUnsupported = true;
       // Discovery has no side effects. If the next response ends without
       // a call, bind a single browser operation from the current turn only.
@@ -595,4 +672,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       return {kind:'continue'};
     },
   });
+  if (turnResult === exhaustedValue && (partialResults.length || partialText.length))
+    return partialAnswer('I ran out of tool steps before finishing the remaining steps. The completed results above are preserved — ask me to continue and I will pick up from there.');
+  return turnResult;
 }
