@@ -46,7 +46,8 @@ export class ResourceRuntime {
   private readonly closing = new AbortController();
   private readonly jobs = new Set<Promise<unknown>>();
   private pendingBudget?: ResourceBudget;
-  constructor(budget: ResourceBudget, private readonly maxQueued = 20) { this.admission = new ResourceAdmission(budget, maxQueued); }
+  private readonly maxQueued: number;
+  constructor(budget: ResourceBudget, maxQueued = 20) { this.maxQueued = maxQueued; this.admission = new ResourceAdmission(budget, maxQueued); }
   // Capacity can change only at an idle setup/settings checkpoint. Never
   // shrink or replace the allocator while a lease or waiter exists.
   refreshBudget(budget: ResourceBudget): boolean {
@@ -113,4 +114,9 @@ export function sharedResourceRuntime(survey?: unknown): ResourceRuntime {
 // active work prevented a refresh; the caller may retry at an idle checkpoint.
 export function refreshResourceRuntimeSurvey(survey: unknown): boolean {
   return sharedResourceRuntime(survey).refreshBudget(nativeBudget(survey));
+}
+
+// A provider probe must not initialize the singleton ahead of the host survey.
+export function currentVramBudgetMiB(): number {
+  return shared?.snapshot().budget.vramMiB ?? 0;
 }

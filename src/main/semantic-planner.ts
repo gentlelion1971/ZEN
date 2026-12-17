@@ -1,4 +1,4 @@
-import {ollamaBadRequest} from './ollama.js';
+import {ollamaResidency} from './model-residency.js';
 import {defaultBrowser,namedSiteHomepage,UnrequestedBrowser} from './browser-launch.js';
 import {siteSearchRequest} from './shopping-constraints.js';
 import {targetLanguageValue,translationArguments,translationEdges} from './translation.js';
@@ -119,7 +119,7 @@ function selectSources(plan:SemanticPlan, registry:ContentRegistry, offered:Cont
   }
 }
 
-async function ask(base:string,model:string,system:string,user:string,format:object,signal:AbortSignal):Promise<string>{ const r=await fetch(`${base}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format,messages:[{role:'system',content:system},{role:'user',content:user}],options:{num_ctx:8192,num_predict:512,temperature:0}}),signal}); if(r.status===400)throw new PlannerServiceError('Planner HTTP 400. '+await ollamaBadRequest(r)); if(r.status>=500||r.status===429)throw new PlannerServiceError(`Planner HTTP ${r.status}. The local model service could not handle this request.`); if(!r.ok)throw new Error(`Planner HTTP ${r.status}`); const j=await r.json() as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string}; if(j.error||j.done===false||j.done_reason==='length')throw Error(j.error||'Incomplete planner output');return j.message?.content??''; }
+async function ask(base:string,model:string,system:string,user:string,format:object,signal:AbortSignal):Promise<string>{ const r=await ollamaResidency.chat({base,model,signal},{stream:false,think:false,format,messages:[{role:'system',content:system},{role:'user',content:user}],options:{num_ctx:8192,num_predict:512,temperature:0}}); if(r.status===400)throw new PlannerServiceError('Planner HTTP 400. '+(typeof r.body?.error==='string'&&r.body.error.length<=300?r.body.error:'The model service rejected the request format.')); if(r.status>=500||r.status===429)throw new PlannerServiceError(`Planner HTTP ${r.status}. The local model service could not handle this request.`); if(!r.ok)throw new Error(`Planner HTTP ${r.status}`); const j=r.body as {message?:{content?:string};done?:boolean;done_reason?:string;error?:string}; if(j.error||j.done===false||j.done_reason==='length')throw Error(j.error||'Incomplete planner output');return j.message?.content??''; }
 // A read-only research request is not a request to launch a browser with
 // an invented destination. Keep the decision distinct from native actions.
 async function resolveBrowserDecision(base:string,model:string,current:string,signal:AbortSignal){

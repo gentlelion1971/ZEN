@@ -9,11 +9,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  agentLoopDirectEnabled, directLoopEligible, directLoopPlan, DIRECT_LOOP_MAX_TEXT,
+  agentLoopDirectEnabled, chooseDirectLoopPlan, directLoopCandidate, directLoopEligible, directLoopPlan, DIRECT_LOOP_MAX_TEXT,
 } from '../../dist/main/agent-loop-mode.js';
 import { runAgentTurn } from '../../dist/main/agent.js';
 import { semanticPlan } from '../../dist/main/semantic-planner.js';
-import { buildContentRegistry } from '../../dist/main/content-registry.js';
+import { buildContentRegistry, resolveExecutionSources, taskForPlan } from '../../dist/main/content-registry.js';
 
 const PERMS = {
   allowedFolders: [], canSendEmail: false, allowedEmailAccounts: [],
@@ -156,4 +156,151 @@ test('wrong tool name is an honest failure, never false completion', async () =>
   assert.equal(calls.length, 2);
   const toolReply = calls[1].messages.find(m => m.role === 'tool');
   assert.match(toolReply.content, /Unknown tool/);
+});
+
+const upload = storedPath => ({kind:'file', filename:'report.txt', storedPath, mimeType:'text/plain'});
+const row = (id, content, attachments = []) => ({id, chatId:'a', role:'user', content, attachments});
+
+test('shadow: extended text retains both edges and avoids one inference', async () => {
+  const text = 'FIRST ' + 'word '.repeat(990) + 'LAST: summarize both ends';
+  const registry = buildContentRegistry([], row('now',text), text);
+  const facts = {...baseFacts, textLength:text.length};
+  assert.ok(directLoopEligible(facts));
+  assert.ok(directLoopCandidate(facts,'fixture',registry));
+  for (const textLength of [NaN, Infinity, 1.5, -1, DIRECT_LOOP_MAX_TEXT+1])
+    assert.equal(directLoopEligible({...facts,textLength}),false);
+  const legacy = [], direct = [];
+  await withFetch([{kind:'chat',intent:'question',effort:'small',contextScope:'standalone'},
+    {content:'Both ends.'}],legacy,async()=>{
+    await semanticPlan('http://localhost','fixture',text,'','',new AbortController().signal,'',registry);
+    await turn(text);
+  });
+  await withFetch([{content:'Both ends.'}],direct,()=>turn(text));
+  assert.equal(legacy.length,2);
+  assert.equal(direct.length,1);
+  assert.equal(direct[0].messages.at(-1).content,text);
+});
+
+test('shadow: current upload matches planner identity despite identical filenames', async () => {
+  const text = 'Summarize the attached report';
+  const history = [row('old','old',[upload('old.txt')])];
+  const current = row('now',text,[upload('new.txt')]);
+  const registry = buildContentRegistry(history,current,text);
+  const facts = {...baseFacts, textLength:text.length, hasPriorAttachment:true, hasCurrentAttachment:true};
+  const direct = directLoopCandidate(facts,'fixture',registry);
+  const calls = [];
+  const legacy = await withFetch([
+    {kind:'chat',intent:'question',effort:'normal',contextScope:'standalone'},
+    {kind:'chat',effort:'normal',sourceMode:'single',sourceRefs:['a2'],continuation:false},
+  ],calls,()=>semanticPlan('http://localhost','fixture',text,'','',new AbortController().signal,'',registry,undefined,history));
+  for (const plan of [legacy,direct])
+    assert.deepEqual(resolveExecutionSources(plan,registry).map(e=>e.id),['attachment:now:new.txt']);
+  assert.equal(calls.length,2);
+  for (const attachments of [[upload('x'),upload('y')],[{...upload('x'),kind:'image'}], [upload('')]])
+    assert.equal(directLoopCandidate(facts,'fixture',buildContentRegistry(history,row('now',text,attachments),text)),undefined);
+  assert.equal(directLoopCandidate({...facts,enabled:false},'fixture',registry),undefined);
+});
+
+test('shadow: continuation requires a bound request and offered source, preserves prior receipts', async () => {
+  const text = 'Explain the second line';
+  const current = row('now',text);
+  const previous = {kind:'chat',status:'stopped',goal:'Read',requestIds:['old'],
+    sourceIds:['attachment:old:old.txt'],ledger:[{tool:'read',outcome:'reported'}]};
+  const history = [row('first','first',[upload('other.txt')]),row('old','read',[upload('old.txt')])];
+  const registry = buildContentRegistry(history,current,text,previous);
+  const facts = {...baseFacts,textLength:text.length,hasPriorAttachment:true,previousTaskActive:true};
+  const candidate = (id,task=previous)=>directLoopCandidate(facts,'fixture',registry,task,id);
+  for (const id of [undefined,'first','now']) assert.equal(candidate(id),undefined);
+  assert.equal(candidate('old',{...previous,kind:'web'}),undefined);
+  assert.equal(candidate('old',{...previous,sourceIds:['missing']}),undefined);
+  const plan = candidate('old');
+  assert.equal(plan.contextScope,'task');
+  const calls = [];
+  const legacy = await withFetch([
+    {kind:'chat',intent:'question',contextScope:'task',effort:'normal',continuation:true},
+    {kind:'chat',effort:'normal',sourceMode:'single',sourceRefs:['a2'],continuation:true},
+  ],calls,()=>semanticPlan('http://localhost','fixture',text,'','',new AbortController().signal,'',registry,previous,history));
+  assert.equal(calls.length,2);
+  const next = taskForPlan(previous,plan,current,resolveExecutionSources(plan,registry));
+  const baseline = taskForPlan(previous,legacy,current,resolveExecutionSources(legacy,registry));
+  assert.deepEqual(next.sourceIds,baseline.sourceIds);
+  assert.deepEqual(next.requestIds,baseline.requestIds);
+  assert.deepEqual(next.ledger,baseline.ledger);
+  assert.deepEqual(next.requestIds,['old','now']);
+  assert.deepEqual(next.sourceIds,previous.sourceIds);
+  assert.deepEqual(next.ledger,previous.ledger);
+  registry.offered = registry.offered.filter(e=>e.type==='text');
+  assert.equal(candidate('old'),undefined);
+});
+
+const proposal = {function:{name:'read_fixture',arguments:{}}};
+const tool = {name:'read_fixture',description:'Read',parameters:{type:'object',properties:{}},requiresConfirmation:true};
+
+test('revoked after approval: one failed trace and no handler', async()=>{
+  const traces = [];
+  let allowed = true, ran = 0;
+  await withFetch([{toolCalls:[proposal]}],[],()=>turn('read',
+    [{...tool,handler:async()=>{ran++;return {ok:true};}}],{
+      requestConfirmation:async()=>{allowed=false;return true;},
+      refreshTool:t=>allowed?t:undefined,
+      onTraceEvent:(event,saved)=>traces.push([event.ok,saved]),
+    }));
+  assert.equal(ran,0);
+  assert.deepEqual(traces,[[false,false]]);
+});
+
+test('Stop during approval prevents dispatch and is not a refusal', async()=>{
+  const controller = new AbortController();
+  let ran = 0;
+  const traces = [];
+  await assert.rejects(withFetch([{toolCalls:[proposal]}],[],()=>turn('read',
+    [{...tool,handler:async()=>{ran++;return {ok:true};}}],{
+      signal:controller.signal, requestConfirmation:async()=>{controller.abort();return false;},
+      onTraceEvent:e=>traces.push(e),
+    })),{name:'AbortError'});
+  assert.equal(ran,0);
+  assert.deepEqual(traces,[]);
+});
+
+test('Stop inside handler retains one real receipt and skips the next call', async()=>{
+  const controller = new AbortController();
+  const events = [], calls = [];
+  await assert.rejects(withFetch([{toolCalls:[proposal,proposal]}],calls,()=>turn('read',
+    [{...tool,requiresConfirmation:false,handler:async()=>{controller.abort();return {ok:true};}}],{
+      signal:controller.signal,onToolResult:()=>events.push('saved'),
+      onTraceEvent:(e,saved)=>events.push([e.ok,saved]),
+    })),{name:'AbortError'});
+  assert.deepEqual(events,['saved',[true,true]]);
+  assert.equal(calls.length,1);
+});
+
+test('unsafe page batch reports both rejected proposals without handler evidence', async()=>{
+  const traces = [];
+  const page = {function:{name:'web_current_page',arguments:{action:'read'}}};
+  const answer = await withFetch([{toolCalls:[page,proposal]}],[],()=>turn('inspect',[],{
+    onTraceEvent:(e,saved)=>traces.push([e.name,e.ok,saved]),
+  }));
+  assert.match(answer,/No action ran/);
+  assert.deepEqual(traces,[['web_current_page',false,false],['read_fixture',false,false]]);
+});
+
+test('production composition: directPlan precedence, candidate intact, planner fallback', () => {
+  const text = 'Summarize the attached report';
+  const current = row('now', text, [upload('new.txt')]);
+  const registry = buildContentRegistry([], current, text);
+  const facts = {...baseFacts, textLength:text.length, hasCurrentAttachment:true};
+  const existing = {kind:'web', intent:'action', effort:'normal', contextScope:'task'};
+  assert.equal(chooseDirectLoopPlan(existing, facts, 'fixture', registry), existing);
+  const candidate = chooseDirectLoopPlan(undefined, facts, 'fixture', registry);
+  assert.equal(candidate.sourceMode, 'single');
+  assert.deepEqual(resolveExecutionSources(candidate, registry).map(e=>e.id),
+    ['attachment:now:new.txt']);
+  assert.equal(chooseDirectLoopPlan(undefined, {...facts, enabled:false},
+    'fixture', registry), undefined, 'flag off falls back to planner');
+  const previous = {kind:'chat', status:'stopped', goal:'old', requestIds:['old'], sourceIds:[]};
+  assert.equal(chooseDirectLoopPlan(undefined,
+    {...baseFacts, textLength:5, previousTaskActive:true}, 'fixture',
+    buildContentRegistry([row('old','hello')], row('now','again'), 'again'),
+    previous, undefined), undefined,
+    'active task without explicit continuation falls back, never inferred');
 });

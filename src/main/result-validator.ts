@@ -1,4 +1,5 @@
 // Post-execution acceptance check only. No planner, tools, or mutation authority.
+import {ollamaResidency} from './model-residency.js';
 export const RESULT_VALIDATOR_SETTING = 'result-validator-enabled';
 export type ValidationStatus = 'pass'|'fail'|'partial'|'uncertain';
 export interface ValidationResult { status: ValidationStatus; feedback: string }
@@ -21,9 +22,9 @@ export async function validateResult(base:string,model:string,input:ValidationIn
   const payload=JSON.stringify(input);
   // Conservative byte budget. Never silently truncate or claim a long result was fully checked.
   if(new TextEncoder().encode(payload).length>12000)return {status:'uncertain',feedback:'The complete request and result exceed the validator input budget. Full-result validation was not performed.'};
-  const response=await fetch(`${base.replace(/\/$/,'')}/api/chat`,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,stream:false,think:false,keep_alive:'5m',format:schema,messages:[{role:'system',content:RESULT_VALIDATOR_PROMPT},{role:'user',content:payload}],options:{num_ctx:16384,num_predict:512,temperature:0}}),signal});
+  const response=await ollamaResidency.chat({base,model,signal},{stream:false,think:false,format:schema,messages:[{role:'system',content:RESULT_VALIDATOR_PROMPT},{role:'user',content:payload}],options:{num_ctx:16384,num_predict:512,temperature:0}});
   if(!response.ok)throw new Error(`Result validator HTTP ${response.status}`);
-  const result=await response.json() as {done?:boolean;done_reason?:string;message?:{content?:string}};
+  const result=response.body as {done?:boolean;done_reason?:string;message?:{content?:string}};
   if(result.done!==true||result.done_reason==='length')throw new Error('Result validator response incomplete');
   return parseValidation(result.message?.content??'');
 }

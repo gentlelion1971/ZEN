@@ -1,3 +1,4 @@
+import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -419,3 +420,135 @@ for (const target of ['registry','renderer','package']) {
   assert.ok(pendingInstall(next.registryFile));
  });
 }
+
+for (const side of ['live', 'rollback']) {
+ test('published receipt survives altered '+side+' bytes after interrupted registration', t => {
+  // Recovery rejects symlinked ancestors; macOS tmpdir resolves via /private.
+  const root=fs.realpathSync(fixture());
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const initial=stageFixture(root,'1');
+  installStage(initial);
+  cleanInstallWorkspace(initial,{committed:true});
+  const next=stageFixture(root,'2');
+  interruptedCommit({...next,existing:'1'},true);
+  const dir=side==='live'?next.dest:next.backup;
+  fs.appendFileSync(path.join(dir,'dist','renderer','index.html'),'changed');
+  assert.equal(pendingInstall(next.registryFile).status,'interrupted');
+  assert.throws(()=>recoverInterruptedInstall(next.registryFile,{isRunning:noRunning}),/failed verification/);
+  assert.ok(fs.existsSync(next.registryFile+'.pending'));
+  assert.ok(fs.existsSync(next.backup));
+ });
+}
+
+test('unexpected staged bytes during rename prevent publication and restore the prior installation', t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const first=stageFixture(root,'1');
+ installStage(first);
+ cleanInstallWorkspace(first,{committed:true});
+ const next=stageFixture(root,'2');
+ const registry=fs.readFileSync(next.registryFile);
+ assert.throws(()=>installStage({...next,existing:'1',moveEntry:(from,to)=>{
+  fs.renameSync(from,to);
+  if(from===path.join(next.stage,'package.json'))fs.appendFileSync(to,' ');
+ }}),/verification failed/);
+ assert.deepEqual(fs.readFileSync(next.registryFile),registry);
+ assert.equal(fs.readFileSync(path.join(next.dest,'dist','renderer','index.html'),'utf8'),'1');
+});
+
+test('never retire a verified rollback when its replacement has changed',t=>{
+ const root=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ let previous;
+ for(const version of ['1','2','3']){
+  const w=stageFixture(root,version);
+  installStage({...w,existing:previous?.version});
+  if(previous?.backup){
+   fs.appendFileSync(path.join(w.backup,'package.json'),' ');
+   assert.equal(retireRegisteredBackup(previous,w.dest,w.backup),false);
+   assert.ok(fs.existsSync(previous.backup));
+  }
+  previous=JSON.parse(fs.readFileSync(w.registryFile,'utf8'));
+  cleanInstallWorkspace(w,{committed:true});
+ }
+});
+
+test('isolated install, three upgrades, interruption, rollback and simulated uninstall preserve synthetic data',t=>{
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN 验收 ')));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const profile=path.join(root,'private user'), shared=path.join(root,'shared models');
+ fs.mkdirSync(profile);
+ fs.mkdirSync(shared);
+ const dest=path.join(root,'ZEN');
+ const key=randomBytes(32), iv=randomBytes(12);
+ const cipher=createCipheriv('aes-256-gcm',key,iv);
+ const secret=randomBytes(32);
+ const encrypted=Buffer.concat([cipher.update(secret),cipher.final(),cipher.getAuthTag()]);
+ const files=new Map([
+  [path.join(profile,'chat.db'),randomBytes(4096)],
+  [path.join(profile,'settings.json'),Buffer.from('{"language":"zh"}')],
+  [path.join(profile,'memory'),randomBytes(64)],
+  [path.join(profile,'skills'),randomBytes(32)],
+  [path.join(profile,'credentials'),encrypted],
+  [path.join(shared,'weights'),randomBytes(16384)],
+ ]);
+ for(const [name,bytes] of files)fs.writeFileSync(name,bytes);
+ const pointer=path.join(dest,'data-location.json');
+ const disk=dir=>fs.readdirSync(dir,{withFileTypes:true}).reduce((total,entry)=>{
+  const file=path.join(dir,entry.name);
+  return total+(entry.isDirectory()?disk(file):fs.statSync(file).size);
+ },0);
+ function phase(label,action){
+  const beforeBytes=disk(root);
+  action();
+  for(const [name,bytes] of files)assert.deepEqual(fs.readFileSync(name),bytes);
+  const saved=fs.readFileSync(path.join(profile,'credentials'));
+  const decipher=createDecipheriv('aes-256-gcm',key,iv);
+  decipher.setAuthTag(saved.subarray(-16));
+  assert.deepEqual(Buffer.concat([decipher.update(saved.subarray(0,-16)),decipher.final()]),secret);
+  assert.equal(JSON.parse(fs.readFileSync(pointer,'utf8')).dataDir,profile);
+  t.diagnostic(JSON.stringify({source:'fixture',label,beforeBytes,afterBytes:disk(root)}));
+ }
+ let current;
+ function publish(w){
+  installStage({...w,existing:current?.version});
+  if(current?.backup)assert.equal(retireRegisteredBackup(current,dest,w.backup),true);
+  current=JSON.parse(fs.readFileSync(w.registryFile,'utf8'));
+  cleanInstallWorkspace(w,{committed:true});
+  assert.equal(fs.readFileSync(path.join(dest,'dist','renderer','index.html'),'utf8'),w.version);
+  assert.equal(fs.readdirSync(root).filter(n=>n.startsWith('.zen-work-')).length,current.backup?1:0);
+ }
+ phase('clean',()=>{
+  publish(stageFixture(root,'1'));
+  fs.writeFileSync(pointer,JSON.stringify({dataDir:profile}));
+ });
+ for(const version of ['2','3','4'])phase('upgrade-'+(Number(version)-1),()=>{
+  publish(stageFixture(root,version));
+  assert.equal(fs.readFileSync(path.join(current.backup,'dist','renderer','index.html'),'utf8'),String(Number(version)-1));
+ });
+ phase('interruption',()=>{
+  const next=stageFixture(root,'5');
+  crashAfterRename({...next,existing:'4'},3);
+  const release=acquireInstallerLock(root);
+  try {assert.equal(recoverInterruptedInstall(next.registryFile,{isRunning:noRunning}).status,'rolled-back');}
+  finally {release();}
+  cleanInstallWorkspace(next,{commitStarted:true,rollbackComplete:true});
+  assert.equal(fs.readFileSync(path.join(dest,'dist','renderer','index.html'),'utf8'),'4');
+  assert.equal(pendingInstall(next.registryFile),null);
+ });
+ phase('rollback',()=>{
+  const restore=stageFixture(root,'3');
+  for(const entry of restore.entries){
+   fs.rmSync(path.join(restore.stage,entry),{force:true,recursive:true});
+   fs.cpSync(path.join(current.backup,entry),path.join(restore.stage,entry),{recursive:true});
+  }
+  publish(restore);
+  assert.equal(current.version,'3');
+ });
+ // Only disposable fixture payloads are removed. No system uninstall or DPAPI claim.
+ phase('uninstall',()=>{
+  for(const entry of ['package.json','dist'])fs.rmSync(path.join(dest,entry),{recursive:true});
+  fs.unlinkSync(path.join(root,'installation.json'));
+  assert.deepEqual(fs.readdirSync(dest),['data-location.json']);
+ });
+});

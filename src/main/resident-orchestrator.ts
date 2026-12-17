@@ -1,3 +1,4 @@
+import { ollamaResidency } from './model-residency.js';
 // Small, read-only front desk. Unknown requests retain the full agent path.
 export const RESIDENT_MODEL = 'qwen3:1.7b';
 export function fastRoute(text: string, kind: string, hasAttachments: boolean, hasHistory: boolean): 'rule' | 'small' | 'delegate' {
@@ -22,11 +23,13 @@ export function ruleAnswer(text: string): string {
   return /谢谢/.test(text) ? '不客气！' : /thanks|thank you/i.test(text) ? 'You’re welcome!' : /你好|您好/.test(text) ? '你好！有什么可以帮你？' : 'Hello! How can I help?';
 }
 export async function residentRequest(base: string, model: string, messages: {role: string; content: string}[], signal?: AbortSignal): Promise<string> {
-  const response = await fetch(`${base}/api/chat`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({model,messages,stream:false,think:false,keep_alive:-1,options:{num_ctx:2048,num_predict:512}}),signal});
-  if (!response.ok) throw new Error(`Resident model HTTP ${response.status}: ${await response.text()}`);
-  const result = await response.json() as {message?:{content?:string};error?:string};
-  if (result.error) throw new Error(result.error);
-  return result.message?.content?.trim() ?? '';
+  return ollamaResidency.use({base,model,signal,frontDesk:true}, async keepAlive => {
+    const response = await fetch(`${base}/api/chat`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({model,messages,stream:false,think:false,keep_alive:keepAlive,options:{num_ctx:2048,num_predict:512}}),signal});
+    if (!response.ok) throw new Error(`Resident model HTTP ${response.status}: ${await response.text()}`);
+    const result = await response.json() as {message?:{content?:string};error?:string};
+    if (result.error) throw new Error(result.error);
+    return result.message?.content?.trim() ?? '';
+  });
 }
 
 // Startup is opportunistic. Provisioning belongs to setup, never to this probe.
@@ -40,6 +43,7 @@ export async function prepareResident(
       !['http:','https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
       endpoint.search || endpoint.hash || signal.aborted) return;
   const local = endpoint.href.replace(/\/$/, '');
+  ollamaResidency.selectFrontDesk(local,requested);
   const probe = async (route: string) => {
     const response = await fetcher(local + route, {redirect:'error', signal});
     if (!response.ok) return;
@@ -56,13 +60,15 @@ export async function prepareResident(
   // Retain at least 2 GiB for the host and budget twice the download size for inference.
   if (!size || size <= 0 || !Number.isSafeInteger(size) || !Number.isFinite(freeBytes) ||
       freeBytes < 2 * size + 2 * 1024 ** 3 || signal.aborted) return;
-  const loaded = await fetcher(local + '/api/chat', {
-    method: 'POST', redirect:'error', headers:{'Content-Type':'application/json'}, signal,
-    body: JSON.stringify({model: requested, messages: [], stream: false, keep_alive: '5m', options: {num_ctx: 2048}}),
+  return ollamaResidency.use({base:local,model:requested,signal,fetcher,frontDesk:true}, async keepAlive => {
+    const loaded = await fetcher(local + '/api/chat', {
+      method: 'POST', redirect:'error', headers:{'Content-Type':'application/json'}, signal,
+      body: JSON.stringify({model: requested, messages: [], stream: false, keep_alive: keepAlive, options: {num_ctx: 2048}}),
+    });
+    if (!loaded.ok || signal.aborted) { await loaded.body?.cancel(); return; }
+    const result = await loaded.json() as {done?: boolean; error?: string};
+    if (!result.done || result.error || signal.aborted) return;
+    const confirmed = await probe('/api/ps');
+    if (!signal.aborted && confirmed?.some(m => m.name === requested && !m.remote_host && !m.remote_model)) return requested;
   });
-  if (!loaded.ok || signal.aborted) return;
-  const result = await loaded.json() as {done?: boolean; error?: string};
-  if (!result.done || result.error || signal.aborted) return;
-  const confirmed = await probe('/api/ps');
-  if (!signal.aborted && confirmed?.some(m => m.name === requested && !m.remote_host && !m.remote_model)) return requested;
 }

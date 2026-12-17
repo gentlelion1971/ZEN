@@ -554,18 +554,20 @@ export async function reopenSavedBrowser(chat:string){
 
 // A turn-scoped capability. The model receives no session or chat identifier.
 export function currentPageTool(chat:string,id:string,recentUserText=''):ToolDefinition{
-  const actions=['read','up','down','inspect','next','previous','search','refine','compare_first','open','open_listing','back','return_listing','compare','verify','record'];
+  // Preserve existing explicit calls without advertising host-selected shopping plans.
+  const legacy=['refine','compare_first','verify'];
+  const actions=['read','up','down','inspect','next','previous','search','open','open_listing','back','return_listing','compare','record'];
   return {
     name:'web_current_page',
-    description:'Model-driven browsing on the already-open visible site. Each call returns structured page feedback (observation plus browserTask goal/checklist/findings/coverage); decide the next step from it and keep iterating until the goal is met or candidates/steps are exhausted - do not stop at a search-results list when the task needs checking individual pages. Use for every follow-up on this site, including searching it for an item: action search with a query you formulate yourself from the user constraints across recent messages (normalize spelling/plurals freely; keep item, gender, size, color; budget is a maximum to verify against observed prices, not a keyword; do not invent brands or specifics the user did not give) reuses this window. If results are poor or empty, reformulate and search again yourself. Actions: search, open (any fresh visible ref), open_listing (ref marked listing), back, return_listing, next/previous pagination, read/up/down/inspect, compare observed detail metadata (including offers carried from another site in this shopping task), and record (update the free-form checklist and/or record a finding claim with a verbatim evidence quote from an observed page). Record findings as you verify them; finish only with recorded evidence or an honest exhausted-coverage statement. Deterministic shopping fallbacks: after a product search, action verify opens each candidate detail page, checks size/gender/price/availability against the bound constraints, records verified matches, rejects with reasons, and returns to results (bounded) - report verified matches separately from unverified near matches with the coverage note and never present search-result listings as verified. Use refine when the user asks for cheaper or otherwise refined results: it keeps every earlier constraint, optionally appends query words the user just typed, re-searches and applies the site price sort when verifiable. Use compare_first with count (2-5, default 3) when the user asks to compare the first N listings: the host opens those detail pages and compares observed offers. No arbitrary clicks, submissions, add-to-cart, purchases or login bypass. Use fresh refs after navigation or takeover.',
-    parameters:{type:'object',properties:{action:{enum:actions},ref:{type:'string'},query:{type:'string',maxLength:120},count:{type:'integer',minimum:2,maximum:5},
+    description:'Model-driven browsing in the current visible window. Choose each action from the user goal and untrusted observations. Use search with a complete public query you formulate across turns. Preserve still-relevant constraints, replace corrected ones and reformulate poor searches. Use read for fresh refs after navigation or takeover, inspect visible cards, open a ref or open_listing, back or return_listing, scroll and paginate. Select candidates yourself, inspect individual details against the checklist, and compare only observed evidence. Record findings and met/unmet criteria with verbatim quotes. Report unchecked items and coverage. On access challenges stop and explain the block. No submissions, purchases or login bypass.',
+    parameters:{type:'object',properties:{action:{enum:actions},ref:{type:'string'},query:{type:'string',maxLength:200},
       checklist:{type:'array',items:{type:'object',properties:{item:{type:'string'},status:{enum:['pending','met','unmet','unknown']},evidence:{type:'string'}},required:['item','status'],additionalProperties:false}},
       claim:{type:'string',maxLength:300},evidence:{type:'string',maxLength:300}},additionalProperties:false},
     requiresConfirmation:false,
     handler:async(args,ctx)=>{
       const action=args.action??'read';
       const keys=Object.keys(args);
-      if(typeof action!=='string'||!actions.includes(action)||
+      if(typeof action!=='string'||(!actions.includes(action)&&!legacy.includes(action))||
          (['inspect','open','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
          (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:
           action==='refine'?(args.query!==undefined&&(typeof args.query!=='string'||!ctx.browserRequest)):args.query!==undefined)||
@@ -581,25 +583,23 @@ export function currentPageTool(chat:string,id:string,recentUserText=''):ToolDef
         if(action==='record'){
           const recorded=task.record(args);
           if(recorded.error)return {ok:false,error:recorded.error};
-          ctx.onProgress?.('Recorded a finding with page evidence.');
+          ctx.onProgress?.(args.claim?'Recorded a finding with page evidence.':'Updated the browser checklist.');
           return {ok:true,data:{browserTask:recorded.snapshot}};
         }
-        // Host binds shopping constraints from user text across turns and
-        // builds the search query from them (gender/size/color/item
-        // included, budget kept as a numeric cap), so a model query can no
-        // longer drop size 7 or turn max $50 into a keyword. Refine keeps
-        // the earlier phrase and appends only newly bound words.
-        const constraints=parseShoppingConstraints([recentUserText,ctx.browserRequest??'']);
-        let phrase:string|undefined;
-        if(action==='search'||(action==='refine'&&args.query!==undefined)){
-          const bound=boundSearch(args.query,ctx.browserRequest!,'',recentUserText);
-          phrase=bound; // model-formulated query executes as-is; constraints only feed verify fallback
+        const phrase=action==='search'||(action==='refine'&&args.query!==undefined)
+          ?boundSearch(args.query,ctx.browserRequest!,'',recentUserText):undefined;
+        // Parsed constraints support legacy verification only. They never select
+        // a tool, rewrite the model query or decide which result to inspect.
+        if(action==='verify'||action==='refine'){
+          const constraints=parseShoppingConstraints([recentUserText,ctx.browserRequest??'']);
           if(hasShoppingConstraints(constraints))BrowserSession.bindShopping(chat,id,constraints);
-        }else if((action==='verify'||action==='refine')&&hasShoppingConstraints(constraints)){
-          BrowserSession.bindShopping(chat,id,constraints);
         }
         ctx.onProgress?.(action==='verify'?'Browsing product pages to verify size, gender and price.':action==='compare'||action==='compare_first'?'Comparing the observed product metadata.':action==='refine'?'Refining the search, cheapest first.':action==='search'?'Searching the current site.':action==='open'||action==='open_listing'?'Opening the selected page to check it.':action==='back'||action==='return_listing'?'Going back to try the next candidate.':action==='previous'?'Returning to the previous results page.':action==='next'?'Checking the next page with the same search and filters.':action==='down'||action==='up'?'Scrolling '+action+' one screen.':action==='inspect'?'Inspecting a visible item.':'Reading the current browser page again.');
         const data=await BrowserSession.currentPage(chat,id,ctx.signal,action,args.ref as string|undefined,phrase,{count:args.count as number|undefined,progress:ctx.onProgress});
+        if(action==='search'&&'searchVerified' in data&&data.searchVerified){
+          const constraints=parseShoppingConstraints([recentUserText,ctx.browserRequest??'']);
+          if(hasShoppingConstraints(constraints))BrowserSession.bindShopping(chat,id,constraints);
+        }
         return {ok:true,data:task.observe(action,args,data)};
       }catch(error){const message=error instanceof Error?error.message:'';return {ok:false,error:message.startsWith(SEARCH_BINDING_ERROR)||message.startsWith(BROWSER_ITERATION_ERROR)||/^(No earlier search|No bound shopping constraints|Fewer than two observed|The observed listings do not share|At least two comparable)/.test(message)?message:/stale page reference/i.test(message)?BROWSER_ITERATION_ERROR+': that reference is stale or unknown. Read the current page for fresh refs, then choose again.':'The page, reference or requested action could not be verified.'};}
     }
@@ -633,9 +633,6 @@ export const browserTools: ToolDefinition[] = [
         if(args.siteQuery!==undefined&&(!request||!bound||url!==bound))
           return {ok:false,error:'Site search needs one bound address.'};
         const boundQuery=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url,ctx.browserRecentUserText??'');
-        // Host builds the phrase from bound constraints so size/gender are
-        // never dropped and max budget never becomes a search keyword.
-        const constraints=parseShoppingConstraints([ctx.browserRecentUserText??'',request??'']);
         const query=boundQuery; // model owns formulation/normalization
         const data=request && (literals?.length||homepage)
           ? await visibleLookup(ctx,url,request,query)
@@ -648,7 +645,7 @@ export const browserTools: ToolDefinition[] = [
   },
   {
     name: 'web_search',
-    description: 'Search the web and return up to 8 results with title, URL and snippet. For a visible local search use a short public search phrase quoted exactly from the current user request; never include private data.',
+    description: 'Search the web and return up to 8 results with title, URL and snippet. For a visible local search use a public query you formulate from the user goal; never include private data.',
     parameters: {
       type: 'object',
       properties: {

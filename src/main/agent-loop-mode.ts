@@ -1,4 +1,4 @@
-// Stage 5 Lane A, migration step 1 (docs/UPSTREAM-INTEGRATION.md):
+// Stage 6 Lane A, bounded direct entry (docs/UPSTREAM-INTEGRATION.md):
 // flag-first direct Agent Loop entry. Default OFF; default behavior is
 // unchanged until shadow-compare and real-model evidence justify a flip.
 //
@@ -14,19 +14,15 @@
 // model itself decides to answer directly or discover tools; deterministic
 // validation stays at the tool dispatch boundary (identity, arguments,
 // origin/path, permissions, current intent), exactly as on the planner
-// path. Request classes that still require the mandatory planner in this
-// step: project chats, remote/cloud turns, turns with current or prior
-// attachments (document/photo execution), long source text over the bound
-// below (translation/document specialist binding), a running or awaiting
-// previous task, result-validator turns, and - because the synthetic
-// direct plan is kind `chat` - desktop computer actions and image
-// generation, whose tools stay planner-gated. Those classes keep the
-// existing planner path unchanged.
+// path.
+// Boolean-only callers cannot prove source or task identity. Use
+// directLoopCandidate with the same turn's registry for richer requests.
 
+import type { ActiveTask, ContentRegistry } from './content-registry.js';
 import type { SemanticPlan } from './semantic-planner.js';
 
 export const AGENT_LOOP_SETTING = 'agent-loop';
-export const DIRECT_LOOP_MAX_TEXT = 4000;
+export const DIRECT_LOOP_MAX_TEXT = 6000;
 
 export function agentLoopDirectEnabled(
   env: Record<string, string | undefined>,
@@ -51,18 +47,67 @@ export interface DirectLoopFacts {
   textLength: number;
 }
 
-export function directLoopEligible(facts: DirectLoopFacts): boolean {
+function withinBounds(facts: DirectLoopFacts): boolean {
   return facts.enabled
     && facts.sourceLocal
     && !facts.projectChat
     && !facts.remote
     && facts.localModel
-    && !facts.hasCurrentAttachment
-    && !facts.hasPriorAttachment
-    && !facts.previousTaskActive
+    && Number.isSafeInteger(facts.textLength)
     && !facts.resultValidatorOn
     && facts.textLength > 0
     && facts.textLength <= DIRECT_LOOP_MAX_TEXT;
+}
+
+export function directLoopEligible(facts: DirectLoopFacts): boolean {
+  return withinBounds(facts) && !facts.hasCurrentAttachment
+    && !facts.hasPriorAttachment && !facts.previousTaskActive;
+}
+
+// The caller uses the returned plan as-is or falls back to the planner.
+// A continuation must be explicitly selected by the model or UI. Never
+// infer it from words, filenames, a recent upload or an unfinished task.
+export function directLoopCandidate(
+  facts: DirectLoopFacts, model: string, registry: ContentRegistry,
+  previous?: ActiveTask, continueRequestId?: string,
+): SemanticPlan | undefined {
+  if (!withinBounds(facts)) return;
+  const { current, entries, offered } = registry;
+  if (!current?.current || current.role !== 'user' || current.type !== 'text'
+      || current.text?.length !== facts.textLength || !current.text.trim()
+      || !offered.includes(current) || !entries.includes(current)
+      || new Set(entries.map(e => e.id)).size !== entries.length
+      || new Set(entries.map(e => e.ref)).size !== entries.length) return;
+
+  const files = entries.filter(e => e.type === 'attachment');
+  const uploads = files.filter(e => e.current);
+  const active = previous?.status === 'running' || previous?.status === 'stopped';
+  if (facts.hasCurrentAttachment !== !!uploads.length
+      || facts.hasPriorAttachment !== files.some(e => !e.current)
+      || facts.previousTaskActive !== active) return;
+
+  const plan = directLoopPlan(model);
+  if (active) {
+    if (!continueRequestId || previous.kind !== 'chat' || previous.awaitingPhotoLanguage
+        || previous.requestIds.at(-1) !== continueRequestId || uploads.length
+        || !entries.some(e => !e.current && e.type === 'text' && e.role === 'user'
+          && e.messageId === continueRequestId)) return;
+    plan.contextScope = 'task';
+    plan.continuation = true;
+    if (!previous.sourceIds.length) return files.length ? undefined : plan;
+    if (previous.sourceIds.length !== 1) return;
+  } else if (continueRequestId !== undefined) return;
+  if (!files.length) return active ? undefined : plan;
+
+  // Only one user document, bound by its storage identity. Images,
+  // ambiguous uploads and unselected historical files need the planner.
+  const file = active ? files.find(e => e.id === previous.sourceIds[0])
+    : uploads.length === 1 ? uploads[0] : undefined;
+  if (!file || !offered.includes(file) || file.role !== 'user'
+      || !file.attachment?.storedPath || file.attachment.createdFile
+      || file.attachment.kind !== 'file'
+      || file.id !== 'attachment:' + file.messageId + ':' + file.attachment.storedPath) return;
+  return { ...plan, sourceMode: 'single', sourceRefs: [file.ref], effort: 'normal' };
 }
 
 // The synthetic plan that lets the existing downstream pipeline run
@@ -87,3 +132,13 @@ export const DIRECT_LOOP_GUIDANCE =
   + 'user-provided parameters and constraints from recent messages. Never claim '
   + 'an action, search, or result happened without a tool result in this turn; '
   + 'if a tool fails, say so plainly and what happens next.';
+
+// Production composition: an existing directPlan always wins; otherwise
+// the candidate plan is used intact, or undefined means planner fallback.
+export function chooseDirectLoopPlan(
+  directPlan: SemanticPlan | undefined, facts: DirectLoopFacts, model: string,
+  registry: ContentRegistry, previous?: ActiveTask, continueRequestId?: string,
+): SemanticPlan | undefined {
+  if (directPlan) return directPlan;
+  return directLoopCandidate(facts, model, registry, previous, continueRequestId);
+}

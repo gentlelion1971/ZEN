@@ -1,26 +1,8 @@
 import type {BrowserSession} from './browser-session.js';
 import {navigateVisible} from './browser-mcp.js';
 
-// The model must bind the public search phrase before seeing any page data.
-// Never copy the full request, a URL, or a string taken from page content.
-// Binding is token-level against text the user actually typed: the current
-// request plus, for current-page follow-ups, the recent same-chat user
-// messages. That lets the model assemble multi-turn constraints ("shoes
-// size 7" then "sneaker, less than $50") into one query, while words that
-// only appear in assistant, tool or page content - or nowhere - are
-// rejected, as are emails, long digit strings and other secret-shaped text.
+// The model formulates queries. Reject unsafe data before any browser input.
 export const SEARCH_BINDING_ERROR='Search query not bound';
-const FILLER=new Set(['a','an','the','for','with','and','or','of','in','on','under','below','over','above','less','than','more','up','to','max','min','per','each','near','around','about','size']);
-function searchTokens(text:string){
-  return (text.toLowerCase().match(/[\p{L}\p{M}\p{N}$%]+(?:[-'\u2019.,][\p{L}\p{M}\p{N}$%]+)*/gu)??[])
-    .map(token=>token.replace(/^\$+/,'').replace(/%+$/,''));
-}
-function variants(token:string){
-  const forms=new Set([token]);
-  if(token.length>3&&token.endsWith('s')&&!token.endsWith('ss'))forms.add(token.slice(0,-1));
-  if(token.length>2&&/[\p{L}]$/u.test(token))forms.add(token+'s');
-  return forms;
-}
 export function boundSearch(value:unknown,_request:string,_url:string,_recentUserText=''){
   // LLM-driven: the model owns query formulation, normalization and
   // reformulation. Host validates only the safety boundary - no
@@ -76,10 +58,11 @@ export async function searchSite(session:BrowserSession,phrase:string,progress?:
   progress?.('Checking results on the requested site.');
   session.beginResults();
   const data=await navigateVisible(session.context,target.href,session.signal,session,version,address);
-  session.recordSearch(phrase,data.listedOffers,page.url());
+  if(data.accessChallenge)return {...data,searchVerified:false};
   const loaded=new URL(page.url());
   if(loaded.href!==target.href||loaded.searchParams.get(form.name)!==phrase)
     throw Error('The search destination could not be verified.');
+  session.recordSearch(phrase,data.listedOffers,page.url());
   return {...data,searchVerified:true};
 }
 
@@ -165,6 +148,7 @@ export async function sortResultsByPrice(session:BrowserSession,expected:string)
     if(!changed.length||changed.some(key=>!/sort|order/i.test(key)))continue;
     if(version!==await session.checkpoint()||page.url()!==expected)return null;
     const data=await navigateVisible(session.context,after.href,session.signal,session,version,expected);
+    if(data.accessChallenge)return {...data,sortApplied:false};
     if(page.url()!==after.href)throw Error('The sorted results page did not load.');
     session.recordSearch(session.searchPhrase()??'',data.listedOffers,page.url());
     return {...data,sortApplied:true,sortLabel:candidate.label};

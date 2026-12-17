@@ -20,7 +20,7 @@ import { createWriteStream } from 'node:fs';
 import { ollamaBaseUrl } from './ollama.js';
 import {resourceDir,checkResourceSpace,resourceInfo,configureFreshOllama} from './resource-storage.js';
 import { resolveDataDir } from './data-dir.js';
-import { runSelfCheck, formatSelfCheckLog, type SelfCheckReport } from './self-check.js';
+import { runSelfCheck, probeCameraBinding, formatSelfCheckLog, type SelfCheckReport } from './self-check.js';
 import { probeManagedBrowser } from './browser-setup.js';
 import { isEncryptionAvailable } from './credentials.js';
 import { describeDownloadError } from './download-errors.js';
@@ -1025,11 +1025,12 @@ export interface SetupStatus {
  *  never downloads or repairs by itself; failing items name the repair
  *  and whether it needs a download (and therefore approval). The full
  *  report is appended to setup-log.txt for diagnosis. */
-export async function runSetupSelfCheck(): Promise<SelfCheckReport> {
+export async function runSetupSelfCheck(snapshot?: {ollama: OllamaStatus; voice: VoiceStatus}): Promise<SelfCheckReport> {
   const report = await runSelfCheck({
-    ollama: () => checkOllama(),
+    ollama: async () => snapshot?.ollama ?? checkOllama(),
     acceptableModels: ['qwen3.5:9b', 'qwen3:14b', 'qwen3:8b', 'qwen3:4b', 'qwen3:1.7b', 'qwen2.5:7b'],
-    voice: () => checkVoice(),
+    voice: async () => snapshot?.voice ?? checkVoice(false),
+    cameraBinding: probeCameraBinding,
     browser: () => probeManagedBrowser(),
     dataDir: resolveDataDir(),
     installDir: (() => { try { return app.getAppPath(); } catch { return undefined; } })(),
@@ -1080,5 +1081,7 @@ export async function installOcrData(onProgress: (p: SetupProgress) => void): Pr
 }
 
 export async function getSetupStatus(setupComplete: boolean): Promise<SetupStatus> {
-  return { ollama: await checkOllama(), voice: await checkVoice(), ocr: checkOcr(), setupComplete, selfCheck: await runSetupSelfCheck() };
+  // Reuse failures too. A second cold speech probe could otherwise double the timeout.
+  const snapshot = { ollama: await checkOllama(), voice: await checkVoice(false) };
+  return { ...snapshot, ocr: checkOcr(), setupComplete, selfCheck: await runSetupSelfCheck(snapshot) };
 }

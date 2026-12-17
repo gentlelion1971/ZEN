@@ -2428,8 +2428,9 @@ const photoTranslationHasTargetScript=(target:string,source:string,result:string
 };
 import { currentPhotoOperation, resolveBrowserRequest, resumePhotoTranslation, semanticPlan, planWithRecovery, TranslationClarification, type SemanticPlan } from './semantic-planner.js';
 import { validateResult, RESULT_VALIDATOR_SETTING } from './result-validator.js';
-import { AGENT_LOOP_SETTING, agentLoopDirectEnabled, directLoopEligible, directLoopPlan, DIRECT_LOOP_GUIDANCE } from './agent-loop-mode.js';
+import { AGENT_LOOP_SETTING, agentLoopDirectEnabled, chooseDirectLoopPlan, DIRECT_LOOP_GUIDANCE } from './agent-loop-mode.js';
 import { RESIDENT_MODEL, prepareResident } from './resident-orchestrator.js';
+import { ollamaResidency } from './model-residency.js';
 import { approveProposal, buildPersonalContext, extractProposals, listProposals, queueProposals, readSoulMemory, rejectProposal, writeSoulMemory } from './personal-memory.js';
 let startupProbe: AbortController | undefined;
 let residentTag: string | undefined;
@@ -2719,6 +2720,7 @@ async function executeChatSend(
   }
   const preferredPlanner=store.getSetting('orchestrator-model','automatic');
   const frontDesk=preferredPlanner==='automatic'?model:preferredPlanner;
+  if(frontDesk)ollamaResidency.selectFrontDesk(ollamaBaseUrl(),frontDesk);
   let directPlan: SemanticPlan | undefined;
   const adjacent=source==='local'&&!remote&&!hasCurrentAttachment&&resolved.entry.kind==='local'&&localBase(ollamaBaseUrl())
     ? adjacentExchange(priorMessages):undefined;
@@ -2841,19 +2843,20 @@ async function executeChatSend(
     // ordinary turns skip mandatory semanticPlan; the model answers or
     // discovers tools in runAgentTurn, deterministic validation stays at
     // tool dispatch. Ineligible classes keep the planner path unchanged.
-    directLoop=!directPlan && directLoopEligible({
+    const directCandidate=chooseDirectLoopPlan(directPlan,{
       enabled:agentLoopDirectEnabled(process.env,store.getSetting(AGENT_LOOP_SETTING,'')),
       sourceLocal:source==='local',projectChat:!!chat.projectId,remote:!!remote,
       localModel:resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()),
       hasCurrentAttachment,hasPriorAttachment:allPriorMessages.some(m=>m.attachments.length),
-      previousTaskActive:!!previousTask && previousTask.status!=='done' && previousTask.status!=='error',
+      previousTaskActive:previousTask?.status==='running' || previousTask?.status==='stopped',
       resultValidatorOn:store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true',
       textLength:text.length,
-    });
+    },skillModel,registry,previousTask,undefined);
+    directLoop=!directPlan && !!directCandidate;
     if(directLoop)planningLog.push('Direct Agent Loop entry; mandatory Semantic Planner skipped (flag on).');
-    semantic = directPlan ?? (directLoop ? directLoopPlan(skillModel) : await planWithRecovery(candidates,
+    semantic = directCandidate ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
-      controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);}));
+      controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     controller.signal.throwIfAborted();
     // Defense in depth at the execution boundary: a shopping/search
     // request must never degrade to an open-only native visit, whichever

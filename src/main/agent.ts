@@ -407,9 +407,15 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         return {kind:"completed",value:stripToolError(browserTaskState&&browserTaskState.stepsUsed>0?content+'\n\n'+browserTaskState.coverageNote():content)};
       }
 
-      if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return {kind:'completed',value:'The page was read, but I could not verify a text answer. No further action ran.'};
+      // Pre-dispatch stops have no handler receipt. Publish a failed
+      // trace for each rejected proposal so the host can journal it.
+      const rejectCalls = (reason: string, calls = toolCalls) => {
+        for (const call of calls) recordToolResult(call.function.name, false, reason);
+        return {kind:'completed' as const, value:reason};
+      };
+      if(readingPage&&(!reader||toolCalls.length!==1||toolCalls[0].function.name!==reader.name))return rejectCalls('The page was read, but I could not verify a text answer. No further action ran.');
       if(toolCalls.length>1&&toolCalls.some(call=>call.function.name==='web_current_page'||(opts.browserRequest&&['web_lookup','computer_open'].includes(call.function.name))))
-        return {kind:'completed',value:'I could not safely combine page inspection with other actions. No action ran in this step.'};
+        return rejectCalls('I could not safely combine page inspection with other actions. No action ran in this step.');
       messages.push({ role: 'assistant', content, tool_calls: toolCalls });
       if(!opts.remote && catalog.lazy){
         const discovery=toolCalls.find(c=>c.function.name===discoverName);
@@ -428,7 +434,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           return {kind:'continue'};
         }
       }
-      for (const call of toolCalls) {
+      for (const [index, call] of toolCalls.entries()) {
+        opts.signal?.throwIfAborted();
         const offered=readingPage?reader:byName.get(call.function.name);
         let def=refresh(offered);
         if(offered&&!def){
@@ -447,24 +454,24 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         opts.signal?.throwIfAborted();
         const args = call.function.arguments ?? {};
         if(def.name==='web_lookup'&&args.siteQuery!==undefined&&!opts.allowSiteSearch)
-          return {kind:'completed',value:'I could not verify a site search request. No search ran.'};
+          return rejectCalls('I could not verify a site search request. No search ran.', toolCalls.slice(index));
         const signature=JSON.stringify([def.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
         const effect=toolEffect(def.name);
         if(!opts.remote&&effect&&opts.progress){
           const prior=opts.progress();
           if(prior.failures||prior.unverified.length)
-            return {kind:"completed",value:"Stopped before a dependent action because a previous step failed or could not be verified."};
+            return rejectCalls("Stopped before a dependent action because a previous step failed or could not be verified.", toolCalls.slice(index));
         }
         // web_current_page iteration is loop-guarded by the browser task
         // state (identical action on the same page returns correctable
         // feedback), so the generic repeat stops do not apply to it.
         if(!opts.remote&&effect&&def.name!=='web_current_page'&&completedCalls.has(signature)){
-          return {kind:'completed',value:'Stopped before repeating a completed operation.'};
+          return rejectCalls('Stopped before repeating a completed operation.', toolCalls.slice(index));
         }
         if(readingPage&&def.name==='web_current_page'&&['compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
-          return {kind:'completed',value:'The same page action was repeated without a new observation. I stopped.'};
+          return rejectCalls('The same page action was repeated without a new observation. I stopped.', toolCalls.slice(index));
         if(!opts.remote && def.name!=='web_current_page' && failedCalls.has(signature))
-          return {kind:'completed',value:'The same action already failed. I stopped before repeating it.'};
+          return rejectCalls('The same action already failed. I stopped before repeating it.', toolCalls.slice(index));
         if(['computer_open','computer_launch_app','computer_mouse_move'].includes(def.name)){
           try{parseNativeAction({...args,name:def.name},opts.currentRequest??'');}
           catch{
@@ -479,6 +486,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             summary: summarizeToolCall(def.name, args),
             details: args,
           });
+          opts.signal?.throwIfAborted();
           if (!approved) {
             recordToolResult(def.name, false, 'The user did not approve this action.');
             // A refusal ends the entire proposal, including any later calls
@@ -489,7 +497,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         opts.signal?.throwIfAborted();
         // Check revocation again after a potentially long confirmation dialog.
         def=refresh(def);
-        if(!def)return {kind:'completed',value:'Tool authorization changed. No action ran.'};
+        if(!def)return rejectCalls('Tool authorization changed. No action ran.', toolCalls.slice(index));
         const result=await invoke(def,args);
         opts.signal?.throwIfAborted();
         if(!opts.remote){
