@@ -26,3 +26,12 @@ export const app = {
   getAppPath: () => '/tmp/zen-test-app',
   getVersion: () => '0.2.0',
 };
+
+// shell is imported by computer/file tools; in plain-node VM tests there
+// is no desktop to open things on, so record-and-succeed honestly.
+export const shellCalls = [];
+export const shell = {
+  openExternal: async (url) => { shellCalls.push(['openExternal', url]); },
+  openPath: async (target) => { shellCalls.push(['openPath', target]); return ''; },
+  showItemInFolder: (target) => { shellCalls.push(['showItemInFolder', target]); },
+};
