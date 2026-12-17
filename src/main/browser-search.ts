@@ -1,6 +1,5 @@
 import type {BrowserSession} from './browser-session.js';
 import {navigateVisible} from './browser-mcp.js';
-import {editDistance} from './shopping-constraints.js';
 
 // The model must bind the public search phrase before seeing any page data.
 // Never copy the full request, a URL, or a string taken from page content.
@@ -22,29 +21,18 @@ function variants(token:string){
   if(token.length>2&&/[\p{L}]$/u.test(token))forms.add(token+'s');
   return forms;
 }
-export function boundSearch(value:unknown,request:string,url:string,recentUserText=''){
-  const fail=()=>{throw Error(SEARCH_BINDING_ERROR+': the phrase could not be bound to words the user typed. Retry once with a shorter query using only words and numbers from the user\'s own recent messages (for example the item, size and budget); do not add brands, colors or other details the user did not provide.');};
-  if(typeof value!=='string'||!value.trim()||value!==value.trim()||value.length>120||
-     !/[\p{L}]/u.test(value)||
-     !/^[\p{L}\p{M}\p{N} .,'\u2019&()+\-/$%]+$/u.test(value)||
-     /\d{7}|[a-z0-9]{28}/i.test(value)||(value.match(/\d/g)?.length??0)>12)fail();
-  const available=new Map<string,number>();
-  for(const token of searchTokens((url?request.replace(url,' '):request)+' '+recentUserText.slice(-4000)))
-    available.set(token,(available.get(token)??0)+1);
-  for(const token of searchTokens(value as string)){
-    if(token.length>32)fail();
-    if(FILLER.has(token))continue;
-    // One-edit misspelling tolerance ("sneeker" typed, "sneaker" queried):
-    // the model may normalize an obvious typo in a search phrase. This
-    // only widens the phrase binding, never the destination binding.
-    const form=[...variants(token)].find(candidate=>(available.get(candidate)??0)>0)
-      ?? (token.length>=5 ? [...available.keys()].find(candidate=>
-          candidate.length>=5 && (available.get(candidate)??0)>0 && editDistance(token,candidate)<=1)
-        : undefined);
-    if(!form)fail();
-    available.set(form!,available.get(form!)!-1);
-  }
-  return value as string;
+export function boundSearch(value:unknown,_request:string,_url:string,_recentUserText=''){
+  // LLM-driven: the model owns query formulation, normalization and
+  // reformulation. Host validates only the safety boundary - no
+  // credential/PII exfiltration (emails, long digit/token sequences),
+  // sane length/charset. Token-binding to user wording is removed.
+  if(typeof value!=='string'||!value.trim()||value.length>200||
+     !/[\p{L}\p{N}]/u.test(value)||
+     /[^\s\p{L}\p{M}\p{N} .,'\u2019&()+\-/$%:"]/u.test(value)||
+     /[\w.+-]+@[\w-]+\.[\w.]+/.test(value)||
+     /\d{7}|[a-z0-9]{28}/i.test(value)||(value.match(/\d/g)?.length??0)>16)
+    throw Error(SEARCH_BINDING_ERROR+': the search phrase was blocked by the safety boundary (possible private data or malformed text). Reformulate a plain public search phrase yourself, keeping the user constraints, and retry.');
+  return value.trim().replace(/\s+/g,' ');
 }
 
 // Reuse the same current-request data boundary for search-engine queries.

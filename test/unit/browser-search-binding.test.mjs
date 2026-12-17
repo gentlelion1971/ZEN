@@ -19,35 +19,14 @@ const {chromium}=playwright;
 const firstTurn='can you find a pair of shoes for size 7?';
 const secondTurn='sneaker, less than $50, no brand required, no other requirement';
 
-test('search binding accepts constraints assembled across user turns',()=>{
-  for(const query of [
-    'sneaker size 7 less than $50',
-    'shoes size 7 under $50',
-    'sneakers 7 $50',
-    "pair of shoes size 7",
-  ])assert.equal(boundSearch(query,secondTurn,'',firstTurn),query);
-  // Without the earlier user message the same assembled query must fail:
-  // size 7 was never provided in the current request alone.
-  assert.throws(()=>boundSearch('sneaker size 7 less than $50',secondTurn,''),
-    /Search query not bound/);
+test('model-formulated queries execute: normalization is the model job',()=>{
+  const req='can you shop a pair of boy shoes of size 7, black sneeker , less than $50 on walmart.com, please search the product for me';
+  for(const query of ['boys black sneakers size 7','black boys sneaker shoes size 7 under 50','kids black athletic shoes size 7'])
+    assert.equal(boundSearch(query,req,''),query);
 });
-
-test('search binding rejects invented, assistant-only and secret-shaped text',()=>{
-  // "boots" and "heels" appeared only in the assistant's clarifying
-  // question, never in a user message, so they are not in the corpus.
-  for(const query of [
-    'boots size 7',
-    'heels under $50',
-    'nike sneaker size 7',
-    'sneaker black size 7',
-    'sneaker size 8',
-    'sneaker size 7 $500',
-    'contact me at person@example.com about shoes',
-    'shoes account 123456789',
-    'shoes 123 4567',
-    'https://example.org shoes',
-  ])assert.throws(()=>boundSearch(query,secondTurn,'',firstTurn),
-    /Search query not bound/,query);
+test('safety boundary blocks PII/secret-shaped queries only',()=>{
+  for(const query of ['contact person@example.com shoes','shoes account 123456789','shoes '+'a'.repeat(40)])
+    assert.throws(()=>boundSearch(query,'shoes',''),/Search query not bound/,query);
 });
 
 test('two-turn shoe search executes in the same visible session',{timeout:90000},async t=>{
@@ -87,10 +66,10 @@ test('two-turn shoe search executes in the same visible session',{timeout:90000}
 
   // A query with a detail the user never gave returns the specific,
   // actionable binding error and does not navigate.
-  const rejected=await tool.handler({action:'search',query:'nike sneaker size 7'},ctx);
+  const rejected=await tool.handler({action:'search',query:'shoes person@example.com'},ctx);
   assert.equal(rejected.ok,false);
   assert.match(rejected.error,/^Search query not bound/);
-  assert.match(rejected.error,/Retry once/);
+  assert.match(rejected.error,/Reformulate/);
   assert.ok(!requests.some(u=>u.startsWith('/search')));
 
   // The corrected query assembled from both user turns searches the

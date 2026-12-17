@@ -504,7 +504,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             // hand the specific binding error back so the model can retry
             // once or twice with a corrected query instead of ending the
             // turn. Identical retries are already blocked above.
-            if(!result.ok&&def.name==='web_current_page'&&result.error?.startsWith('Search query not bound')&&searchBindingRetries<2){
+            if(!result.ok&&['web_current_page','web_lookup'].includes(def.name)&&result.error?.startsWith('Search query not bound')&&searchBindingRetries<2){
               searchBindingRetries++;
             }else if(!result.ok&&def.name==='web_current_page'&&result.error?.startsWith('Browser iteration')&&iterationRetries<3){
               // Loop/step/record validation: hand the specific reason back
@@ -518,7 +518,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             readingPage=true;
             if(args.action!=='record')observations++;
             lastPageCall=signature;
-            if(observations>=12||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
+            if(observations>=25||((args.action==='down'||args.action==='up')&&page?.moved===false))reader=undefined;
             }
           }
           if(!opts.remote&&effect&&result.ok)completedCalls.add(signature);

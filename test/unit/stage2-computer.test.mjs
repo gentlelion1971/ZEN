@@ -11,6 +11,9 @@ import {createDesktopAdapter,focusObservedWindow} from '../../dist/main/desktop-
 import {ActionEvidence} from '../../dist/main/action-evidence.js';
 
 const {chromium}=playwright;
+const launchBrowser=channel=>chromium.launch(process.env.ZEN_TEST_CHROMIUM
+  ?{headless:true,timeout:15000,executablePath:process.env.ZEN_TEST_CHROMIUM}
+  :{channel,headless:true,timeout:15000});
 const ctx=(chat,request,signal)=>({browserChat:chat,browserRequest:request,projectId:null,
   permissions:{canBrowseWeb:true,canRunBrowser:true},createdFiles:[],signal});
 
@@ -45,7 +48,7 @@ test('real local browser: bound search, observed listing navigation, return, com
   const origin='http://127.0.0.1:'+server.address().port;
   const channel=process.platform==='win32'?'msedge':'chrome';
   // Use an existing system browser; no installation/download or personal profile.
-  const browser=await chromium.launch({channel,headless:true,timeout:15000});
+  const browser=await launchBrowser(channel);
   t.after(async()=>browser.close().catch(()=>{}));
   const chat=randomUUID();
   const session=await createScopedBrowserSession(chat,origin,channel,browser);
@@ -59,9 +62,11 @@ test('real local browser: bound search, observed listing navigation, return, com
   session.finish();
   const tool=currentPageTool(chat,session.id);
   const invoke=async(action,args={},request='Compare size 7 shoes')=>tool.handler({action,...args},ctx(chat,request));
-  assert.equal((await invoke('search',{query:'invented query'})).ok,false);
+  // LLM-driven: model-formulated queries execute; only the host safety
+  // boundary (PII/secret-shaped query) is rejected.
+  assert.equal((await invoke('search',{query:'shoes person@example.com'})).ok,false);
   assert.equal((await tool.handler({action:'read'},ctx('other chat','read'))).ok,false);
-  const searched=await invoke('search',{query:'size 7 shoes'});
+  const searched=await invoke('search',{query:'shoe size 7'});
   assert.equal(searched.ok,true,searched.error);
   assert.equal(searched.data.searchVerified,true);
   assert.equal(session.context.pages()[0].url(),origin+'/results?q=shoe+size+7');
@@ -128,7 +133,7 @@ test('real local browser: bound search, observed listing navigation, return, com
   assert.equal(browserState(chat),null);
   assert.equal((await invoke('read')).ok,false);
   // Real in-flight cancellation against a loopback-only delayed document.
-  const secondBrowser=await chromium.launch({channel,headless:true,timeout:15000});
+  const secondBrowser=await launchBrowser(channel);
   t.after(async()=>secondBrowser.close().catch(()=>{}));
   const secondChat=randomUUID();
   const second=await createScopedBrowserSession(secondChat,origin,channel,secondBrowser);
@@ -296,7 +301,7 @@ test('captcha fixture page is reported honestly and session survives for takeove
   t.after(()=>{server.closeAllConnections();server.close();});
   const origin='http://127.0.0.1:'+server.address().port;
   const channel=process.platform==='win32'?'msedge':'chrome';
-  const browser=await chromium.launch({channel,headless:true,timeout:15000});
+  const browser=await launchBrowser(channel);
   t.after(async()=>browser.close().catch(()=>{}));
   const chat=randomUUID();
   const session=await createScopedBrowserSession(chat,origin,channel,browser);

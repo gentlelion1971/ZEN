@@ -11,6 +11,10 @@ The product is ZEN (Zero Effort Nexus). Read [the complete v0.3.0 engineering br
 - No additional paid credits, services or API costs without explicit authorization.
 - Do not stop at a plan. Implement, integrate, debug and validate within available execution limits; do not claim release readiness when gates remain unmet.
 
+## Owner architecture principle: LLM-driven, host guards the boundary (2026-12-16)
+
+Like OpenClaw and mature agent products, ZEN is LLM-driven: the model owns understanding, planning, query formulation, tool choice, iteration from observations, and completion judgment with evidence. Deterministic host code exists only for the safety boundary, permissions, validation of effects/evidence, and resource limits. No rule-based routing or token-binding as the primary mechanism; existing rule paths are fallback only and should be demoted or removed when the LLM path covers them. The model is local, so there is no per-token cost concern: use generous iteration budgets, rich page feedback, model self-check and reformulation retries, and optional second-pass verification; optimize for task success and latency sanity, not token minimization. Thinking mode remains an owner-controlled switch, off by default.
+
 ## Mandatory development usage budget
 
 Optimize verified engineering progress per unit of model allowance, not the number of tool calls or tests. These rules apply to every task and override any instruction to repeat full validation after every edit; final release gates remain mandatory.
