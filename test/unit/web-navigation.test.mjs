@@ -59,7 +59,7 @@ test('named-site navigation plan becomes a native browser visit',async()=>{
   }finally{globalThis.fetch=old;}
 });
 
-test('unbindable browser request degrades to a web question, never a zero-tool action',async()=>{
+test('unbindable browser request degrades to an agent-loop action, never a canned refusal',async()=>{
   const old=globalThis.fetch;
   try{
     let calls=0;
@@ -67,8 +67,11 @@ test('unbindable browser request degrades to a web question, never a zero-tool a
       ? {intent:'action',kind:'web',effort:'small',contextScope:'standalone',requiredEffects:['navigate']}
       : {operation:'other',site:'',application:''});
     const p=await semanticPlan('http://localhost','mock','can you shop online for me?','','',signal);
-    assert.equal(p.kind,'web');
-    assert.equal(p.intent,'question');
+    // Owner 2026-12-17: no destination bound means the model continues in
+    // the agent loop with history and the capability registry (search
+    // capabilities, act, or ask), not a stranded zero-tool web question.
+    assert.equal(p.kind,'computer');
+    assert.equal(p.intent,'action');
     assert.deepEqual(p.requiredEffects,[]);
     assert.equal(p.nativeAction,undefined);
   }finally{globalThis.fetch=old;}

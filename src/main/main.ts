@@ -2481,7 +2481,7 @@ async function fetchEmailContent(
   }
 }
 
-import { UnrequestedBrowser,namedSiteHomepage } from './browser-launch.js';
+import { namedSiteHomepage } from './browser-launch.js';
 
 const photoTranslationHasTargetScript=(target:string,source:string,result:string)=>{
   // Reject clear source echoes only for prose. A code or product name
@@ -2966,7 +2966,11 @@ async function executeChatSend(
     planningLog.push('Selected content: '+(executionSources.map(e=>`${e.ref} (${e.role}, ${e.attachment?.filename??'text'}, message ${e.messageId})`).join('; ')||'none'));
     if (semantic.preference) { conversationLanguage = semantic.preference; store.setRunningTurnSetting(chatId,userMessage.id,languageKey,conversationLanguage); }
   } catch(e) {
-    if((e instanceof TranslationClarification || e instanceof UnrequestedBrowser) && !controller.signal.aborted){
+    // Only a genuine translation clarification may end the turn with a
+    // deterministic question. An unrequested-browser planner proposal is
+    // corrected/degraded inside the planner (model + history + registry);
+    // it must never become a canned refusal with the chat model uncalled.
+    if(e instanceof TranslationClarification && !controller.signal.aborted){
       {
         if(source==='local'&&e instanceof TranslationClarification&&e.pendingPhoto){
           const pending:ActiveTask={kind:'translate',status:'stopped',goal:'Translate the attached image',
@@ -2974,7 +2978,7 @@ async function executeChatSend(
             awaitingPhotoLanguage:{extractText:e.pendingPhoto.extractText}};
           store.settleTurn(chatId,userMessage.id,pending,'stopped',undefined,e.message);
         }else store.closeUnsettledTurn(chatId,userMessage.id,e.message);
-        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:e instanceof UnrequestedBrowser?'chat':'translate',thinking:false,model:skillModel,reason:e instanceof UnrequestedBrowser?'Browser or URL absent from request':'Translation needs clarification'},turnStartedAt);
+        let trace=newTurnTrace(userMessage.id,chatId,text,{kind:'translate',thinking:false,model:skillModel,reason:'Translation needs clarification'},turnStartedAt);
         trace.appVersion=app.getVersion();
         trace=traceFinish(traceSetAnswerSource(traceAddThinking(trace,planningLog.join('\n')),'deterministic'),'done',undefined,Date.now(),'waiting-answer');
         getTraceStore().recordTurn(trace);emitTrace(trace);
