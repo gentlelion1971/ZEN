@@ -4,6 +4,7 @@ import {delegationToolDef,resolveDelegation,type Delegation} from './specialist-
 
 const schemaCost=(tools:OllamaToolDef[])=>estimateTokens(JSON.stringify(tools))+tools.length*12;
 export const discoverName='zen_select_tools';
+export const searchCapabilitiesName='zen_search_capabilities';
 
 // The caller supplies the permission-filtered list. A discovery step cannot
 // grant permissions, submit arguments or run an action in the same batch.
@@ -22,10 +23,29 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
   // which loads its prompt and registry tool subset. Delegation grants
   // nothing beyond the permission-filtered list above.
   const delegation=delegationToolDef([...byName.keys()]);
-  let tools=lazy?[discovery,delegation]:[...allowed,delegation];
+  const search:OllamaToolDef={type:'function',function:{
+    name:searchCapabilitiesName,
+    description:'Search the full capability registry (all tools, MCP tools, skills and system capabilities you are permitted to use) by describing what you need, e.g. "disk usage ram chart". Returns matching capability names and descriptions; then load them with zen_select_tools and call them. If nothing matches, you receive acquisition guidance: propose checking/downloading/installing the missing capability (user approval for downloads/installs) or an alternative approach. Never give up after one failed search: reformulate and try alternatives.',
+    parameters:{type:'object',required:['query'],additionalProperties:false,properties:{query:{type:'string',maxLength:200}}}
+  }};
+  let tools=lazy?[search,discovery,delegation]:[...allowed,delegation];
   return {
     lazy,
     current:()=>tools,
+    // Model-formulated query over the permitted registry pool. Ranking is
+    // retrieval only; the model decides which capability to load and call.
+    searchCapabilities(query:unknown){
+      const terms=String(query??'').toLowerCase().match(/[a-z0-9]+/g)??[];
+      const scored=allowed.map(t=>{
+        const hay=`${t.function.name.replace(/_/g,' ')} ${t.function.description??''}`.toLowerCase();
+        const score=terms.reduce((n,term)=>n+(hay.includes(term)?1:0),0);
+        return {name:t.function.name,description:t.function.description??'',score};
+      }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,8);
+      if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description})),
+        next:'Load the needed capabilities with zen_select_tools, then call them with real arguments.'};
+      return {ok:true,matches:[],acquisition:{
+        guidance:'No permitted capability matches. Do not give up: (1) reformulate the search once with different words; (2) consider an alternative capability or approach that achieves the goal; (3) if a capability is truly missing, propose acquiring it - name what to check/download/install, why, size/source if known, and ask the user to approve any download or install (already-approved or bundled components may proceed automatically); (4) explain what you tried and what happens next.'}};
+    },
     select(names:unknown){
       if(!Array.isArray(names)||!names.length||names.length>3||
          new Set(names).size!==names.length||!names.every(n=>typeof n==='string'&&byName.has(n)))return false;
@@ -33,17 +53,17 @@ export function localToolCatalog(allowed:OllamaToolDef[]){
       // Keep prior definitions when the bounded window has room. Present
       // actions first so the next inference need not rediscover the same tool.
       for(const tool of tools){
-        if(tool===discovery||tool===delegation||selected.includes(tool)||selected.length>=3)continue;
-        if(schemaCost([...selected,tool,discovery,delegation])<=1800)selected.push(tool);
+        if(tool===discovery||tool===search||tool===delegation||selected.includes(tool)||selected.length>=3)continue;
+        if(schemaCost([...selected,tool,search,discovery,delegation])<=1800)selected.push(tool);
       }
-      tools=[...selected,discovery,delegation];
+      tools=[...selected,search,discovery,delegation];
       return true;
     },
     delegate(args:Record<string,unknown>):Delegation|undefined{
       const resolved=resolveDelegation(args,[...byName.keys()]);
       if(!resolved)return undefined;
       const subset=resolved.toolNames.map(n=>byName.get(n)!).filter(Boolean);
-      tools=[...subset,discovery,delegation];
+      tools=[...subset,search,discovery,delegation];
       return resolved;
     }
   };

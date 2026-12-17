@@ -1,6 +1,6 @@
 import {toolEffect,type ActionEvidence} from './action-evidence.js';
 import {peekBrowserTask} from './browser-iteration.js';
-import {discoverName,localStepMessages,localToolCatalog} from './agent-context.js';
+import {discoverName,localStepMessages,localToolCatalog,searchCapabilitiesName} from './agent-context.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
@@ -457,6 +457,15 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               :{ok:false,executed:false,detail:'No action ran in this step.'})});
           return {kind:'continue'};
         }
+        const capabilitySearch=catalog.lazy?toolCalls.find(c=>c.function.name===searchCapabilitiesName):undefined;
+        if(capabilitySearch){
+          if(++discoverySteps>4)return {kind:'completed',value:'I stopped because capability search repeated without an action. I could not verify completion.'};
+          const result=catalog.searchCapabilities(capabilitySearch.function.arguments?.query);
+          opts.onThinking?.(result.matches.length?`Found ${result.matches.length} matching capabilities. No action ran in this step.\n`:'No matching capability. Acquisition guidance returned.\n');
+          for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify(
+            call===capabilitySearch?{...result,executed:false}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
+          return {kind:'continue'};
+        }
         const discovery=toolCalls.find(c=>c.function.name===discoverName);
         // Hidden-tool loading only when discovery was actually offered
         // (lazy catalog or after delegation); otherwise an unknown tool
@@ -466,7 +475,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           ?toolCalls.filter(c=>!visible.some(t=>t.function.name===c.function.name)):[];
         if(discovery||hidden.length){
           const names=discovery?.function.arguments?.names??[...new Set(hidden.map(c=>c.function.name))];
-          if(++discoverySteps>2){
+          if(++discoverySteps>4){
             return {kind:'completed',value:'I stopped because tool selection repeated without an action. I could not verify completion.'};
           }
           const loaded=catalog.select(names);
