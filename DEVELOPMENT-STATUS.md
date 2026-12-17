@@ -557,9 +557,5 @@ Branch `feature/stage8-release-readiness` from develop `e04f8e6` (main `2dad74ed
 - Verifier tiered for PC resources: deterministic receipt/evidence checks always; separate-role LLM verifier for high-stakes/low-confidence/missing-evidence plus 10% routine sampling; deferred-and-marked-unverified under RAM/VRAM pressure (high-stakes never deferred); no self-approval. Docs `docs/HIERARCHICAL-AGENTS.md` + AGENTS.md.
 - Evidence (Linux fixture, mock callbacks): see commit; production turn-path wiring and physical Windows/qwen behavior pending integration/acceptance.
 
-## Checkpoint 2026-12-17 — reuse-mature audit
-- Branch `feature/reuse-mature-audit` from develop `faf97b6`.
-- Owner principle recorded in AGENTS.md: reuse mature components; build in-house only must-have durable advantage; cloud is user-configured in Settings, local default.
-- Audit in `docs/REUSE-MATURE.md`: keep/adopt/spike/reject table (cloud providers, Ollama, Electron, electron-builder signing via Azure Trusted Signing vs OV, electron-updater after signing, Electron crashReporter local-only, Sentry rejected for now, MCP/Playwright/whisper/Piper/SQLite/Chart.js/Mermaid/node-cron keep, Mastra/LangGraph checkpoint spike, wholesale frameworks rejected, telemetry opt-in only).
-- Wiring gap fixed: cloud presets now OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, custom (official OpenAI-compatible endpoints, checked 2026-12-17); unknown-preset fallback no longer positional.
-- Evidence (Linux fixture): build pass; models + openai-chat tests 20/20. Physical Windows acceptance unchanged.
+## Phone remote control slice (2026-12-17, branch feature/phone-remote)
+Audit: remote API (port 47831, QR pairing, hashed device tokens, revocation, Tailscale), native iOS companion, and WeChat channel already existed. Added install-free mobile web remote at GET / (pair, send task, approvals, notifications, messages), pairing rate-limit guard with constant-time code compare, approval registry mirroring desktop confirmations to paired phones (exactly-once resolve), security headers. Disabled by default; LAN/Tailscale only, never port-forward. Design and ranked channels (mobile web > Telegram gateway next > native iOS) in docs/PHONE-REMOTE.md. Evidence: build pass, phone-remote tests 4/4 (Linux fixture; physical phone/Tailscale round trip is owner acceptance).

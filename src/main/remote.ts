@@ -29,6 +29,11 @@ import { Readable } from 'node:stream';
 import { createWriteStream } from 'node:fs';
 import QRCode from 'qrcode';
 import * as store from './store.js';
+import { ApprovalRegistry, MOBILE_REMOTE_HTML, PairingGuard, REMOTE_SECURITY_HEADERS, timingSafeEqualText } from './phone-remote.js';
+
+/** Approvals mirrored from the desktop confirmation flow for paired phones. */
+export const remoteApprovals = new ApprovalRegistry();
+const pairingGuard = new PairingGuard();
 
 export const DEFAULT_REMOTE_PORT = 47831;
 export const PAIRING_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -205,7 +210,7 @@ export function revokeDevice(id: string): void {
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...REMOTE_SECURITY_HEADERS });
   res.end(text);
 }
 
@@ -251,20 +256,34 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const url = new URL(req.url ?? '/', 'http://localhost');
   const path = url.pathname;
 
+  if (req.method === 'GET' && (path === '/' || path === '/index.html')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...REMOTE_SECURITY_HEADERS });
+    res.end(MOBILE_REMOTE_HTML);
+    return;
+  }
+
   if (req.method === 'GET' && path === '/api/status') {
     sendJson(res, 200, { ok: true, app: 'zen', version: electronApp.getVersion() });
     return;
   }
 
   if (req.method === 'POST' && path === '/api/pair') {
+    const source = req.socket.remoteAddress ?? 'unknown';
+    const retryAfter = pairingGuard.retryAfterMs(source);
+    if (retryAfter > 0) {
+      sendJson(res, 429, { ok: false, error: `Too many pairing attempts. Try again in ${Math.ceil(retryAfter / 1000)} seconds.` });
+      return;
+    }
     const body = await readBody(req);
     const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
     const deviceName = typeof body.deviceName === 'string' && body.deviceName.trim() ? body.deviceName.trim().slice(0, 80) : 'Phone';
-    if (!currentPairing || currentPairing.code !== code || Date.now() > currentPairing.expiresAt) {
+    if (!currentPairing || !timingSafeEqualText(currentPairing.code, code) || Date.now() > currentPairing.expiresAt) {
+      pairingGuard.recordFailure(source);
       sendJson(res, 403, { ok: false, error: 'Invalid or expired pairing code. Generate a new code on the PC and try again.' });
       return;
     }
     currentPairing = null; // One-time use.
+    pairingGuard.recordSuccess(source);
     const token = crypto.randomBytes(32).toString('hex');
     const device = store.addDevice(deviceName, hashToken(token));
     sendJson(res, 200, { ok: true, token, deviceId: device.id });
@@ -355,6 +374,23 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
 
   if (req.method === 'POST' && path === '/api/notifications/read') {
     store.markNotificationsRead();
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'GET' && path === '/api/approvals') {
+    sendJson(res, 200, { ok: true, approvals: remoteApprovals.list() });
+    return;
+  }
+
+  const approvalResolve = /^\/api\/approvals\/([^/]+)$/.exec(path);
+  if (req.method === 'POST' && approvalResolve) {
+    const body = await readBody(req);
+    const resolved = remoteApprovals.resolve(decodeURIComponent(approvalResolve[1]), body.approved === true);
+    if (!resolved) {
+      sendJson(res, 404, { ok: false, error: 'That approval is no longer waiting.' });
+      return;
+    }
     sendJson(res, 200, { ok: true });
     return;
   }

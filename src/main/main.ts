@@ -232,6 +232,7 @@ import {
   installTailscale,
   listPairedDevices,
   revokeDevice,
+  remoteApprovals,
   startRemoteServer,
   stopRemoteServer,
 } from './remote.js';
@@ -1386,6 +1387,7 @@ function requestConfirmation(req: ConfirmationRequest, signal:AbortSignal, onSta
     const timer=setTimeout(cancel,5*60_000);
     const finish=(approved:boolean)=>{
       if(!pendingConfirmations.delete(req.id))return;
+      remoteApprovals.remove(req.id);
       onState?.(false);
       clearTimeout(timer);
       signal.removeEventListener('abort',cancel);
@@ -1393,6 +1395,7 @@ function requestConfirmation(req: ConfirmationRequest, signal:AbortSignal, onSta
       if(mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed())sendToRenderer('agent:confirm-closed',req.id);
     };
     pendingConfirmations.set(req.id,finish);
+    remoteApprovals.add(req.id, req.toolName, req.summary, finish);
     onState?.(true);
     signal.addEventListener('abort',cancel,{once:true});
     sendToRenderer('agent:confirm',req);
