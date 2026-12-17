@@ -55,7 +55,7 @@ function codeText(children: ReactNode): string {
  * block draws a diagram, everything else renders as a plain code
  * block. Inline code is untouched (it never reaches `pre`).
  */
-function FencedBlock({ children }: { children?: ReactNode }) {
+function FencedBlock({ children, streaming }: { children?: ReactNode; streaming?: boolean }) {
   const codeEl = Children.toArray(children).find(
     (child): child is ReactElement<CodeElementProps> =>
       isValidElement(child) && child.type === 'code',
@@ -71,12 +71,12 @@ function FencedBlock({ children }: { children?: ReactNode }) {
       const parsed = parseChartSpec(text);
       if (parsed.ok) return <ChartBlock spec={parsed.spec} raw={text} />;
     }
-    if (kind === 'mermaid') return <MermaidBlock code={text} />;
+    if (kind === 'mermaid') return <MermaidBlock code={text} streaming={streaming} />;
   }
   return <pre>{children}</pre>;
 }
 
-export default function MessageContent({ content }: { content: string }) {
+export default function MessageContent({ content, streaming = false }: { content: string; streaming?: boolean }) {
   // The vision model emits \[...\] / \(...\) delimiters; normalize them
   // to the $-forms remark-math understands before rendering (v0.2.23).
   const normalized = normalizeMathDelimiters(content, false);
@@ -85,7 +85,7 @@ export default function MessageContent({ content }: { content: string }) {
       <ReactMarkdown
         remarkPlugins={[remarkMath, remarkGfm]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
-        components={{ pre: FencedBlock }}
+        components={{ pre: (props) => <FencedBlock {...props} streaming={streaming} /> }}
       >
         {normalized}
       </ReactMarkdown>
