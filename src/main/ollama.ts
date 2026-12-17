@@ -113,6 +113,125 @@ export function parseOllamaChatEvent(evt: {
   };
 }
 
+
+/** The local model sometimes emits a tool call as XML text instead of a
+ *  structured tool call, and Ollama's own parser then rejects it with a
+ *  raw "XML syntax error ... element <function> closed by </parameter>"
+ *  (owner Windows demo crash, 2026-12-17). That raw parser text must
+ *  never become the final answer, and the intended call is usually
+ *  recoverable: Qwen-style blocks look like
+ *  <function=name><parameter=key>value</parameter></function>, with
+ *  variants for the name/parameter attributes and mismatched or missing
+ *  closing tags. Extract what is unambiguous; the agent loop retries
+ *  with correction feedback for anything else. Pure, unit-tested. */
+export class OllamaXmlToolCallError extends Error {
+  readonly partialContent: string;
+  constructor(partialContent = '') {
+    super('Ollama: malformed XML tool call');
+    this.name = 'OllamaXmlToolCallError';
+    this.partialContent = partialContent;
+  }
+}
+
+export function isOllamaXmlToolCallError(error: unknown): boolean {
+  if (error instanceof OllamaXmlToolCallError) return true;
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return /XML syntax error|malformed XML tool call|element <function>|closed by <\/parameter>/i.test(text);
+}
+
+function decodeXmlText(value: string): string {
+  return value
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function coerceXmlValue(raw: string): unknown {
+  const value = decodeXmlText(raw).trim();
+  if (!value) return '';
+  if (/^[{["]/.test(value) || /^(true|false|null|-?\d+(\.\d+)?)$/.test(value)) {
+    try { return JSON.parse(value); } catch { /* keep the plain text */ }
+  }
+  return value;
+}
+
+export interface XmlToolCallExtraction {
+  toolCalls: OllamaToolCall[];
+  /** Content with the extracted XML blocks removed. */
+  content: string;
+}
+
+export function parseXmlToolCalls(text: string): XmlToolCallExtraction {
+  const source = String(text ?? '');
+  const toolCalls: OllamaToolCall[] = [];
+  const spans: Array<[number, number]> = [];
+  const openRe = /<function(?:\s*=\s*"?([\w.-]+)"?|\s+name\s*=\s*"([\w.-]+)")?\s*>/g;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(source)) !== null) {
+    const start = match.index;
+    const bodyStart = start + match[0].length;
+    const nextOpen = source.indexOf('<function', bodyStart);
+    const closeIdx = source.indexOf('</function>', bodyStart);
+    let bodyEnd: number;
+    let spanEnd: number;
+    if (closeIdx !== -1 && (nextOpen === -1 || closeIdx < nextOpen)) {
+      bodyEnd = closeIdx;
+      spanEnd = closeIdx + '</function>'.length;
+    } else if (nextOpen !== -1) {
+      bodyEnd = nextOpen;
+      spanEnd = nextOpen;
+    } else {
+      bodyEnd = source.length;
+      spanEnd = source.length;
+    }
+    // A wrapping <tool_call> ... </tool_call> belongs to the same block.
+    const wrapperEnd = source.slice(spanEnd).match(/^\s*<\/tool_call>/);
+    if (wrapperEnd) spanEnd += wrapperEnd[0].length;
+    const body = source.slice(bodyStart, bodyEnd);
+    let name = match[1] ?? match[2] ?? '';
+    if (!name) {
+      const nameTag = body.match(/<name>\s*([\w.-]+)\s*<\/name>/);
+      if (nameTag) name = nameTag[1];
+    }
+    if (!name) continue;
+    const args: Record<string, unknown> = {};
+    const jsonBlock = body.match(/<(?:arguments|parameters)>\s*(\{[\s\S]*?\})\s*<\/(?:arguments|parameters)>/);
+    if (jsonBlock) {
+      try { Object.assign(args, JSON.parse(jsonBlock[1])); } catch { /* fall through to parameters */ }
+    }
+    if (!Object.keys(args).length) {
+      const paramRe = /<parameter(?:\s*=\s*"?([\w.-]+)"?|\s+name\s*=\s*"([\w.-]+)")\s*>/g;
+      let param: RegExpExecArray | null;
+      while ((param = paramRe.exec(body)) !== null) {
+        const key = param[1] ?? param[2];
+        const valueStart = param.index + param[0].length;
+        const rest = body.slice(valueStart);
+        const endMatch = rest.match(/<\/parameter>|<parameter[\s=>]|<\/function>|<\/tool_call>/);
+        const rawValue = endMatch ? rest.slice(0, endMatch.index) : rest;
+        args[key] = coerceXmlValue(rawValue);
+      }
+    }
+    if (!Object.keys(args).length) {
+      const trimmed = body.replace(/<name>[\s\S]*?<\/name>/, '').trim();
+      if (trimmed.startsWith('{')) {
+        try { Object.assign(args, JSON.parse(trimmed)); } catch { /* not JSON arguments */ }
+      }
+    }
+    toolCalls.push({ function: { name, arguments: args } });
+    spans.push([start, spanEnd]);
+    openRe.lastIndex = Math.max(openRe.lastIndex, spanEnd);
+  }
+  if (!toolCalls.length) return { toolCalls, content: source };
+  let content = '';
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    content += source.slice(cursor, start);
+    cursor = end;
+  }
+  content += source.slice(cursor);
+  return { toolCalls, content: content.replace(/<\/?tool_call>/g, '').trim() };
+}
+
 /** Stream one chat turn. Returns the assistant text, any tool calls the
  *  model requested, and the thinking text (empty unless think is on).
  *  Qwen3 emits tool calls in the final message. */
@@ -129,6 +248,7 @@ export async function ollamaBadRequest(response:Response){
     if(/does not support tools|tool calling.*unsupported/i.test(message))return 'This model does not support tool calls.';
     if(/does not support thinking|think.*unsupported/i.test(message))return 'This model does not support thinking mode.';
     if(/context length|context window/i.test(message))return 'The request exceeds the model context window.';
+    if(/XML syntax error|element <function>|closed by <\/parameter>/i.test(message))return 'Malformed XML tool call.';
     if(/json schema|invalid format/i.test(message))return 'The model service rejected the structured output schema.';
     return fallback;
   }catch{return fallback;}
@@ -174,6 +294,7 @@ async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAli
   const framer = createBoundedLineFramer(4 * 1024 * 1024, 'Ollama: stream record exceeds 4 MiB');
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let content = '';
+  let emittedContent = 0;
   let thinking = '';
   let toolCalls: OllamaToolCall[] = [];
   let completed = false;
@@ -202,7 +323,10 @@ async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAli
             (evt.message !== undefined && (!evt.message || typeof evt.message !== 'object' || Array.isArray(evt.message)))) {
           throw new Error('Ollama: invalid stream event');
         }
-        if (evt.error) throw new Error(`Ollama: ${evt.error}`);
+        if (evt.error) {
+          if (isOllamaXmlToolCallError(evt.error)) throw new OllamaXmlToolCallError(content);
+          throw new Error(`Ollama: ${evt.error}`);
+        }
         const parsed = parseOllamaChatEvent(evt);
         if (typeof parsed.content !== 'string' || typeof parsed.thinking !== 'string' || !Array.isArray(parsed.toolCalls)) {
           throw new Error('Ollama: invalid stream message');
@@ -211,7 +335,27 @@ async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAli
         if (evt.done_reason === 'length' && (strict || toolCalls.length)) throw new Error('Ollama: output truncated');
         if (parsed.content) {
           content += parsed.content;
-          opts.onToken?.(parsed.content);
+          if (opts.tools?.length) {
+            // Hold back a possible XML tool-call block (and a trailing
+            // partial tag) so raw <function> markup never streams into
+            // the chat; the cleaned remainder flushes at completion.
+            let safeEnd = content.length;
+            for (const marker of ['<function', '<tool_call']) {
+              const idx = content.indexOf(marker, emittedContent);
+              if (idx !== -1) safeEnd = Math.min(safeEnd, idx);
+            }
+            const tail = content.slice(emittedContent, safeEnd);
+            const partial = tail.match(/<\/?[a-z_]*$/);
+            if (partial && ('<function'.startsWith(partial[0]) || '</function'.startsWith(partial[0]) ||
+                '<tool_call'.startsWith(partial[0]) || '</tool_call'.startsWith(partial[0]))) safeEnd -= partial[0].length;
+            if (safeEnd > emittedContent) {
+              opts.onToken?.(content.slice(emittedContent, safeEnd));
+              emittedContent = safeEnd;
+            }
+          } else {
+            opts.onToken?.(parsed.content);
+            emittedContent = content.length;
+          }
         }
         if (parsed.thinking) {
           thinking += parsed.thinking;
@@ -232,6 +376,14 @@ async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAli
     reader.releaseLock?.();
   }
   opts.signal?.throwIfAborted();
+  if (content.includes('<function')) {
+    const extracted = parseXmlToolCalls(content);
+    if (extracted.toolCalls.length) {
+      if (!toolCalls.length) toolCalls = extracted.toolCalls;
+      content = extracted.content;
+    }
+  }
+  if (emittedContent < content.length) opts.onToken?.(content.slice(emittedContent));
   return { content, toolCalls, thinking };
 }
 
