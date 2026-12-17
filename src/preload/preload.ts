@@ -156,6 +156,46 @@ export interface MemoryProposal {
   auto?: boolean;
 }
 
+export interface TrackedItem {
+  id: string;
+  kind: 'goal' | 'commitment' | 'reservation' | 'delivery' | 'project';
+  title: string;
+  detail: string;
+  status: 'open' | 'waiting' | 'blocked' | 'completed' | 'cancelled';
+  dueAt: string | null;
+  projectId: string | null;
+  activity: { at: string; note: string }[];
+  closeEvidence: string | null;
+  createdAt: string;
+  updatedAt: string;
+  closedAt: string | null;
+}
+
+export interface ProactiveConfig {
+  enabled: boolean;
+  briefingTime: string;
+  quietStart: string;
+  quietEnd: string;
+  followUpHours: number;
+}
+
+export interface ProfilePage {
+  kind: 'people' | 'groups';
+  name: string;
+  slug: string;
+  filePath: string;
+  content: string;
+}
+
+export interface ProfileProposal {
+  id: string;
+  kind: 'people' | 'groups';
+  name: string;
+  text: string;
+  sourceChatId: string | null;
+  createdAt: string;
+}
+
 /** A scheduled job, as listed in Settings (v0.2.28). Mirror of the
  *  main-process list shape — keep the two in sync. */
 export interface ScheduledJob {
@@ -496,6 +536,28 @@ const api = {
     create: (title: string, projectId: string | null, dueAt: string | null): Promise<TaskItem> =>
       ipcRenderer.invoke('tasks:create', title, projectId, dueAt),
     setStatus: (id: string, status: 'open' | 'done'): Promise<void> => ipcRenderer.invoke('tasks:set-status', id, status),
+  },
+  tracking: {
+    list: (): Promise<TrackedItem[]> => ipcRenderer.invoke('tracking:list'),
+    create: (input: { kind: TrackedItem['kind']; title: string; detail?: string; dueAt?: string | null }): Promise<TrackedItem> =>
+      ipcRenderer.invoke('tracking:create', input),
+    update: (id: string, patch: { note?: string; status?: TrackedItem['status']; evidence?: string }): Promise<TrackedItem> =>
+      ipcRenderer.invoke('tracking:update', id, patch),
+    remove: (id: string): Promise<void> => ipcRenderer.invoke('tracking:delete', id),
+  },
+  proactive: {
+    get: (): Promise<ProactiveConfig> => ipcRenderer.invoke('proactive:get'),
+    set: (config: Partial<ProactiveConfig>): Promise<ProactiveConfig> => ipcRenderer.invoke('proactive:set', config),
+  },
+  profiles: {
+    list: (): Promise<{ people: ProfilePage[]; groups: ProfilePage[]; proposals: ProfileProposal[] }> =>
+      ipcRenderer.invoke('profiles:list'),
+    save: (kind: 'people' | 'groups', name: string, content: string): Promise<ProfilePage> =>
+      ipcRenderer.invoke('profiles:save', kind, name, content),
+    remove: (kind: 'people' | 'groups', name: string): Promise<boolean> =>
+      ipcRenderer.invoke('profiles:delete', kind, name),
+    approve: (id: string): Promise<ProfilePage> => ipcRenderer.invoke('profiles:approve', id),
+    reject: (id: string): Promise<void> => ipcRenderer.invoke('profiles:reject', id),
   },
   email: {
     accounts: (): Promise<EmailAccount[]> => ipcRenderer.invoke('email:accounts'),

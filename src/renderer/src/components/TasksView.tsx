@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { EmailAccount, TaskItem } from '../../../preload/preload.js';
+import type { EmailAccount, ProactiveConfig, TaskItem, TrackedItem } from '../../../preload/preload.js';
 
 interface Watch {
   id: string;
@@ -22,12 +22,18 @@ export default function TasksView() {
   const [watchKeyword, setWatchKeyword] = useState('');
   const [watchInterval, setWatchInterval] = useState('60');
   const [watchUrl, setWatchUrl] = useState('');
+  const [tracked, setTracked] = useState<TrackedItem[]>([]);
+  const [trackedTitle, setTrackedTitle] = useState('');
+  const [trackedKind, setTrackedKind] = useState<TrackedItem['kind']>('goal');
+  const [proactive, setProactive] = useState<ProactiveConfig | null>(null);
 
   const load = () => {
     // v0.2.32: a list IPC resolving null is an empty list, never a
     // crash — .catch only runs on a rejection, never on a null value.
     window.agent.tasks.list().then((v) => setTasks(Array.isArray(v) ? v : [])).catch(() => undefined);
     window.agent.watches.list().then((w) => setWatches(Array.isArray(w) ? (w as Watch[]) : [])).catch(() => undefined);
+    window.agent.tracking.list().then((v) => setTracked(Array.isArray(v) ? v : [])).catch(() => undefined);
+    window.agent.proactive.get().then((v) => setProactive(v)).catch(() => undefined);
     window.agent.email.accounts().then((a) => {
       const list = Array.isArray(a) ? (a as EmailAccount[]) : [];
       setAccounts(list);
@@ -77,6 +83,49 @@ export default function TasksView() {
       <div className="row" style={{ marginBottom: 20 }}>
         <input style={{ flex: 1 }} placeholder="New task…" value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTask()} />
         <button className="btn primary" onClick={addTask}>Add task</button>
+      </div>
+      <h3>Goals &amp; commitments</h3>
+      <p className="muted">Durable outcomes ZEN tracks across chats. Closing an item needs evidence; progress notes never close it.</p>
+      {tracked.length === 0 ? <p className="muted">Nothing tracked yet.</p> : (
+        <table><tbody>
+          {tracked.map((t) => (
+            <tr key={t.id}>
+              <td>{t.title}<div className="muted">{t.kind} · {t.status}{t.dueAt ? ` · due ${t.dueAt.slice(0, 10)}` : ''}{t.closeEvidence ? ` · ${t.closeEvidence}` : ''}</div></td>
+              <td>{['completed', 'cancelled'].includes(t.status) ? null : (
+                <button className="btn" onClick={async () => {
+                  const evidence = window.prompt('Evidence this is done (delivery received, confirmed, reached):');
+                  if (evidence) { await window.agent.tracking.update(t.id, { status: 'completed', evidence }); load(); }
+                }}>Close with evidence</button>)}
+                {' '}<button className="btn danger" onClick={async () => { await window.agent.tracking.remove(t.id); load(); }}>Delete</button></td>
+            </tr>
+          ))}
+        </tbody></table>
+      )}
+      <div className="row" style={{ marginBottom: 20 }}>
+        <select value={trackedKind} onChange={(e) => setTrackedKind(e.target.value as TrackedItem['kind'])}>
+          <option value="goal">Goal</option><option value="commitment">Commitment</option>
+          <option value="reservation">Reservation</option><option value="delivery">Delivery</option>
+          <option value="project">Project</option>
+        </select>
+        <input style={{ flex: 1 }} placeholder="Track a goal or commitment…" value={trackedTitle}
+          onChange={(e) => setTrackedTitle(e.target.value)} />
+        <button className="btn primary" onClick={async () => {
+          if (!trackedTitle.trim()) return;
+          await window.agent.tracking.create({ kind: trackedKind, title: trackedTitle });
+          setTrackedTitle(''); load();
+        }}>Track</button>
+      </div>
+      <div className="card">
+        <h3>Proactive patrol</h3>
+        <p className="muted">Opt-in, local only: a morning briefing and follow-ups on overdue or blocked tracked items. Silent during quiet hours.</p>
+        {proactive && (
+          <label className="muted">
+            <input type="checkbox" checked={proactive.enabled} onChange={async (e) => {
+              setProactive(await window.agent.proactive.set({ enabled: e.target.checked }));
+            }} />{' '}
+            Morning briefing at {proactive.briefingTime}, quiet {proactive.quietStart}–{proactive.quietEnd} (off by default)
+          </label>
+        )}
       </div>
       <h3>Recurring watches</h3>
       <p className="muted">Watches run in the background (for example, check an inbox every hour for a reply) and notify you when something arrives.</p>

@@ -9,6 +9,7 @@ import type { MessageAttachment } from './chat-attachments.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ScheduledJobKind, ScheduledJobRow } from './scheduled-jobs.js';
+import type { TrackedItem } from './goals-tracking.js';
 import type { ProjectPermissions } from './tools/types.js';
 
 let db: Database.Database | null = null;
@@ -216,6 +217,13 @@ export function initDb(dataDir: string, requireExisting=false): Database.Databas
       base_url TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'off', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY (channel, account_id)
+    );
+    CREATE TABLE IF NOT EXISTS tracked_items (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+      due_at TEXT, project_id TEXT, activity TEXT NOT NULL DEFAULT '[]',
+      close_evidence TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      closed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS channel_allowlist (
       channel TEXT NOT NULL, account_id TEXT NOT NULL, sender_id TEXT NOT NULL,
@@ -1140,4 +1148,73 @@ export function listNotifications(unreadOnly = false): NotificationRow[] {
 
 export function markNotificationsRead(): void {
   getDb().prepare('UPDATE notifications SET read = 1 WHERE read = 0').run();
+}
+
+// ---- Tracked goals & commitments (goals-tracking.ts owns the rules) ----
+function toTrackedItem(r: Record<string, unknown>): TrackedItem {
+  let activity: TrackedItem['activity'] = [];
+  try {
+    const parsed = JSON.parse(String(r.activity ?? '[]')) as unknown;
+    if (Array.isArray(parsed)) {
+      activity = parsed.filter((a): a is { at: string; note: string } =>
+        !!a && typeof a === 'object' && typeof (a as { note?: unknown }).note === 'string');
+    }
+  } catch { activity = []; }
+  return {
+    id: r.id as string,
+    kind: r.kind as TrackedItem['kind'],
+    title: r.title as string,
+    detail: (r.detail as string) ?? '',
+    status: r.status as TrackedItem['status'],
+    dueAt: (r.due_at as string | null) ?? null,
+    projectId: (r.project_id as string | null) ?? null,
+    activity,
+    closeEvidence: (r.close_evidence as string | null) ?? null,
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+    closedAt: (r.closed_at as string | null) ?? null,
+  };
+}
+
+export function listTrackedItems(projectId?: string | null): TrackedItem[] {
+  const rows = (projectId === undefined
+    ? getDb().prepare('SELECT * FROM tracked_items ORDER BY created_at ASC').all()
+    : getDb().prepare(`SELECT * FROM tracked_items WHERE project_id ${projectId === null ? 'IS NULL' : '= ?'} ORDER BY created_at ASC`)
+        .all(...(projectId === null ? [] : [projectId]))) as Record<string, unknown>[];
+  return rows.map(toTrackedItem);
+}
+
+export function getTrackedItem(id: string): TrackedItem | null {
+  const row = getDb().prepare('SELECT * FROM tracked_items WHERE id = ?').get(id) as
+    Record<string, unknown> | undefined;
+  return row ? toTrackedItem(row) : null;
+}
+
+export function createTrackedItem(input: {
+  kind: TrackedItem['kind']; title: string; detail: string;
+  dueAt: string | null; projectId: string | null;
+}): TrackedItem {
+  const id = newId();
+  const now = nowIso();
+  getDb().prepare(
+    `INSERT INTO tracked_items (id, kind, title, detail, status, due_at, project_id, activity, close_evidence, created_at, updated_at, closed_at)
+     VALUES (?, ?, ?, ?, 'open', ?, ?, '[]', NULL, ?, ?, NULL)`,
+  ).run(id, input.kind, input.title, input.detail, input.dueAt, input.projectId, now, now);
+  return getTrackedItem(id)!;
+}
+
+export function updateTrackedItem(id: string, patch: Partial<TrackedItem>): TrackedItem | null {
+  const current = getTrackedItem(id);
+  if (!current) return null;
+  const next = { ...current, ...patch, id: current.id, createdAt: current.createdAt };
+  getDb().prepare(
+    `UPDATE tracked_items SET kind=?, title=?, detail=?, status=?, due_at=?, project_id=?,
+     activity=?, close_evidence=?, updated_at=?, closed_at=? WHERE id=?`,
+  ).run(next.kind, next.title, next.detail, next.status, next.dueAt, next.projectId,
+    JSON.stringify(next.activity), next.closeEvidence, next.updatedAt, next.closedAt, id);
+  return getTrackedItem(id);
+}
+
+export function deleteTrackedItem(id: string): void {
+  getDb().prepare('DELETE FROM tracked_items WHERE id = ?').run(id);
 }
