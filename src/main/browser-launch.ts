@@ -90,7 +90,7 @@ export function namedSiteHomepage(request:string):string|undefined {
 
 export class UnrequestedBrowser extends Error {
   constructor() {
-    super('I didn’t open anything. I can explain concepts, translate text, analyze photos, draw pictures, and help with desktop tasks. To open a website, include its full URL.');
+    super('Unrequested browser proposal rejected at the execution boundary; replan with history and the capability registry.');
   }
 }
 
