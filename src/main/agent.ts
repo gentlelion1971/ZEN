@@ -225,7 +225,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let zeroToolReminder=false;
   let searchBindingRetries=0;
   let iterationRetries=0;
-  let evidenceReminder=false;
+  let evidenceReminder=false;let detailReminder=false;
   let reminder:string|undefined;
   // Active specialist delegation (profile inside this same loop, not a
   // nested runtime). Receipts are host-recorded tool outcomes.
@@ -482,6 +482,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         // exhausted coverage. The host then appends factual coverage, so a
         // completion claim never silently covers unchecked candidates.
         const browserTaskState=readingPage?peekBrowserTask(opts.chatId):undefined;
+        if(browserTaskState?.needsDetailVerification(content)&&!detailReminder&&!toolsUnsupported){
+          detailReminder=true;
+          reminder='Your draft calls candidates verified, but no finding was recorded from an opened candidate detail page - listing/search results alone do not verify size, variant, color, price or availability. Continue now: open the most promising candidates one by one (top 5-8, bounded), check every user constraint on each detail page, record findings with verbatim quotes from those detail pages, go back between candidates, then finish distinguishing detail-verified matches from listing-only / unverified candidates. If detail pages cannot be opened, finish instead by explicitly labeling every result listing-only / unverified and removing verified claims.';
+          opts.onThinking?.('Verified claim without detail-page evidence. Asking for detail iteration or honest listing-only labeling.\n');
+          return {kind:'continue'};
+        }
         if(browserTaskState?.needsEvidenceToFinish()&&!evidenceReminder&&!toolsUnsupported){
           evidenceReminder=true;
           reminder='You browsed pages but recorded no finding. Before finishing, either continue browsing, call web_current_page action record with a finding claim and a verbatim evidence quote from an observed page, or finish by honestly stating that candidates/steps were exhausted and what remains unverified. Never claim unchecked candidates meet the requirements.';
