@@ -142,3 +142,26 @@ test('temporal supersession retains old memory marked and retrieval skips it', (
   assert.match(ctx, /Sundays/);
   assert.doesNotMatch(ctx, /Saturdays/);
 });
+
+// GUI editor save contract: versioned backup + validation.
+test('profile edit save keeps a versioned backup and rejects empty/NUL', async () => {
+  const { writeSoulMemory, readSoulMemory } = await import('../../dist/main/personal-memory.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-soul-gui-'));
+  readSoulMemory(dir);
+  writeSoulMemory(dir, 'soul', '# SOUL\n\n- Edited in the GUI.\n');
+  const backups = fs.readdirSync(path.join(dir, 'profile', '.backups'));
+  assert.equal(backups.length, 1);
+  assert.match(fs.readFileSync(path.join(dir, 'profile', '.backups', backups[0]), 'utf8'), /How ZEN should behave/);
+  assert.throws(() => writeSoulMemory(dir, 'soul', '   '), /must not be empty/);
+  assert.throws(() => writeSoulMemory(dir, 'soul', 'bad\0text'), /NUL/);
+  assert.match(readSoulMemory(dir).soul, /Edited in the GUI/);
+});
+
+test('known profile files resolve by name instantly, no disk scan', async () => {
+  const { knownProfileFile } = await import('../../dist/main/tools/tracking.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zen-known-'));
+  assert.match(knownProfileFile(dir, 'SOUL.md'), /profile.SOUL\.md$/);
+  assert.match(knownProfileFile(dir, 'memory'), /MEMORY\.md$/);
+  assert.match(knownProfileFile(dir, 'user'), /USER\.md$/);
+  assert.equal(knownProfileFile(dir, 'random-notes'), null);
+});

@@ -98,6 +98,10 @@ export interface TurnTrace {
   question: string;
   plan: TurnPlan;
   thinking: string;
+  /** Latest tool/action progress line (owner 2026-12-17): actions live
+   *  in the right panel only, as ONE coalesced updating line — never
+   *  appended spam in the main chat. Absent on older traces. */
+  progress?: string;
   tools: TraceToolCall[];
   downloads: TraceDownload[];
   files: TraceCreatedFile[];
@@ -204,9 +208,38 @@ export function noToolReason(trace: TurnTrace): string | null {
   return 'No tools used — answered from the chat model alone.';
 }
 
+/** Set the single coalesced progress line (right panel only). Each new
+ *  progress message replaces the previous one, so a file search scanning
+ *  390,000 files shows one updating line, not hundreds of appended lines. */
+export function traceSetProgress(trace: TurnTrace, message: string): TurnTrace {
+  const progress = message.trim().slice(0, 300);
+  if (!progress || progress === trace.progress) return trace;
+  return { ...trace, progress };
+}
+
+/** Progress-template key: same words with different numbers are the same
+ *  updating line (e.g. "File search: 367000 files scanned"). */
+function progressTemplate(line: string): string {
+  return line.replace(/[0-9][0-9,.]*/g, '#').trim();
+}
+
 export function traceAddThinking(trace: TurnTrace, chunk: string): TurnTrace {
-  const thinking = (trace.thinking + chunk).slice(-THINKING_MAX_CHARS);
-  return { ...trace, thinking };
+  // Defense in depth: a repeated progress-style line replaces the last
+  // line instead of appending, whichever path emitted it.
+  let thinking = trace.thinking;
+  const lines = chunk.split('\n');
+  for (const line of lines) {
+    if (!line) { if (!thinking.endsWith('\n')) thinking += '\n'; continue; }
+    const prevEnd = thinking.endsWith('\n') ? thinking.length - 1 : thinking.length;
+    const prevStart = thinking.lastIndexOf('\n', prevEnd - 1) + 1;
+    const prev = thinking.slice(prevStart, prevEnd);
+    if (prev && progressTemplate(prev) === progressTemplate(line) && prev !== line) {
+      thinking = thinking.slice(0, prevStart) + line + '\n';
+    } else {
+      thinking += line + '\n';
+    }
+  }
+  return { ...trace, thinking: thinking.slice(-THINKING_MAX_CHARS) };
 }
 
 /** Replace the model named in the trace plan — the send-time heal may

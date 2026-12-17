@@ -59,7 +59,7 @@ export function workingHistory<T extends ContentMessage>(history:T[],scope:Conte
 }
 export function plannerCandidates(installed:string[],preferred:string,selected:string):string[]{
  // Prefer the explicit Front Desk selection, then the active local chat model.
- const known=['qwen3:8b','qwen3:4b','qwen2.5:7b','qwen3:14b','qwen3:1.7b'];
+ const known=['qwen3:8b','qwen3:4b','qwen2.5:7b','qwen3:14b','qwen3:1.7b','qwen3:0.6b','qwen2.5:1.5b','qwen2.5:0.5b'];
  return [...new Set([preferred,selected,...known])].filter(t=>t&&installed.includes(t)&&!/(?:[-:]cloud)(?:$|[-:])/i.test(t));
 }
 

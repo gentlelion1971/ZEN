@@ -106,6 +106,13 @@ export default function TracePanel({ trace, onClose }: TracePanelProps) {
             <span className="trace-model">{trace.plan.model}</span>
           </div>
 
+          {trace.progress && (
+            <section className="trace-section">
+              <h3>Progress</h3>
+              <p className="trace-thinking" role="status">{trace.progress}</p>
+            </section>
+          )}
+
           {thinking && (
             <section className="trace-section">
               <h3>Thinking</h3>

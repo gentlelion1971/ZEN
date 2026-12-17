@@ -74,6 +74,10 @@ export class ActionEvidence {
   }
   fail() { this.failures++; }
   issue(chinese: boolean, createdFiles: string[] = []): string | undefined {
+    // No pending effects and no tool ran: an information answer stands
+    // on its own. The gate must not replace it with a canned failure
+    // (owner weather task, 2026-12-17: 'too easy to quit').
+    if (!this.calls && !createdFiles.length && !this.remaining.length) return;
     if (!this.calls && !createdFiles.length) return chinese ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.';
     if (!this.remaining.length && !this.unverified.length && (createdFiles.length || !this.failures)) return;
     const list = (items: string[]) => items.map(item => Object.hasOwn(labels,item)
@@ -98,6 +102,17 @@ export class ActionEvidence {
 // (which item, which app, which editor). A declarative answer on an
 // action plan with pending effects - above all a completion claim with
 // no tool evidence - must still go through the deterministic gate.
-export function zeroToolAnswerStands(answer: string): boolean {
-  return /[?\uFF1F]/.test(answer);
+export function zeroToolAnswerStands(answer: string, pending: ActionEffect[] = []): boolean {
+  if (/[?\uFF1F]/.test(answer)) return true;
+  // Real small-model validation (qwen3:1.7b CPU): the planner can label a
+  // plain chat reply ("Reply with exactly: OK") as an action; gating the
+  // model's declarative answer then replaces a correct reply with a canned
+  // failure. The answer stands unless it claims an external action was
+  // completed, or substantive effects (search/navigate/launch/open/submit/
+  // click) are still pending. Incidental type/key/focus/move effects from
+  // a misclassified chat turn do not gate a plain answer.
+  const substantive = pending.some(e => ['search','navigate','launch','open','submit','click','window'].includes(e));
+  if (substantive) return false;
+  return !/\b(opened|launched|started|sent|created|deleted|submitted|clicked|typed|moved|completed|done|finished|searched|found|bought|ordered)\b/i.test(answer)
+    && !/(已打开|已启动|已发送|已创建|已删除|已提交|已完成|已搜索|找到了)/.test(answer);
 }

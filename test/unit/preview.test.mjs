@@ -42,8 +42,12 @@ test('failed verification removes staging without publishing a pointer',async t=
   assert.ok(fs.existsSync(path.join(source,'local-agent.db')));
 });
 test('unverified input, failed steps and no tools cannot establish completion',()=>{
+  // No pending effects and no tool ran: an information answer stands
+  // (persistence fix 2026-12-17, no canned gate failure).
+  assert.equal(new ActionEvidence().issue(false),undefined);
+  // Pending effects with no successful tool still cannot complete.
+  assert.match(new ActionEvidence(['navigate']).issue(false), /No tool/);
   const evidence = new ActionEvidence();
-  assert.match(evidence.issue(false), /No tool/);
   evidence.record('computer_mouse_move',{ok:true,data:{verified:true}});
   assert.equal(evidence.issue(false),undefined);
   evidence.fail();
@@ -95,5 +99,8 @@ test('zero-tool answer stands only as a clarifying question',()=>{
   assert.equal(zeroToolAnswerStands('What would you like to buy?'),true);
   assert.equal(zeroToolAnswerStands('Which app should I open？'),true);
   assert.equal(zeroToolAnswerStands('I typed the requested text successfully.'),false);
-  assert.equal(zeroToolAnswerStands('Yes, I can do that.'),false);
+  assert.equal(zeroToolAnswerStands('Yes, I can do that.'),true);
+  assert.equal(zeroToolAnswerStands('OK',['type']),true);
+  assert.equal(zeroToolAnswerStands('OK',['search']),false);
+  assert.equal(zeroToolAnswerStands('I opened Walmart for you.',[]),false);
 });

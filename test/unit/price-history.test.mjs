@@ -290,7 +290,7 @@ test('price-history: deterministic chart is a valid line spec + the same table',
   assert.match(md, /Source: Yahoo Finance/);
 });
 
-test('price-history: deterministic chart caps at 64 points (most recent)', () => {
+test('price-history: deterministic chart caps at 64 points spanning the full range', () => {
   const points = Array.from({ length: 70 }, (_, i) => ({
     date: `2026-09-${String((i % 28) + 1).padStart(2, '0')}`,
     close: 100 + i,
@@ -309,9 +309,9 @@ test('price-history: deterministic chart caps at 64 points (most recent)', () =>
   const parsed = parseChartSpec(fence[1]);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.spec.labels.length, 64);
-  assert.equal(parsed.spec.labels[0], points[6].date);
+  assert.equal(parsed.spec.labels[0], points[0].date);
   assert.equal(parsed.spec.labels[63], points[69].date);
-  assert.match(md, /last 64 trading days/);
+  assert.match(md, /70 trading days, chart shows 64 sampled points spanning the full range/);
 });
 
 test('price-history: stripChartBlocks removes a model-emitted chart, keeps commentary', () => {

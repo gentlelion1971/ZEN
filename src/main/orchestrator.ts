@@ -227,6 +227,17 @@ export function detectPriceHistoryRequest(text: string): PriceHistoryRequest | n
       company = ticker;
     }
   }
+  if (!ticker) {
+    // Any explicit ticker: $NVDA, or an uppercase symbol next to a
+    // stock/share/price word ("BRK.B stock chart", "stock price of XYZ").
+    const explicit = text.match(/\$([A-Z][A-Z0-9.\-]{0,9})\b/)
+      ?? text.match(/\b([A-Z][A-Z0-9.\-]{0,9})\s+(?:stock|share|shares)\b/)
+      ?? text.match(/\b(?:stock|share)\s+price\s+(?:of|for)\s+([A-Z][A-Z0-9.\-]{0,9})\b/);
+    if (explicit && !['I', 'A'].includes(explicit[1])) {
+      ticker = explicit[1];
+      company = ticker;
+    }
+  }
   if (!ticker) return null;
   const lower = text.toLowerCase();
   let days = 30;

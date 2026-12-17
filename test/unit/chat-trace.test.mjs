@@ -24,6 +24,7 @@ import {
   traceAddTool,
   traceFinish,
   traceSetAnswerSource,
+  traceSetProgress,
 } from '../../dist/main/chat-trace.js';
 import { TraceStore } from '../../dist/main/trace-store.js';
 
@@ -229,4 +230,20 @@ test('chat-trace: noToolReason never leaves a bare (0) (v0.2.35)', () => {
   // No tool, ordinary chat turn — the existing wording is kept.
   trace = newTurnTrace('u4', 'c1', 'hello', plan, 1000);
   assert.equal(noToolReason(trace), 'No tools used — answered from the chat model alone.');
+});
+
+test('chat-trace: progress is one coalesced right-panel line, never appended spam', () => {
+  let trace = newTurnTrace('t1', 'c1', 'open the files', { kind: 'computer', thinking: false, model: 'm', reason: 'r' });
+  for (const n of [367000, 368000, 390000]) trace = traceSetProgress(trace, `File search: ${n} files scanned`);
+  assert.equal(trace.progress, 'File search: 390000 files scanned');
+  assert.equal(trace.thinking, '');
+  // Same message is a no-op (throttle-friendly identity).
+  assert.equal(traceSetProgress(trace, trace.progress), trace);
+});
+
+test('chat-trace: repeated progress-style thinking lines replace, not append', () => {
+  let trace = newTurnTrace('t1', 'c1', 'open the files', { kind: 'computer', thinking: false, model: 'm', reason: 'r' });
+  trace = traceAddThinking(trace, 'Planning.\n');
+  for (const n of [367000, 368000, 390000]) trace = traceAddThinking(trace, `File search: ${n} files scanned\n`);
+  assert.equal(trace.thinking, 'Planning.\nFile search: 390000 files scanned\n');
 });

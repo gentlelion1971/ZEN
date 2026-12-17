@@ -82,6 +82,37 @@ function atomicWrite(file: string, content: string): void {
   fs.renameSync(tmp, file);
 }
 
+/** Versioned backup before a user edit overwrites a profile page.
+ *  Backups live in profile/.backups/, newest 10 kept per file, so a
+ *  bad save in the GUI editor is always recoverable by hand. */
+export function backupProfileFile(file: string): string | null {
+  let previous: string;
+  try { previous = fs.readFileSync(file, 'utf8'); } catch { return null; }
+  const dir = path.join(path.dirname(file), '.backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backup = path.join(dir, `${path.basename(file)}.${stamp}.bak.md`);
+  atomicWrite(backup, previous);
+  const mine = fs.readdirSync(dir)
+    .filter((n) => n.startsWith(`${path.basename(file)}.`))
+    .sort();
+  for (const old of mine.slice(0, Math.max(0, mine.length - 10))) {
+    try { fs.unlinkSync(path.join(dir, old)); } catch { /* already gone */ }
+  }
+  return backup;
+}
+
+/** Shared validation for GUI profile edits: text, capped, no NUL,
+ *  never an accidental empty wipe of a curated file. */
+export function validateProfileEdit(name: string, content: unknown, max: number): string {
+  if (typeof content !== 'string' || content.length > max) {
+    throw new Error(`${name} must be text of at most ${max} characters.`);
+  }
+  if (content.includes('\0')) throw new Error(`${name} must not contain NUL bytes.`);
+  if (!content.trim()) throw new Error(`${name} must not be empty; use Discard to revert instead.`);
+  return content;
+}
+
 function readOrCreate(file: string, template: string, max: number): string {
   try {
     return fs.readFileSync(file, 'utf8').slice(0, max);
@@ -114,10 +145,10 @@ export function writeSoulMemory(
 ): SoulMemoryFiles {
   const max = which === 'soul' ? SOUL_MAX_CHARS : which === 'user' ? USER_MAX_CHARS : MEMORY_MAX_CHARS;
   const name = which === 'soul' ? 'SOUL.md' : which === 'user' ? 'USER.md' : 'MEMORY.md';
-  if (typeof content !== 'string' || content.length > max) {
-    throw new Error(`${name} must be text of at most ${max} characters.`);
-  }
-  atomicWrite(path.join(profileDir(dataDir), name), content);
+  validateProfileEdit(name, content, max);
+  const file = path.join(profileDir(dataDir), name);
+  backupProfileFile(file);
+  atomicWrite(file, content);
   return readSoulMemory(dataDir);
 }
 

@@ -14,7 +14,10 @@ export const delegateName = 'zen_delegate_specialist';
 
 export type SpecialistId =
   | 'installation' | 'shopping' | 'drawing' | 'document'
-  | 'system' | 'memory' | 'voice_camera';
+  | 'system' | 'memory' | 'voice_camera'
+  | 'math' | 'coding' | 'research_data'
+  // User-created agents (user-agents.ts) join the same pool as user_<slug>.
+  | (string & {});
 
 export interface SpecialistProfile {
   id: SpecialistId;
@@ -41,7 +44,8 @@ export interface SpecialistProfile {
 const COMMON =
   'You are a specialist inside ZEN, working for the front desk on one delegated task. ' +
   'Use only the tools offered to you; if a needed capability is missing, search the tool ' +
-  'registry with zen_select_tools, and if it is still missing, state the missing capability ' +
+  'registry with zen_search_capabilities/zen_select_tools, create the tool yourself when ' +
+  'zen_create_tool is available, and otherwise state the missing capability ' +
   'so acquisition (dependency check, then download/install with the user approval) can start - ' +
   'never give up with a bare refusal, try alternatives and say what you tried. ' +
   'Never claim success without a tool receipt or observed evidence. ' +
@@ -89,12 +93,14 @@ export const SPECIALISTS: SpecialistProfile[] = [
     description: 'Draw charts, diagrams and pictures from real data: fetch the numbers first, then chart/diagram/image.',
     systemPrompt: COMMON +
       ' You are the drawing specialist. A chart or diagram must show real data: fetch it first ' +
-      '(local inventory for disks/RAM/system status, web search only for outside-world data, ' +
+      '(local inventory for disks/RAM/system status, finance_price_history for stock/share price ' +
+      'history and trend charts - background API fetch, never open a browser for market data unless ' +
+      'every API fails and you explain the fallback - web search only for other outside-world data, ' +
       'compute locally for math), never invent numbers and never search the web for local or ' +
       'computable data. Emit a ```chart block for numeric series and a ```mermaid block for ' +
       'diagrams, always with the same numbers as a plain table or list beside it. Use ' +
       'image_generate only when the user wants a picture, not a data chart.',
-    tools: ['computer_inventory', 'system_resources', 'runtime_info', 'web_search',
+    tools: ['computer_inventory', 'system_resources', 'runtime_info', 'web_search', 'weather_current', 'finance_history', 'finance_*', 'info_current_time', 'math_solve',
       'image_generate', 'computer_show_image', 'avatar_set'],
     modelRole: 'frontdesk',
     canAcquireCapability: true,
@@ -122,7 +128,7 @@ export const SPECIALISTS: SpecialistProfile[] = [
       ' You are the system specialist. Prefer native APIs and accessibility interfaces over ' +
       'screenshots. Verify the target window/app from real IDs before acting, confirm protected ' +
       'changes through the app, and report observed state, not intended state.',
-    tools: ['computer_*', 'zen_setting', 'zen_preferences_*', 'runtime_info', 'system_resources'],
+    tools: ['computer_*', 'zen_setting', 'zen_preferences_*', 'runtime_info', 'system_resources', 'weather_current', 'finance_history', 'info_current_time', 'web_search'],
     modelRole: 'frontdesk',
     canAcquireCapability: true,
     evidenceRequired: true,
@@ -153,10 +159,69 @@ export const SPECIALISTS: SpecialistProfile[] = [
     canAcquireCapability: true,
     evidenceRequired: true,
   },
+  {
+    id: 'math',
+    title: 'Math agent',
+    description: 'Math: solve equations, calculate, prove/check results, plot functions. Deterministic solver in the background, never a browser or desktop app for computable math.',
+    systemPrompt: COMMON +
+      ' You are the math specialist. Compute, do not guess: use math_solve for polynomial ' +
+      'equations/roots/factoring, math_evaluate for arithmetic and expressions, math_plot_data ' +
+      'for function graphs (emit its chart block plus the root/value table). Verify by residual ' +
+      'or substitution and show the factorization/steps briefly. Math is background computation: ' +
+      'never open a browser, search the web, or launch a desktop app for a computable problem. ' +
+      'If the deterministic tools cannot handle it (symbolic calculus, proofs), say exactly what ' +
+      'part is unverified, reason step by step, and check special cases numerically.',
+    tools: ['math_*'],
+    modelRole: 'frontdesk',
+    canAcquireCapability: true,
+    evidenceRequired: true,
+  },
+  {
+    id: 'coding',
+    title: 'Coding agent',
+    description: 'Write, read, edit, debug and test code in the workspace; inspect projects, run tests/builds, git status/diff; create own tools when a capability is missing.',
+    systemPrompt: COMMON +
+      ' You are the coding specialist. Read the actual code before changing it, make the smallest ' +
+      'correct edit, then run the relevant tests/build and report real output - never claim code ' +
+      'works untested. Work inside the workspace/project folders offered to you; shell commands ' +
+      'go through computer_shell with its confirmation, no elevation, no destructive commands ' +
+      'without explicit user instruction. Check git status/diff before and after edits; never ' +
+      'commit, push, merge or publish unless the user asked. If a needed capability/tool is ' +
+      'missing, create it yourself (zen_create_tool when available: spec, code, safety scan, ' +
+      'fixture test, register, then use it) instead of giving up. English only in code, comments ' +
+      'and docs you write.',
+    tools: ['file_read', 'file_write', 'file_list', 'computer_search_files',
+      'computer_read_document', 'computer_shell', 'list_project_files', 'read_project_text',
+      'zen_create_tool', 'zen_run_user_tool', 'zen_list_user_tools', 'zen_manage_user_tool',
+      'zen_approve_user_tool'],
+    modelRole: 'frontdesk',
+    canAcquireCapability: true,
+    evidenceRequired: true,
+  },
+  {
+    id: 'research_data',
+    title: 'Research and data agent',
+    description: 'Research questions and analyze data: background data tools first (weather, finance, time), web search/read with sources, spreadsheet/data files, tables and charts from real numbers.',
+    systemPrompt: COMMON +
+      ' You are the research/data specialist. Prefer background data tools (weather_*, finance_*, ' +
+      'info_*) over opening a browser; use web_search/web_lookup for outside-world facts and ' +
+      'open sources to verify, citing source and date. For data files, read the actual rows ' +
+      'before summarizing; compute aggregates with math_evaluate instead of mental arithmetic; ' +
+      'present tables and chart blocks built only from observed/computed numbers. Separate ' +
+      'verified facts, estimates and unknowns; never present a search snippet as verified.',
+    tools: ['web_search', 'web_lookup', 'web_current_page', 'weather_*', 'finance_*',
+      'info_*', 'math_*', 'file_read', 'file_read_xlsx', 'file_read_pdf', 'file_list'],
+    modelRole: 'frontdesk',
+    canAcquireCapability: true,
+    evidenceRequired: true,
+  },
 ];
 
-export function specialistById(id: unknown): SpecialistProfile | undefined {
-  return SPECIALISTS.find((s) => s.id === id);
+export function specialistById(
+  id: unknown,
+  extra: SpecialistProfile[] = [],
+): SpecialistProfile | undefined {
+  return [...SPECIALISTS, ...extra].find((s) => s.id === id);
 }
 
 /** Tool subset of a specialist, filtered to the permission-allowed registry. */
@@ -178,8 +243,9 @@ export function specialistTools(profile: SpecialistProfile, allowedNames: string
 
 /** The delegation tool the front-desk model calls. Choosing a specialist
  *  only loads its prompt and tool subset; no action runs in that step. */
-export function delegationToolDef(allowedNames: string[]): OllamaToolDef {
-  const lines = SPECIALISTS.map((s) => {
+export function delegationToolDef(allowedNames: string[], extra: SpecialistProfile[] = []): OllamaToolDef {
+  const pool = [...SPECIALISTS, ...extra];
+  const lines = pool.map((s) => {
     const tools = specialistTools(s, allowedNames);
     return `${s.id}: ${s.description} Tools: ${tools.length ? tools.join(', ') : 'none currently available'}.`;
   });
@@ -192,14 +258,16 @@ export function delegationToolDef(allowedNames: string[]): OllamaToolDef {
         lines.join(' ') +
         ' Delegation loads the specialist instructions and its tool subset; you then continue ' +
         'the same task as that specialist. Answer directly or select tools yourself when no ' +
-        'specialist fits. If a needed capability is missing from every specialist, still ' +
+        'specialist fits. If no specialist fits the role at all, create one with zen_create_agent ' +
+        '(role, prompt, tool subset, fixture) and delegate to it next; a fixed specialist list ' +
+        'is a ceiling, not a boundary. If a needed capability is missing from every specialist, still ' +
         'delegate to the closest one and name the missing capability so it can be acquired.',
       parameters: {
         type: 'object',
         required: ['specialist', 'goal'],
         additionalProperties: false,
         properties: {
-          specialist: { type: 'string', enum: SPECIALISTS.map((s) => s.id) },
+          specialist: { type: 'string', enum: pool.map((s) => s.id) },
           goal: { type: 'string', maxLength: 1000 },
           constraints: { type: 'string', maxLength: 1000 },
           missingCapability: { type: 'string', maxLength: 200 },
@@ -296,8 +364,9 @@ export interface Delegation {
 export function resolveDelegation(
   args: Record<string, unknown>,
   allowedNames: string[],
+  extra: SpecialistProfile[] = [],
 ): Delegation | undefined {
-  const profile = specialistById(args.specialist);
+  const profile = specialistById(args.specialist, extra);
   const goal = typeof args.goal === 'string' ? args.goal.trim() : '';
   if (!profile || !goal) return undefined;
   const constraints = typeof args.constraints === 'string' && args.constraints.trim()
