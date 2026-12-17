@@ -245,10 +245,12 @@ export function specialistTools(profile: SpecialistProfile, allowedNames: string
  *  only loads its prompt and tool subset; no action runs in that step. */
 export function delegationToolDef(allowedNames: string[], extra: SpecialistProfile[] = []): OllamaToolDef {
   const pool = [...SPECIALISTS, ...extra];
-  const lines = pool.map((s) => {
-    const tools = specialistTools(s, allowedNames);
-    return `${s.id}: ${s.description} Tools: ${tools.length ? tools.join(', ') : 'none currently available'}.`;
-  });
+  // Id + one-line description only. Listing every specialist's tool subset
+  // here cost hundreds of prompt tokens per step; the subset itself loads
+  // on delegation, filtered to allowedNames (kept for that contract).
+  void allowedNames;
+  const lines = pool.map((s) => `${s.id}: ${s.description.length > 96
+    ? s.description.slice(0, 93).replace(/\s+\S*$/, '') + '…' : s.description}`);
   return {
     type: 'function',
     function: {
@@ -256,12 +258,10 @@ export function delegationToolDef(allowedNames: string[], extra: SpecialistProfi
       description:
         'Delegate this task to a specialist agent inside ZEN when the task fits one: ' +
         lines.join(' ') +
-        ' Delegation loads the specialist instructions and its tool subset; you then continue ' +
-        'the same task as that specialist. Answer directly or select tools yourself when no ' +
-        'specialist fits. If no specialist fits the role at all, create one with zen_create_agent ' +
-        '(role, prompt, tool subset, fixture) and delegate to it next; a fixed specialist list ' +
-        'is a ceiling, not a boundary. If a needed capability is missing from every specialist, still ' +
-        'delegate to the closest one and name the missing capability so it can be acquired.',
+        ' Delegation loads its instructions and tool subset; continue as that specialist. ' +
+        'Answer directly/select tools yourself if none fits; if no role fits at all, create one ' +
+        'with zen_create_agent and delegate next (fixed list = ceiling, not boundary). Missing ' +
+        'capability: delegate to the closest specialist and name it for acquisition.',
       parameters: {
         type: 'object',
         required: ['specialist', 'goal'],

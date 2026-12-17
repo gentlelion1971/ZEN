@@ -11,11 +11,15 @@ export const searchCapabilitiesName='zen_search_capabilities';
 export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistProfile[]=[]){
   const byName=new Map(allowed.map(t=>[t.function.name,t]));
   const lazy=schemaCost(allowed)>1800;
+  // No enum of every tool name here: with ~90 permitted tools that list
+  // alone cost ~500+ prompt tokens on every step. Names come from
+  // zen_search_capabilities results; select() host-validates them and an
+  // unknown name gets corrective feedback, never execution.
   const discovery:OllamaToolDef={type:'function',function:{
     name:discoverName,
-    description:'Select up to three tools needed for the current request. This only loads their definitions. Call them separately afterwards. Answer directly when no tool is needed.',
+    description:'Load definitions for up to three tools by exact name (from zen_search_capabilities matches). Only loads; call them separately afterwards. Answer directly when no tool is needed.',
     parameters:{type:'object',required:['names'],additionalProperties:false,properties:{
-      names:{type:'array',minItems:1,maxItems:3,uniqueItems:true,items:{type:'string',enum:[...byName.keys()]}}
+      names:{type:'array',minItems:1,maxItems:3,uniqueItems:true,items:{type:'string',maxLength:80}}
     }}
   }};
   // Specialist delegation is always offered: the front-desk model may hand
@@ -25,7 +29,7 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
   const delegation=delegationToolDef([...byName.keys()],extraAgents);
   const search:OllamaToolDef={type:'function',function:{
     name:searchCapabilitiesName,
-    description:'Search the full capability registry (all tools, MCP tools, skills and system capabilities you are permitted to use) by describing what you need, e.g. "disk usage ram chart". Returns matching capability names and descriptions; then load them with zen_select_tools and call them. If nothing matches, you receive acquisition guidance: propose checking/downloading/installing the missing capability (user approval for downloads/installs) or an alternative approach, or create a specialist for the role with zen_create_agent. Never give up after one failed search: reformulate and try alternatives.',
+    description:'Search the permitted capability registry (tools, MCP, skills, system capabilities) by need, e.g. "disk usage ram chart". Matches auto-load; call the best one next. No match returns acquisition guidance (create the tool/agent yourself, or propose install with approval). Never give up after one search: reformulate, try alternatives.',
     parameters:{type:'object',required:['query'],additionalProperties:false,properties:{query:{type:'string',maxLength:200}}}
   }};
   let tools=lazy?[search,discovery,delegation]:[...allowed,delegation];
@@ -41,7 +45,7 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
         const score=terms.reduce((n,term)=>n+(hay.includes(term)?1:0),0);
         return {name:t.function.name,description:t.function.description??'',score};
       }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,8);
-      if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description})),
+      if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description:description.length>180?description.slice(0,177)+'…':description})),
         next:'Load the needed capabilities with zen_select_tools, then call them with real arguments.'};
       return {ok:true,matches:[],acquisition:{
         guidance:'No permitted capability matches. Do not give up: (1) reformulate the search once with different words; (2) consider an alternative capability or approach that achieves the goal; (3) if a capability is truly missing, MAKE THE TOOL YOURSELF with zen_create_tool (write the code, declare network hosts, include fixture tests), then run it with zen_run_user_tool in this same task - read-only data tools need no user confirmation; (4) only if self-creation cannot work, propose acquiring/downloading/installing with user approval; (5) explain what you tried and what happens next. Never give up while self-creation is untried.'}};
