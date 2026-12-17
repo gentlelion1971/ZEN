@@ -260,7 +260,9 @@ test('camera receipt binds one image and translation receives synthetic OCR cont
   const ocrText='Summer savings 7.5%';
   const capture=()=>camera.remember(bytes.toString('base64'),{visionRefused:true,description:'',ocrText,model:'fixture'},12);
   const old=capture(),id=capture();
-  assert.equal(camera.take(old,[image]),undefined);
+  // Consecutive captures coexist in the bounded pending map (Lane E):
+  // the earlier attachment is not lost when a second photo is taken.
+  assert.ok(camera.take(old,[image]));
   const receipt=camera.take(id,[image]);
   assert.equal(receipt.ocr,true);
   assert.ok(receipt.answer.endsWith(ocrText));
