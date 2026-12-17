@@ -61,7 +61,7 @@
     "test:maintenance": "node --test test/maintenance/*.test.mjs",
     "dist:mac": "node scripts/prepare-package.mjs && electron-builder --publish never --mac",
     "test:mcp": "node --experimental-strip-types --test --import=./test/unit/register.mjs test/unit/mcp-approved.test.mjs test/unit/mcp-session.test.mjs test/unit/mcp-runtime.test.mjs test/unit/mcp-production.test.mjs",
-    "test:vm-skills": "node --import=./test/unit/register.mjs --experimental-strip-types scripts/vm-skill-tests.mjs"
+    "test:gui": "node scripts/gui-validation.mjs"
   },
   "type": "module",
   "version": "0.3.0-preview.1",
