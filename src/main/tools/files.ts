@@ -43,7 +43,10 @@ export async function extractPdfText(buffer: Buffer): Promise<string> {
   try {
     const result = await parser.getText();
     const text = (result.text ?? '');
-    return text;
+    // Identity-H PDFs (including ZEN's own fallback writer) extract as
+    // UTF-16BE-ish text with a NUL before every character. NUL is never
+    // legitimate extracted text, so strip it (VM skill test 2026-12-17).
+    return text.includes('\u0000') ? text.replace(/\u0000/g, '').replace(/[ \t]{2,}/g, ' ') : text;
   } finally {
     await parser.destroy();
   }
