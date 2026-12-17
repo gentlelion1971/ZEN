@@ -2917,17 +2917,22 @@ async function executeChatSend(
     const directText=!directPlan && source==='local' && !chat.projectId && !hasCurrentAttachment &&
       resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) && text.length>1200 &&
       store.getSetting('stage4-direct-text','false')==='true';
-    if(!directPlan && (canRecover || directText) && candidates.length && !remote &&
+    const directWillOwn=!directPlan && !chat.projectId && source==='local' && !remote &&
+      resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) && !hasCurrentAttachment &&
+      text.length<=6000 && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true' &&
+      agentLoopDirectEnabled(process.env,store.getSetting(AGENT_LOOP_SETTING,''));
+    if(!directPlan && !directWillOwn && (canRecover || directText) && candidates.length && !remote &&
        store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
       directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,text,registry,translationArguments(text),controller.signal);
       controller.signal.throwIfAborted();
       if(directPlan)planningLog.push('Bound a current-source specialist tool proposal.');
     }
-    // Stage 5 Lane A step 1: flag-first direct Agent Loop entry
-    // (ZEN_AGENT_LOOP=direct or agent-loop=direct, default off). Eligible
-    // ordinary turns skip mandatory semanticPlan; the model answers or
-    // discovers tools in runAgentTurn, deterministic validation stays at
-    // tool dispatch. Ineligible classes keep the planner path unchanged.
+    // Direct LLM Agent Loop is the default path (owner 2026-12-17
+    // evening): the model creates the task and owns planning/tool
+    // choice/completion. Semantic planner + requiredEffects gate are
+    // fallback/rollback only (ZEN_AGENT_LOOP=planner, project/remote/
+    // cloud/validator/image/long-text structural bounds). Deterministic
+    // host code guards safety, permissions, receipts, resource limits.
     const directCandidate=chooseDirectLoopPlan(directPlan,{
       enabled:agentLoopDirectEnabled(process.env,store.getSetting(AGENT_LOOP_SETTING,'')),
       sourceLocal:source==='local',projectChat:!!chat.projectId,remote:!!remote,
@@ -2938,7 +2943,7 @@ async function executeChatSend(
       textLength:text.length,
     },skillModel,registry,previousTask,undefined);
     directLoop=!directPlan && !!directCandidate;
-    if(directLoop)planningLog.push('Direct Agent Loop entry; mandatory Semantic Planner skipped (flag on).');
+    if(directLoop)planningLog.push('Direct LLM Agent Loop (default): model creates and owns the task; planner/gate demoted to fallback.');
     semantic = directCandidate ?? await planWithRecovery(candidates,
       (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,text,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
@@ -4015,7 +4020,7 @@ async function executeChatSend(
    *  arrive many times a second; the trace panel only needs ~1/sec). */
   let lastTraceEmit = 0;
   try {
-    const checkAction = (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
+    const checkAction = !directLoop && (kind === 'computer' || kind === 'web') && ['action','correction'].includes(semantic.intent ?? '');
     let declined=false;
     let recoveredBrowser:string|undefined;
     let browserOutcome:string|undefined;
@@ -4067,7 +4072,7 @@ async function executeChatSend(
       // needs one instead of hitting an unknown-tool dead end.
       tools: searchQuery || textFollowUp ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]:[...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
         ['web_lookup','web_search','web_compare_prices','web_current_page','weather_current','finance_history','finance_price_history','info_current_time','math_solve','math_evaluate','math_plot_data'].includes(t.name))
-        .filter(t=>t.name!=='image_generate'||kind==='image').filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web').filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)).filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
+        .filter(t=>t.name!=='image_generate'||kind==='image'||directLoop).filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web'||directLoop).filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)).filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||directLoop||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
       onToken: (token) => {
         if (checkAction) return;
         streamed += token;
@@ -4186,9 +4191,19 @@ async function executeChatSend(
     // evidence for a chart task: the gate must never replace it with a
     // canned "No tool succeeded" failure (owner 2026-12-17: NVDA chart
     // routed computer, browser results open unused, gate Failed).
-    const issue = checkAction && !priceChartMarkdown && !mathChartMarkdown && (toolAttempts>0 || !zeroToolAnswerStands(answer,evidence.snapshot().pending))
+    const rawIssue = checkAction && !priceChartMarkdown && !mathChartMarkdown && (toolAttempts>0 || !zeroToolAnswerStands(answer,evidence.snapshot().pending))
       ? evidence.issue(/chinese|zh|中文/i.test(conversationLanguage),createdFiles.map(f=>f.filename)) : undefined;
+    // Gate never terminally fails a turn whose relevant tools succeeded
+    // (owner 2026-12-17 evening: weather/time, finance and inventory all
+    // succeeded, then the gate replaced the answer with a failure). The
+    // agent loop already got a correction retry to finish/summarize; any
+    // remaining unverified effect is appended as an honest note under the
+    // model's evidence-based answer, never substituted for it.
+    const succeededTools = evidence.snapshot().calls > 0 || createdFiles.length > 0;
+    const issue = rawIssue && !(succeededTools && (answer || streamed).trim()) ? rawIssue : undefined;
+    const gateNote = rawIssue && !issue ? rawIssue : undefined;
     let finalText = browserOutcome || issue || answer || streamed;
+    if (gateNote && !browserOutcome) finalText = `${finalText.trim()}\n\nNote: ${gateNote}`;
     if (checkAction && !controller.signal.aborted) sendToRenderer('agent:token', chatId, finalText);
     // Deterministic chart (v0.2.26 price, v0.2.34 math function): the
     // app-built chart + table go on the answer no matter what the

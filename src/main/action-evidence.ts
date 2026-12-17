@@ -40,7 +40,7 @@ export class ActionEvidence {
   constructor(required: ActionEffect[] = []) { this.remaining = [...required]; }
 
   snapshot(){
-    return {verified:this.verified.slice(-32),pending:this.remaining.slice(),unverified:this.unverified.slice(-32),failures:this.failures};
+    return {verified:this.verified.slice(-32),pending:this.remaining.slice(),unverified:this.unverified.slice(-32),failures:this.failures,calls:this.calls};
   }
 
   record(name: string, result: unknown) {
