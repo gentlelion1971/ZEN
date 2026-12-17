@@ -76,3 +76,16 @@ test('benchmark traverses the production chat stream with pinned desk and expiri
   assert.ok(report.samples.every(s=>s.modelCalls===1 && s.totalMs>=s.firstTokenMs));
   assert.deepEqual(requests.map(r=>r.keep_alive),[-1,-1,'5m',-1,-1,'5m',-1,-1,'5m']);
 });
+
+test('turn benchmark: concurrency peaks and cancellation settles with recovery', async () => {
+  const report = await benchmarkTurns({provider: mockProvider({coldMs: 20, totalMs: 20}),
+    rounds: 2, concurrency: 3, cancelProbe: true});
+  assert.equal(report.failures, 0);
+  assert.equal(report.peakConcurrency, 3);
+  assert.ok(report.wallMs > 0);
+  assert.equal(report.cancellation.outcome, 'AbortError');
+  assert.equal(report.cancellation.recovered, true);
+  assert.ok(report.cancellation.settleMs < 1000);
+  assert.match(renderMarkdown(report), /Cancellation probe/);
+  await assert.rejects(benchmarkTurns({provider: mockProvider(), concurrency: 99}));
+});
