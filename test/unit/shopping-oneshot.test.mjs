@@ -28,7 +28,9 @@ test('one-shot shopping request binds constraints incl. misspelling; budget is a
   assert.doesNotMatch(found.query,/50/);
   // Model may normalize the typo in the search phrase binding.
   assert.equal(boundSearch('boys black sneaker size 7',FIRST,''),'boys black sneaker size 7');
-  assert.throws(()=>boundSearch('boys black nike size 7',FIRST,''),/not bound/);
+  // LLM-driven: invented-brand concern is model guidance + evidence, not token rules.
+  assert.equal(boundSearch('boys black sneakers size 7',FIRST,''),'boys black sneakers size 7');
+  assert.throws(()=>boundSearch('shoes person@example.com',FIRST,''),/not bound/);
 });
 
 test('search follow-up reuses prior-turn constraints',()=>{

@@ -9,7 +9,7 @@
 // All code, comments, log messages and docs in this project are English only.
 
 export const BROWSER_ITERATION_ERROR = 'Browser iteration';
-export const MAX_BROWSER_STEPS = 12;
+export const MAX_BROWSER_STEPS = 25; // local model: generous iteration budget, optimize task success not tokens
 
 export type ChecklistStatus = 'pending' | 'met' | 'unmet' | 'unknown';
 export interface ChecklistItem { item: string; status: ChecklistStatus; evidence?: string }
