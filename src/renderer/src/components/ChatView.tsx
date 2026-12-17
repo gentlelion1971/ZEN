@@ -1609,7 +1609,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         {streaming && (
           <div className="msg assistant">
             <div className="role">ZEN</div>
-            <MessageContent content={streaming} />
+            <MessageContent content={streaming} streaming />
           </div>
         )}
       </div>
