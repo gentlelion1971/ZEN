@@ -661,3 +661,4 @@ Owner Windows screenshot: "demo the skill you have one by one" delegated to draw
 - Merged serially: orchestrator puzzle b795cf8, chat export/scroll 572be42, avatar GIF c6dd6c6, demo execution 3c3451e. Conflicts unioned (status/GUI docs, demo guidance puzzle+evidence, GUI demo checks split into execution flow + puzzle flow).
 - Integration fixes: honest demo continuation ("next") stands instead of narration correction; avatar GIF prompt assertion updated.
 - Evidence (Linux, mock model, not Windows acceptance): build pass; full unit 1223/1223 (bundled Chromium, better-sqlite3 rebuilt for local Node ABI); packaged GUI validation serial clean 33/33 incl. demo execution, PM puzzle 3/3, autoscroll select/send, current-chat export, avatar GIF. Screenshots visually inspected.
+- CI note: PR #99 first Ubuntu build failed in 2m30s (step not visible via connector); local full unit 1223/1223 + GUI 33/33. Retriggering CI to distinguish flake from regression.
