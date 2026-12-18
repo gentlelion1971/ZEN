@@ -65,7 +65,7 @@ export function inabilityEvidenceProblem(
  *  LLM judge makes the actual semantic call. */
 export function mayClaimInability(draft: string): boolean {
   return /\b(cannot|can'?t|couldn'?t|unable|not able|no (?:capability|ability|access|tool)|lack(?:s|ing)? (?:the )?(?:capability|ability|access)|limited to|don'?t have (?:the )?(?:capability|ability|access|tool)|not (?:supported|available|possible)|impossible for me|beyond my (?:capabilities|ability))\b/i.test(draft)
-    || /无法|不能|没有(?:这个)?(?:能力|功能|工具|权限)|做不到|不支持|力所不及/.test(draft);
+    || /\u65e0\u6cd5|\u4e0d\u80fd|\u6ca1\u6709(?:\u8fd9\u4e2a)?(?:\u80fd\u529b|\u529f\u80fd|\u5de5\u5177|\u6743\u9650)|\u505a\u4e0d\u5230|\u4e0d\u652f\u6301|\u529b\u6240\u4e0d\u53ca/.test(draft);
 }
 
 export const INABILITY_JUDGE_SYSTEM =

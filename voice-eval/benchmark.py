@@ -32,7 +32,7 @@ EN_TEXT = (
     "Please bring the quarterly report and the signed contract."
 )
 # Test data: one short Chinese sentence for the Chinese STT/TTS benchmark.
-ZH_TEXT = "明天下午三点开会，请带上季度报告和签好的合同。"
+ZH_TEXT = "\u660e\u5929\u4e0b\u5348\u4e09\u70b9\u5f00\u4f1a，\u8bf7\u5e26\u4e0a\u5b63\u5ea6\u62a5\u544a\u548c\u7b7e\u597d\u7684\u5408\u540c。"
 
 PIPER_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 VOICES = {

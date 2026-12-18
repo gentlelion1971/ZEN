@@ -294,7 +294,7 @@ async function callVisionOnce(model: string, base64: string, prompt: string, sig
   try{lines=JSON.parse(content)?.lines;}catch{return '';}
   if(!Array.isArray(lines)||!lines.every(line=>typeof line==='string'))return '';
   const text=lines.join('\n').trim();
-  if(/^(?:there (?:is|are) |i (?:see|can see) )?no (?:visible |readable |legible )?text\b|^(?:没有|沒有)(?:可见|可見|清晰|可读|可讀)?(?:文字|文本)/iu.test(text))return '';
+  if(/^(?:there (?:is|are) |i (?:see|can see) )?no (?:visible |readable |legible )?text\b|^(?:\u6ca1\u6709|\u6c92\u6709)(?:\u53ef\u89c1|\u53ef\u898b|\u6e05\u6670|\u53ef\u8bfb|\u53ef\u8b80)?(?:\u6587\u5b57|\u6587\u672c)/iu.test(text))return '';
   return text;
 }
 

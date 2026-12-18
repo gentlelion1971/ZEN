@@ -212,7 +212,7 @@ export function noToolReason(trace: TurnTrace): string | null {
  *  progress message replaces the previous one, so a file search scanning
  *  390,000 files shows one updating line, not hundreds of appended lines. */
 export function traceSetProgress(trace: TurnTrace, message: string): TurnTrace {
-  const progress = message.trim().slice(0, 300);
+  const progress = message.trim().slice(0, 2000);
   if (!progress || progress === trace.progress) return trace;
   return { ...trace, progress };
 }

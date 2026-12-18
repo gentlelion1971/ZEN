@@ -579,7 +579,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
     try {
       const sample = ttsVoice.startsWith('en_')
         ? "Hello, I'm ZEN, your local assistant."
-        : '你好，我是 ZEN，你的本地助手。';
+        : '\u4f60\u597d，\u6211\u662f ZEN，\u4f60\u7684\u672c\u5730\u52a9\u624b。';
       const dataUrl = await window.agent.voice.speak(sample, ttsVoice);
       if (!dataUrl) throw new Error('The voice engine returned no audio.');
       const audio = new Audio(dataUrl);

@@ -159,6 +159,19 @@ export interface MemoryProposal {
   createdAt: string;
   supersedes?: string;
   auto?: boolean;
+  risk?: 'low' | 'sensitive' | 'high';
+  heldReason?: string;
+  conflictsWith?: string;
+}
+
+export interface MemoryDistillResult {
+  applied: MemoryProposal[];
+  held: MemoryProposal[];
+}
+
+export interface MemoryAudit {
+  autoRemembered: Array<{ text: string; kind: string; date: string }>;
+  history: Array<{ hash: string; date: string; subject: string }>;
 }
 
 export interface TrackedItem {
@@ -528,13 +541,16 @@ const api = {
     proposals: (): Promise<MemoryProposal[]> => ipcRenderer.invoke('soul-memory:proposals'),
     openFile: (which: 'soul' | 'memory' | 'user', action: 'open' | 'reveal'): Promise<string> =>
       ipcRenderer.invoke('soul-memory:open-file', which, action),
-    proposeFromChat: (chatId: string): Promise<MemoryProposal[]> =>
+    proposeFromChat: (chatId: string): Promise<MemoryDistillResult> =>
       ipcRenderer.invoke('soul-memory:propose-from-chat', chatId),
     approve: (id: string): Promise<MemoryProposal> => ipcRenderer.invoke('soul-memory:approve', id),
     reject: (id: string): Promise<void> => ipcRenderer.invoke('soul-memory:reject', id),
     autoProposals: (): Promise<boolean> => ipcRenderer.invoke('soul-memory:auto-proposals'),
     setAutoProposals: (enabled: boolean): Promise<boolean> =>
       ipcRenderer.invoke('soul-memory:set-auto-proposals', enabled),
+    audit: (): Promise<MemoryAudit> => ipcRenderer.invoke('soul-memory:audit'),
+    undoAuto: (text: string): Promise<boolean> =>
+      ipcRenderer.invoke('soul-memory:undo-auto', text),
   },
   tasks: {
     list: (projectId?: string | null): Promise<TaskItem[]> => ipcRenderer.invoke('tasks:list', projectId ?? null),

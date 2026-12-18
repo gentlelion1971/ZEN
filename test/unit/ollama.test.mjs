@@ -83,12 +83,12 @@ function streamChat(t, chunks, options = {}, cancel) {
 }
 
 test('Ollama preserves split UTF-8, CRLF and a terminal event without LF', async t => {
-  const data = Buffer.from('{"message":{"content":"你好"}}\r\n\n{"message":{"thinking":"😀"},"done":true}');
+  const data = Buffer.from('{"message":{"content":"\u4f60\u597d"}}\r\n\n{"message":{"thinking":"😀"},"done":true}');
   const chunks = Array.from(data, byte => [byte]);
   const tokens = [];
   const result = await streamChat(t, chunks, { requireDone: true, onToken: token => tokens.push(token) });
-  assert.deepEqual(result, { content: '你好', thinking: '😀', toolCalls: [] });
-  assert.deepEqual(tokens, ['你好']);
+  assert.deepEqual(result, { content: '\u4f60\u597d', thinking: '😀', toolCalls: [] });
+  assert.deepEqual(tokens, ['\u4f60\u597d']);
 });
 
 test('Ollama retires at done and cancels a still-open response', async t => {

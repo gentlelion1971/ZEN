@@ -5,10 +5,16 @@
 // MEMORY.md (curated long-term facts). They are readable, editable,
 // exportable and deletable with any text editor; nothing is uploaded.
 // Structured key/value memories stay in the existing SQLite `memories`
-// table. Model-extracted memories never write directly: they enter a
-// proposal queue and only an explicit user approval appends them to
-// MEMORY.md. Retrieval is lexical (vendored OpenClaw tokenize + MMR),
-// bounded, and cited - no embedding model download is required.
+// table. Memory distillation is automatic by default (owner direction
+// 2026-12-18, grandma-usable, no approval chore): low-risk extracted
+// memories are remembered automatically with provenance, while
+// sensitive/high-risk memories and contradictions with existing memory
+// are held in the proposal queue for an explicit user decision - never
+// silently overwritten. Every auto-remembered fact is listed in the
+// Memory view audit card with one-click undo, and each application is
+// a git commit in profile/memory-git. Retrieval is lexical (vendored
+// OpenClaw tokenize + MMR), bounded, and cited - no embedding model
+// download is required.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +22,7 @@ import { prepareSimilarityText } from './vendor/openclaw/tokenize.js';
 import { applyMMRToHybridResults } from './vendor/openclaw/mmr.js';
 import type { MemoryRow } from './store.js';
 import { ollamaResidency } from './model-residency.js';
+import { GitMemoryStore } from './memory-service.js';
 
 export const SOUL_MAX_CHARS = 20_000;
 export const MEMORY_MAX_CHARS = 50_000;
@@ -35,8 +42,10 @@ export const MEMORY_TEMPLATE = `# MEMORY
 
 Curated long-term facts about me, my family, my projects and my
 preferences. One fact per bullet. Edit or delete anything here - ZEN
-reads this file on every turn and never uploads it. Model-proposed
-memories are only added after I approve them in the Memory view.
+reads this file on every turn and never uploads it. Low-risk facts
+ZEN learns in chat are remembered automatically and marked
+"auto-remembered" - undo any of them in the Memory view. Sensitive or
+conflicting facts are held there for my decision instead.
 `;
 
 export const USER_TEMPLATE = `# USER
@@ -67,9 +76,17 @@ export interface MemoryProposal {
   createdAt: string;
   /** Exact text of an older approved memory this one replaces. */
   supersedes?: string;
-  /** True when queued by opt-in automatic post-turn extraction. */
+  /** True when queued by automatic post-turn extraction. */
   auto?: boolean;
+  /** Distillation risk class; sensitive/high are never auto-applied. */
+  risk?: MemoryRisk;
+  /** Plain-language reason this proposal is held for a user decision. */
+  heldReason?: string;
+  /** Existing memory text this proposal conflicts with, if any. */
+  conflictsWith?: string;
 }
+
+export type MemoryRisk = 'low' | 'sensitive' | 'high';
 
 export function profileDir(dataDir: string): string {
   return path.join(dataDir, 'profile');
@@ -276,6 +293,7 @@ export function queueProposals(
 export function approveProposal(
   dataDir: string,
   id: string,
+  options: { actor?: 'user' | 'auto' } = {},
 ): { proposal: MemoryProposal; appended: boolean; superseded: boolean } {
   const proposals = listProposals(dataDir);
   const proposal = proposals.find((p) => p.id === id);
@@ -299,10 +317,28 @@ export function approveProposal(
       return l;
     }).join('\n');
   }
-  const line = `- ${proposal.text} (${proposal.kind}, approved ${date}${superseded ? `, supersedes: ${proposal.supersedes}` : ''})`;
+  const line = options.actor === 'auto'
+    ? `- ${proposal.text} (${proposal.kind}, auto-remembered ${date})`
+    : `- ${proposal.text} (${proposal.kind}, approved ${date}${superseded ? `, supersedes: ${proposal.supersedes}` : ''})`;
   const next = `${body.replace(/\n*$/, '\n')}${line}\n`;
   if (next.length > MEMORY_MAX_CHARS) throw new Error('MEMORY.md is full; edit it before approving more.');
   writeSoulMemory(dataDir, 'memory', next);
+  // Git-versioned audit copy (profile/memory-git): every remembered
+  // fact is one commit with provenance, so history/rollback/undo cover
+  // both approvals and auto-remembered facts.
+  // Best-effort: a missing git binary never blocks the approval itself.
+  try {
+    new GitMemoryStore(path.join(profileDir(dataDir), 'memory-git')).put({
+      id: proposal.id,
+      layer: 'semantic', text: proposal.text,
+      provenance: {
+        source: proposal.sourceChatId ? `chat:${proposal.sourceChatId}` : 'memory-proposal',
+        sourceId: proposal.id,
+        capturedAt: proposal.createdAt,
+        actor: options.actor === 'auto' ? 'auto-distillation' : 'model-proposal-approved',
+      },
+    }, options.actor === 'auto' ? 'auto-remember' : 'approve-proposal');
+  } catch { /* MEMORY.md above remains the primary surface */ }
   return { proposal, appended: true, superseded };
 }
 
@@ -318,9 +354,11 @@ export function isLocalOllamaBase(base: string): boolean {
   } catch { return false; }
 }
 
-/** Opt-in automatic post-turn extraction. Default off at the caller;
- *  when disabled or the endpoint is not local this is a no-op and the
- *  extractor is never invoked. Results only enter the approval queue. */
+/** Automatic post-turn extraction. Default ON at the caller (the user
+ *  can turn it off in the Memory view); when disabled or the endpoint
+ *  is not local this is a no-op and the extractor is never invoked.
+ *  Results go through distillProposals: low-risk facts are remembered
+ *  automatically, sensitive/conflicting ones are held for a decision. */
 export async function maybeAutoExtract<T>(
   enabled: boolean,
   base: string,
@@ -376,6 +414,218 @@ export async function extractProposals(
   return parseProposals(body.message.content);
 }
 
+// ---- Automatic distillation (default on, no approval chore) ----
+//
+// Policy (owner 2026-12-18): remembering must work for a grandma - no
+// approval queue homework. Low-risk facts apply automatically with
+// provenance and one-click undo. Two classes are always held for an
+// explicit user decision instead:
+//   1. sensitive/high-risk content (health, money, identity, precise
+//      location, legal/immigration, beliefs/identity attributes,
+//      contact identifiers) - deterministic keyword boundary below;
+//   2. contradictions with existing memory - held in quarantine with
+//      the conflicting fact shown, never silently overwritten. The
+//      user approving a held contradiction applies the existing
+//      supersession path (old bullet struck through, retained).
+// Credential-shaped text never reaches here: validateProposalText
+// refuses it before queueing.
+
+const HIGH_RISK_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(diagnos\w*|medication|prescription|diabetes|insulin|cancer|chemotherapy|dialysis|blood pressure|cholesterol|mental health|depression|anxiety disorder|therapy session|psychiatr\w*|hospitali[sz]ed|surgery|chronic (pain|illness|condition))\b/i, 'health'],
+  [/\b(bank account|account number|routing number|salary|annual income|household income|debt|mortgage|credit score|tax return|loan balance|investment account|retirement account|401k|ira balance)\b/i, 'money'],
+  [/\b(passport|driver'?s licen[cs]e|date of birth|born on|birth ?date|national id|identity card)\b/i, 'identity document'],
+  [/\b(home address|lives at \d|street address|exact address)\b/i, 'precise location'],
+  [/\b(visa status|immigration status|asylum|lawsuit|arrested|criminal record|probation|bankruptcy)\b/i, 'legal'],
+];
+const SENSITIVE_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(allerg\w*|asthma|pregnan\w*|weight|blood type|vaccinat\w*|disability|disabled)\b/i, 'health'],
+  [/\b(religion|religious|church|mosque|synagogue|temple|prays?|political|votes? for|democrat|republican|liberal|conservative)\b/i, 'beliefs'],
+  [/\b(sexual orientation|gender identity|ethnic\w*|race is|trade union)\b/i, 'identity'],
+  [/\b(married|divorced|widowed|separated from (his|her|their) (wife|husband|spouse))\b/i, 'relationship status'],
+  [/[\w.+-]+@[\w-]+\.[\w.]+/, 'contact identifier'],
+  [/\b(phone number|mobile number|cell number)\b/i, 'contact identifier'],
+];
+
+export function classifyMemoryRisk(
+  text: string,
+): { risk: MemoryRisk; reason?: string } {
+  for (const [pattern, label] of HIGH_RISK_PATTERNS)
+    if (pattern.test(text)) return { risk: 'high', reason: label };
+  for (const [pattern, label] of SENSITIVE_PATTERNS)
+    if (pattern.test(text)) return { risk: 'sensitive', reason: label };
+  return { risk: 'low' };
+}
+
+const STOPWORDS = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'to', 'of',
+  'in', 'on', 'at', 'for', 'and', 'or', 'user', 'users', 'their', 'they', 'he',
+  'she', 'his', 'her', 'with', 'every', 'each']);
+const NEGATIONS = new Set(['not', 'no', 'never', 'without', 'dislike', 'dislikes',
+  'hate', 'hates', 'avoid', 'avoids', 'dont', 'doesnt', 'isnt', 'arent', 'cant']);
+const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday',
+  'saturday', 'sunday'];
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+  'august', 'september', 'october', 'november', 'december'];
+
+function memoryTokens(text: string): Set<string> {
+  return new Set(text.toLowerCase().replace(/['’]/g, '')
+    .split(/[^a-z0-9]+/).filter(Boolean)
+    .map((w) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w))
+    .filter((w) => !STOPWORDS.has(w)));
+}
+
+const pick = (tokens: Set<string>, words: string[]): Set<string> =>
+  new Set(words.filter((w) => tokens.has(w)));
+const sameSet = (a: Set<string>, b: Set<string>): boolean =>
+  a.size === b.size && [...a].every((x) => b.has(x));
+
+/** Deterministic contradiction check against existing memory bullets.
+ *  A candidate that claims to supersede an existing fact, or that is
+ *  about the same thing (high token overlap) with a different
+ *  negation, number, weekday or month, is quarantined for a user
+ *  decision. Similarity alone (a reworded duplicate) is not a
+ *  contradiction; dedupe already handled exact repeats. */
+export function findContradiction(
+  candidate: ProposalCandidate,
+  existing: string[],
+): { conflictsWith: string; reason: string } | null {
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (candidate.supersedes) {
+    const target = existing.find((e) => norm(e) === norm(candidate.supersedes!));
+    if (target && norm(target) !== norm(candidate.text))
+      return { conflictsWith: target, reason: 'replaces an earlier memory' };
+  }
+  const candTokens = memoryTokens(candidate.text);
+  if (candTokens.size < 3) return null;
+  for (const entry of existing) {
+    if (norm(entry) === norm(candidate.text)) continue;
+    const tokens = memoryTokens(entry);
+    if (tokens.size < 3) continue;
+    const shared = [...candTokens].filter((x) => tokens.has(x)).length;
+    const overlap = shared / Math.min(candTokens.size, tokens.size);
+    if (overlap < 0.55) continue;
+    const negDiffers = [...NEGATIONS].some((n) => candTokens.has(n)) !==
+      [...NEGATIONS].some((n) => tokens.has(n));
+    const numbers = (s: Set<string>) => new Set([...s].filter((x) => /^\d+$/.test(x)));
+    const differs = negDiffers ||
+      !sameSet(numbers(candTokens), numbers(tokens)) ||
+      !sameSet(pick(candTokens, WEEKDAYS), pick(tokens, WEEKDAYS)) ||
+      !sameSet(pick(candTokens, MONTHS), pick(tokens, MONTHS));
+    if (differs)
+      return { conflictsWith: entry, reason: 'conflicts with an earlier memory' };
+  }
+  return null;
+}
+
+export interface DistillResult {
+  /** Remembered automatically (global: appended to MEMORY.md;
+   *  project: caller stores in SQLite project memory). */
+  applied: MemoryProposal[];
+  /** Held in the proposal queue for an explicit user decision. */
+  held: MemoryProposal[];
+}
+
+/** Distill extracted candidates under the automatic policy. Low-risk,
+ *  non-conflicting facts are remembered immediately with provenance;
+ *  sensitive/high-risk or contradicting facts stay queued with a
+ *  plain-language held reason. Nothing is silently overwritten. */
+export function distillProposals(
+  dataDir: string,
+  candidates: ProposalCandidate[],
+  scope: 'global' | 'project',
+  projectId: string | null,
+  sourceChatId: string | null,
+  options: { existingTexts?: string[] } = {},
+): DistillResult {
+  const added = queueProposals(dataDir, candidates, scope, projectId, sourceChatId, true);
+  const applied: MemoryProposal[] = [];
+  const held: MemoryProposal[] = [];
+  for (const proposal of added) {
+    const { risk, reason } = classifyMemoryRisk(proposal.text);
+    const existing = [
+      ...memoryBullets(readSoulMemory(dataDir).memory),
+      ...(options.existingTexts ?? []),
+    ];
+    const contradiction = findContradiction(
+      { text: proposal.text, kind: proposal.kind, supersedes: proposal.supersedes },
+      existing);
+    if (risk === 'low' && !contradiction) {
+      approveProposal(dataDir, proposal.id, { actor: 'auto' });
+      applied.push({ ...proposal, risk });
+      continue;
+    }
+    const heldProposal: MemoryProposal = {
+      ...proposal,
+      risk,
+      heldReason: contradiction
+        ? `Held for your decision: this ${contradiction.reason}. Nothing was overwritten.`
+        : `Held for your decision: this looks like ${reason} information, so ZEN never remembers it automatically.`,
+      ...(contradiction ? { conflictsWith: contradiction.conflictsWith } : {}),
+    };
+    const queue = listProposals(dataDir)
+      .map((p) => (p.id === proposal.id ? heldProposal : p));
+    saveProposals(dataDir, queue);
+    held.push(heldProposal);
+  }
+  return { applied, held };
+}
+
+// ---- Audit + undo over MEMORY.md and the git history ----
+
+export interface AutoRememberedEntry {
+  text: string;
+  kind: string;
+  date: string;
+}
+
+export interface MemoryAudit {
+  autoRemembered: AutoRememberedEntry[];
+  /** Git audit log of profile/memory-git, newest first. */
+  history: Array<{ hash: string; date: string; subject: string }>;
+}
+
+/** What ZEN remembered automatically, plus the git audit history.
+ *  This backs the Memory view audit card; it is also the documented
+ *  view over the same history `git -C profile/memory-git log` shows. */
+export function memoryAudit(dataDir: string, limit = 30): MemoryAudit {
+  const { memory } = readSoulMemory(dataDir);
+  const autoRemembered: AutoRememberedEntry[] = [];
+  for (const line of memory.split('\n')) {
+    const m = line.trim().match(
+      /^[-*]\s+(.+)\s+\((fact|preference|relationship|decision), auto-remembered (\d{4}-\d{2}-\d{2})\)$/);
+    if (m) autoRemembered.push({ text: m[1].trim(), kind: m[2], date: m[3] });
+  }
+  let history: MemoryAudit['history'] = [];
+  try {
+    history = new GitMemoryStore(path.join(profileDir(dataDir), 'memory-git'))
+      .history(limit);
+  } catch { /* no git binary or no repo yet: audit list still works */ }
+  return { autoRemembered, history };
+}
+
+/** Undo one auto-remembered fact: remove its MEMORY.md bullet (the
+ *  file edit is backed up like any profile edit) and remove the
+ *  matching git record as a new audit commit. Returns false when no
+ *  such auto-remembered bullet exists - user-approved or hand-written
+ *  memories are never removed by undo. */
+export function undoAutoMemory(dataDir: string, text: string): boolean {
+  const { memory } = readSoulMemory(dataDir);
+  const lines = memory.split('\n');
+  const index = lines.findIndex((line) => {
+    const m = line.trim().match(
+      /^[-*]\s+(.+)\s+\((?:fact|preference|relationship|decision), auto-remembered \d{4}-\d{2}-\d{2}\)$/);
+    return !!m && m[1].trim() === text.trim();
+  });
+  if (index < 0) return false;
+  lines.splice(index, 1);
+  writeSoulMemory(dataDir, 'memory', lines.join('\n'));
+  try {
+    const store = new GitMemoryStore(path.join(profileDir(dataDir), 'memory-git'));
+    for (const record of store.list('semantic'))
+      if (record.text === text.trim()) store.remove(record.id, 'undo-auto-remember');
+  } catch { /* MEMORY.md above remains the primary surface */ }
+  return true;
+}
+
 // ---- Retrieval injection (bounded, cited) ----
 
 export interface MemoryEntry {
@@ -394,13 +644,13 @@ function memoryBullets(memoryMd: string): string[] {
     // never injected as current truth.
     .filter((l) => !l.includes('(superseded') && !/^[-*]\s+~~/.test(l))
     // Strip provenance suffix so superseded text is not re-injected.
-    .map((l) => l.replace(/^[-*]\s*/, '').replace(/\s*\((fact|preference|relationship|decision), approved [^)]*\)\s*$/, '').trim());
+    .map((l) => l.replace(/^[-*]\s*/, '').replace(/\s*\((fact|preference|relationship|decision), (approved|auto-remembered) [^)]*\)\s*$/, '').trim());
 }
 
 /** Approved-date recency: newer approved memories rank slightly higher
  *  at equal relevance, so an updated fact wins over a stale near-duplicate. */
 function recencyBoost(text: string): number {
-  const m = text.match(/approved (\d{4})-(\d{2})-(\d{2})/);
+  const m = text.match(/(?:approved|auto-remembered) (\d{4})-(\d{2})-(\d{2})/);
   if (!m) return 0;
   const ageDays = (Date.now() - Date.UTC(+m[1], +m[2] - 1, +m[3])) / 86_400_000;
   return Math.max(0, 0.05 - Math.max(0, ageDays) * 0.0001);

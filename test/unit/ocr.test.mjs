@@ -83,7 +83,7 @@ test('recognizeImage reads printed Chinese text from a PNG', async () => {
   const { text, confidence } = await recognizeImage(pngPath);
   // Tesseract may insert spaces between CJK characters — strip them.
   const compact = text.replace(/\s+/g, '');
-  assert.match(compact, /游泳训练/, `expected Chinese text in OCR output, got: ${text}`);
-  assert.match(compact, /星期一/, `expected Chinese text in OCR output, got: ${text}`);
+  assert.match(compact, /\u6e38\u6cf3\u8bad\u7ec3/, `expected Chinese text in OCR output, got: ${text}`);
+  assert.match(compact, /\u661f\u671f\u4e00/, `expected Chinese text in OCR output, got: ${text}`);
   assert.ok(confidence > 0, `expected a confidence score, got ${confidence}`);
 });

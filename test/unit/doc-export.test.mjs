@@ -30,9 +30,9 @@ function cleanupOutputFolder() {
 // A long previous-assistant translation, including CJK text.
 const TRANSLATION = [
   'The circular area found at the alleged landing site may have a natural cause.',
-  '然而，故事中最为引人注目的方面或许是两名被指称的实体向瓦西里所提出的“提议”的性质。',
+  '\u7136\u800c，\u6545\u4e8b\u4e2d\u6700\u4e3a\u5f15\u4eba\u6ce8\u76ee\u7684\u65b9\u9762\u6216\u8bb8\u662f\u4e24\u540d\u88ab\u6307\u79f0\u7684\u5b9e\u4f53\u5411\u74e6\u897f\u91cc\u6240\u63d0\u51fa\u7684“\u63d0\u8bae”\u7684\u6027\u8d28。',
   'They did not threaten or intimidate him, but offered him a completely different way of life.',
-  '资料来源：V. Stebelev 和 V. 爱扎克梅托夫，《飞碟中的飞行》，1990 年 8 月 1-3 日。',
+  '\u8d44\u6599\u6765\u6e90：V. Stebelev \u548c V. \u7231\u624e\u514b\u6885\u6258\u592b，《\u98de\u789f\u4e2d\u7684\u98de\u884c》，1990 \u5e74 8 \u6708 1-3 \u65e5。',
 ];
 
 test('export previous content to docx and pdf creates both artifacts', async (t) => {

@@ -85,3 +85,20 @@ test('catalog offers the puzzle tool and guidance names every route', () => {
   for (const route of ['create the tool yourself', 'create an agent', 'delegate', 'one puzzle piece'])
     assert.match(guidance, new RegExp(route));
 });
+
+test('board numbering, artifacts and delivery come from receipts not narration', async () => {
+  const { DEMO_PIECES } = await import('../../dist/main/demo-mode.js');
+  const board = new PuzzleBoard('demo the skills you have one by one to me');
+  board.decompose(DEMO_PIECES);
+  assert.match(board.progressBoard(), /1\. ○ pending Calendar/);
+  board.recordReceipt('image_generate', false, 'model still downloading');
+  assert.equal(board.pieces[4].status, 'incorrect');
+  assert.match(board.alignmentFeedback(), /Image generation.*alternative/);
+  board.recordReceipt('image_generate', true, 'image saved', 'file cat.png');
+  board.recordReceipt('math_solve', true, 'roots -1, 1', '```chart\n{}\n```');
+  const delivery = board.delivery();
+  assert.match(delivery, /Puzzle results \(2\/8 aligned\)/);
+  assert.match(delivery, /5\. ✓ Image generation/);
+  assert.match(delivery, /Result: file cat\.png/);
+  assert.match(delivery, /```chart/);
+});

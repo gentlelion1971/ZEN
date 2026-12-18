@@ -47,6 +47,8 @@ export interface PuzzlePiece extends Required<Omit<PuzzlePieceInput, 'id'>> {
   evidence: string[];
   attempts: number;
   note?: string;
+  /** Visible result artifact (chart block, file name, data summary). */
+  artifact?: string;
   verification?: VerificationOutcome;
 }
 
@@ -131,7 +133,7 @@ export class PuzzleBoard {
    *  tool, else the earliest unfinished piece. A successful receipt
    *  closes an action piece; a failure marks it incorrect (retry with
    *  an alternative), never done. */
-  recordReceipt(tool: string, ok: boolean, summary: string): PuzzlePiece | undefined {
+  recordReceipt(tool: string, ok: boolean, summary: string, artifact?: string): PuzzlePiece | undefined {
     if (!this.pieces.length) return undefined;
     const piece = this.pieces.find((p) => p.status !== 'done' && p.expectedTools.includes(tool))
       ?? this.pieces.find((p) => p.status === 'missing' || p.status === 'incorrect' || p.status === 'in-progress');
@@ -140,6 +142,7 @@ export class PuzzleBoard {
     piece.receipts.push({tool, ok, evidence: ok ? summary : undefined, error: ok ? undefined : summary});
     if (ok) {
       piece.evidence.push(`${tool}: ${summary}`);
+      if (artifact) piece.artifact = artifact.slice(0, 4000);
       piece.status = 'done';
       piece.note = undefined;
       const det = deterministicVerify({text: summary, receipts: piece.receipts,
@@ -193,6 +196,29 @@ export class PuzzleBoard {
     const parts = this.pieces.map((p) =>
       `${p.status === 'done' ? '✓' : p.status === 'incorrect' ? '✗' : p.status === 'blocked' ? '⛔' : '○'} ${p.title}`);
     return `Puzzle ${this.done().length}/${this.pieces.length} aligned: ${parts.join(' · ')}`;
+  }
+
+  /** Multiline board for the right panel: numbering comes from the
+   *  board, never from model narration (owner demo 2026-12-18). */
+  progressBoard(): string {
+    if (!this.pieces.length) return this.progressLine();
+    const icon = (p: PuzzlePiece) => p.status === 'done' ? '✓' : p.status === 'incorrect' ? '✗ retrying' : p.status === 'blocked' ? '⛔ blocked' : '○ pending';
+    return [`Puzzle ${this.done().length}/${this.pieces.length} aligned (ping-pong rounds ${this.pingPongRounds})`,
+      ...this.pieces.map((p, i) => `${i + 1}. ${icon(p)} ${p.title}${p.attempts ? ` (${p.attempts} attempt${p.attempts === 1 ? '' : 's'})` : ''}`)].join('\n');
+  }
+
+  /** Host-assembled delivery: every piece numbered from the board with
+   *  its evidence and visible artifact. Narration alone never counts. */
+  delivery(): string {
+    if (!this.pieces.length) return '';
+    const lines = [`\n\nPuzzle results (${this.done().length}/${this.pieces.length} aligned):`];
+    this.pieces.forEach((p, i) => {
+      const state = p.status === 'done' ? '✓' : p.status === 'blocked' ? '⛔ blocked' : p.status === 'incorrect' ? '✗ failed' : '○ not completed';
+      lines.push(`${i + 1}. ${state} ${p.title} — ${p.evidence.at(-1) ?? p.note ?? 'no evidence recorded'}`);
+      if (p.artifact && !p.artifact.startsWith('```')) lines.push(`   Result: ${p.artifact}`);
+      else if (p.artifact) lines.push(p.artifact);
+    });
+    return lines.join('\n');
   }
 
   /** Feedback for the next ping-pong round: exactly what does not fit. */

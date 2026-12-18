@@ -276,9 +276,9 @@ test('camera receipt binds one image and translation receives synthetic OCR cont
     chat:async messages=>{
       assert.ok(messages[1].content.includes(ocrText));
       assert.ok(!messages[1].content.includes('translate this photo'));
-      return '夏季优惠 7.5%';
+      return '\u590f\u5b63\u4f18\u60e0 7.5%';
     }});
-  assert.equal(result.translation,'夏季优惠 7.5%');
+  assert.equal(result.translation,'\u590f\u5b63\u4f18\u60e0 7.5%');
 });
 
 test('access challenges are detected deterministically without flagging normal pages',async()=>{

@@ -118,3 +118,33 @@ behind measured recall need, physical Windows verification.
 - Retrieval: superseded entries skipped, provenance stripped before
   injection, approved-date recency boost, near-duplicate suppression.
   Project isolation unchanged; no second runtime or vector database.
+
+## Automatic distillation (owner direction 2026-12-18)
+
+Remembering must be grandma-usable: no approval chore. Post-turn
+extraction is **default ON** (local Ollama only; an explicit user OFF
+in the Memory view is kept). Extracted candidates go through
+`distillProposals` in `src/main/personal-memory.ts`:
+
+- **Low-risk facts auto-apply** with provenance: appended to MEMORY.md
+  marked `(kind, auto-remembered YYYY-MM-DD)`, one git commit in
+  `profile/memory-git` with source chat and actor `auto-distillation`
+  (project facts go to SQLite project memory instead).
+- **Sensitive/high-risk facts are held** for an explicit user
+  decision: deterministic keyword boundary for health, money, identity
+  documents, precise location, legal/immigration, beliefs/identity
+  attributes and contact identifiers. Credential-shaped text is still
+  refused before queueing.
+- **Contradictions are quarantined**: a candidate that supersedes or
+  conflicts with an existing memory (same subject, different negation,
+  number, weekday or month) is held with the earlier fact shown;
+  nothing is silently overwritten. Approving a held contradiction
+  uses the existing supersession path.
+- **Undo/audit**: the Memory view "Remembered automatically" card
+  lists every auto-remembered fact with one-click undo (removes the
+  MEMORY.md bullet and the git record as a new audit commit; approved
+  or hand-written memories are never touched by undo) and shows the
+  git history audit log - the same history as
+  `git -C profile/memory-git log`.
+
+Regression tests: `test/unit/memory-distillation.test.mjs`.

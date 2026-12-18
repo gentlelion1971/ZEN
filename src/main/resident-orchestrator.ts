@@ -4,14 +4,14 @@ export const RESIDENT_MODEL = 'qwen3:1.7b';
 export function fastRoute(text: string, kind: string, hasAttachments: boolean, hasHistory: boolean): 'rule' | 'small' | 'delegate' {
   if (kind !== 'chat' || hasAttachments) return 'delegate';
   const t = text.trim();
-  if (/^(hi|hello|hey|thanks|thank you|你好|您好|谢谢)[!.！。\s]*$/i.test(t)) return 'rule';
+  if (/^(hi|hello|hey|thanks|thank you|\u4f60\u597d|\u60a8\u597d|\u8c22\u8c22)[!.！。\s]*$/i.test(t)) return 'rule';
   if (simpleArithmetic(t) !== null) return 'rule';
   if (t.length > 160) return 'delegate';
-  if (/^(what is (?:a |an |the meaning of )|define |什么是|请解释什么是)/i.test(t) && !/\b(today|current|latest|my|price|weather|model|version|time|medical|dose|investment|password|account|email|calendar)\b|今天|最新|我的|价格|天气|药|权限|邮件|日历|模型/i.test(t)) return 'small';
+  if (/^(what is (?:a |an |the meaning of )|define |\u4ec0\u4e48\u662f|\u8bf7\u89e3\u91ca\u4ec0\u4e48\u662f)/i.test(t) && !/\b(today|current|latest|my|price|weather|model|version|time|medical|dose|investment|password|account|email|calendar)\b|\u4eca\u5929|\u6700\u65b0|\u6211\u7684|\u4ef7\u683c|\u5929\u6c14|\u836f|\u6743\u9650|\u90ae\u4ef6|\u65e5\u5386|\u6a21\u578b/i.test(t)) return 'small';
   return 'delegate';
 }
 function simpleArithmetic(text: string): number | null {
-  const m = /^(?:what is\s+|计算\s*)?(-?\d{1,6})\s*([+*×÷/−-])\s*(-?\d{1,6})\s*[?？=]?$/i.exec(text.trim());
+  const m = /^(?:what is\s+|\u8ba1\u7b97\s*)?(-?\d{1,6})\s*([+*×÷/−-])\s*(-?\d{1,6})\s*[?？=]?$/i.exec(text.trim());
   if (!m) return null;
   const a = Number(m[1]), b = Number(m[3]);
   const v = m[2] === '+' ? a+b : /[-−]/.test(m[2]) ? a-b : /[*×]/.test(m[2]) ? a*b : a/b;
@@ -20,7 +20,7 @@ function simpleArithmetic(text: string): number | null {
 export function ruleAnswer(text: string): string {
   const value = simpleArithmetic(text);
   if (value !== null) return String(value);
-  return /谢谢/.test(text) ? '不客气！' : /thanks|thank you/i.test(text) ? 'You’re welcome!' : /你好|您好/.test(text) ? '你好！有什么可以帮你？' : 'Hello! How can I help?';
+  return /\u8c22\u8c22/.test(text) ? '\u4e0d\u5ba2\u6c14！' : /thanks|thank you/i.test(text) ? 'You’re welcome!' : /\u4f60\u597d|\u60a8\u597d/.test(text) ? '\u4f60\u597d！\u6709\u4ec0\u4e48\u53ef\u4ee5\u5e2e\u4f60？' : 'Hello! How can I help?';
 }
 export async function residentRequest(base: string, model: string, messages: {role: string; content: string}[], signal?: AbortSignal): Promise<string> {
   return ollamaResidency.use({base,model,signal,frontDesk:true}, async keepAlive => {

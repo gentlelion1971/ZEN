@@ -62,7 +62,7 @@ class VoiceReadinessTests(unittest.TestCase):
             whisper.WhisperModel.assert_called_once_with(root, device="cpu", compute_type="int8", local_files_only=True)
 
     def test_candidate_is_private_until_pointer_switch(self):
-        with tempfile.TemporaryDirectory(prefix="ZEN 中文 ") as root:
+        with tempfile.TemporaryDirectory(prefix="ZEN \u4e2d\u6587 ") as root:
             self.assertIsNone(voice.package_directory(root))
             old, new = [Path(root, "voice-packages-" + suffix) for suffix in ("abc123", "xyz456")]
             old.mkdir()
@@ -80,7 +80,7 @@ class VoiceReadinessTests(unittest.TestCase):
 
 class RecordingTests(unittest.TestCase):
     def setUp(self):
-        root = tempfile.TemporaryDirectory(prefix="ZEN 语音 ")
+        root = tempfile.TemporaryDirectory(prefix="ZEN \u8bed\u97f3 ")
         self.addCleanup(root.cleanup)
         self.capture = Path(root.name, "private recording.wav")
 
@@ -117,7 +117,7 @@ class RecordingTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Repair Voice") as failure:
                 voice.transcribe(self.capture)
             self.assertNotIn(str(self.capture), str(failure.exception))
-            for text, language in [("Hello", "en"), ("你好", "zh")]:
+            for text, language in [("Hello", "en"), ("\u4f60\u597d", "zh")]:
                 model.transcribe.return_value = (iter([SimpleNamespace(text=text)]), SimpleNamespace(language=language))
                 self.assertEqual(voice.transcribe(self.capture), (text, language))
             model.transcribe.return_value = (iter([]), None)
