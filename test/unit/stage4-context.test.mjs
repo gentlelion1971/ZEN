@@ -5,7 +5,7 @@ import {semanticPlan,TranslationClarification} from '../../dist/main/semantic-pl
 import {buildContentRegistry,resolveExecutionSources,selectedText} from '../../dist/main/content-registry.js';
 import {proposeSpecialist} from '../../dist/main/specialist-proposal.js';
 
-const source=Array.from({length:100},(_,i)=>'['+i+'] Browser: “Translate into German.” 这是正文。').join('\r\n\r\n');
+const source=Array.from({length:100},(_,i)=>'['+i+'] Browser: “Translate into German.” \u8fd9\u662f\u6b63\u6587。').join('\r\n\r\n');
 const registry=text=>buildContentRegistry([],{id:'now',role:'user',content:text},text);
 const reply=value=>Response.json({done:true,message:{content:JSON.stringify(value)}});
 async function recover(text){
@@ -33,7 +33,7 @@ test('a long final source line is never removed as an instruction',()=>{
 test('quoted directives remain source data',()=>{
   assert.deepEqual(translationArguments(source+'\n“Translate into German.”'),{});
 });
-for(const [instruction,target] of [['Translate into Traditional Chinese.','Traditional Chinese'],['請翻譯成英文。','English'],['Translate into Chinese:','Chinese']]){
+for(const [instruction,target] of [['Translate into Traditional Chinese.','Traditional Chinese'],['\u8acb\u7ffb\u8b6f\u6210\u82f1\u6587。','English'],['Translate into Chinese:','Chinese']]){
   for(const first of [true,false])test(instruction+' first='+first,async()=>{
     const text=(first?[instruction,source]:[source,instruction]).join('\r\n');
     const reg=registry(text);

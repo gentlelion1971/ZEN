@@ -106,20 +106,20 @@ test('image: abstract "draw" is not an image request', () => {
 test('image: "draw again" repeats the last picture — only when one exists (v0.2.35)', () => {
   const last = 'a beautiful office lady, front face, formal dark suit';
   // The exact user message from 2026-12-01, right after the draw.
-  assert.equal(isRepeatImageRequest('哎你好，帮我再draw again'), true);
-  assert.equal(isImageRequest('哎你好，帮我再draw again', last), true);
+  assert.equal(isRepeatImageRequest('\u54ce\u4f60\u597d，\u5e2e\u6211\u518ddraw again'), true);
+  assert.equal(isImageRequest('\u54ce\u4f60\u597d，\u5e2e\u6211\u518ddraw again', last), true);
   assert.equal(isImageRequest('draw again', last), true);
   assert.equal(isImageRequest('draw it again', last), true);
   assert.equal(isImageRequest('draw another one', last), true);
-  assert.equal(isImageRequest('再画一张', last), true);
-  assert.equal(isImageRequest('再画一次', last), true);
-  assert.equal(isImageRequest('再画', last), true);
-  assert.equal(isImageRequest('帮我再画一张', last), true);
+  assert.equal(isImageRequest('\u518d\u753b\u4e00\u5f20', last), true);
+  assert.equal(isImageRequest('\u518d\u753b\u4e00\u6b21', last), true);
+  assert.equal(isImageRequest('\u518d\u753b', last), true);
+  assert.equal(isImageRequest('\u5e2e\u6211\u518d\u753b\u4e00\u5f20', last), true);
   // No previous picture: nothing to repeat, so the turn stays chat —
   // the model asks what to draw instead of drawing "again".
   assert.equal(isImageRequest('draw again', null), false);
   assert.equal(isImageRequest('draw again'), false);
-  assert.equal(isImageRequest('再画一张', null), false);
+  assert.equal(isImageRequest('\u518d\u753b\u4e00\u5f20', null), false);
   // The "draw a conclusion" guard still wins, even with a last prompt.
   assert.equal(isImageRequest('draw a conclusion from this data', last), false);
   assert.equal(isImageRequest('I want to draw a conclusion', last), false);
@@ -130,7 +130,7 @@ test('image: "draw again" repeats the last picture — only when one exists (v0.
 
 test('image: routing a repeat request carries the last picture prompt (v0.2.35)', () => {
   const last = 'a beautiful office lady, front face, formal dark suit';
-  const plan = routeChatTurn({ text: '哎你好，帮我再draw again', lastImagePrompt: last });
+  const plan = routeChatTurn({ text: '\u54ce\u4f60\u597d，\u5e2e\u6211\u518ddraw again', lastImagePrompt: last });
   assert.equal(plan.kind, 'image');
   assert.equal(plan.repeatImagePrompt, last);
   assert.match(plan.reason, /Repeat picture request/);

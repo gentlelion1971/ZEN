@@ -48,7 +48,7 @@ test('acceptance tests use portable ESM specifiers, never drive-letter paths',()
  const args=acceptanceTestArgs();assert.ok(args.includes('--import=./test/unit/register.mjs'));assert.ok(args.includes('--test-reporter=tap'));assert.ok(acceptanceTestFiles.includes('test/unit/open-target57.test.mjs'));assert.deepEqual(args.slice(3),acceptanceTestFiles);assert.ok(args.slice(3).every(p=>!path.win32.isAbsolute(p)&&!path.posix.isAbsolute(p)));assert.equal(acceptanceLoaderArgs()[0],'--import=./test/unit/register.mjs');
 });
 test('real Node preloads acceptance loader from a workspace with spaces and Unicode',()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'ZEN staging 中文 '));try{const dir=path.join(root,'test','unit');fs.mkdirSync(dir,{recursive:true});for(const name of ['register.mjs','loader.mjs'])fs.copyFileSync(new URL('../../test/unit/'+name,import.meta.url),path.join(dir,name));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ZEN staging \u4e2d\u6587 '));try{const dir=path.join(root,'test','unit');fs.mkdirSync(dir,{recursive:true});for(const name of ['register.mjs','loader.mjs'])fs.copyFileSync(new URL('../../test/unit/'+name,import.meta.url),path.join(dir,name));
  const r=spawnSync(process.execPath,acceptanceLoaderArgs(),{cwd:root,encoding:'utf8',timeout:30000,windowsHide:true});assert.equal(r.status,0,r.stderr||String(r.error));assert.match(r.stdout,/Acceptance test module loader OK/);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -297,7 +297,7 @@ function crashAfterRename(w,cut){
 }
 const noRunning=()=>false;
 test('recover at every upgrade rename boundary with Unicode/space paths and preserve private/shared data',t=>{
- const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN 恢复 test ')));
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN \u6062\u590d test ')));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  for(let cut=1;cut<=4;cut++){
   const home=path.join(root,'case '+cut);fs.mkdirSync(home);
@@ -377,7 +377,7 @@ test('installation lock rejects concurrent entrants and releases only its own lo
  assert.equal(fs.readFileSync(path.join(root,'installer.lock'),'utf8'),'invalid');
 });
 test('capacity accounts for reused dependency copy and rejects unknown or low disk',()=>{
- const args={destination:'D:\\ZEN 安装',sourceBytes:G,reusedDependencyBytes:5*G,canWrite:()=>true};
+ const args={destination:'D:\\ZEN \u5b89\u88c5',sourceBytes:G,reusedDependencyBytes:5*G,canWrite:()=>true};
  assert.equal(checkStageCapacity({...args,available:()=>10*G}).requiredBytes,9*G);
  for(const available of [()=>8*G,()=>null,()=>NaN])assert.throws(()=>checkStageCapacity({...args,available}),/staging space/);
  assert.throws(()=>checkStageCapacity({...args,available:()=>20*G,canWrite:()=>false}),/staging space/);
@@ -474,7 +474,7 @@ test('never retire a verified rollback when its replacement has changed',t=>{
 });
 
 test('isolated install, three upgrades, interruption, rollback and simulated uninstall preserve synthetic data',t=>{
- const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN 验收 ')));
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ZEN \u9a8c\u6536 ')));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const profile=path.join(root,'private user'), shared=path.join(root,'shared models');
  fs.mkdirSync(profile);

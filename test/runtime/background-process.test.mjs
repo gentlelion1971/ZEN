@@ -34,9 +34,9 @@ test('execFile preserves original errors and abort behavior',async()=>{
   const ac=new AbortController(); const p=promisify(execFile)(process.execPath,['-e','setInterval(()=>{},1000)'],{signal:ac.signal});ac.abort();await assert.rejects(p,e=>e.name==='AbortError');
 });
 test('OpenClaw framer preserves split UTF-8 and rejects oversize lines',()=>{
-  const f=createBoundedLineFramer(12,'too large');const b=Buffer.from('你好\nnext\n');
+  const f=createBoundedLineFramer(12,'too large');const b=Buffer.from('\u4f60\u597d\nnext\n');
   assert.equal([...f.push(b.subarray(0,2))].length,0);
-  assert.deepEqual([...f.push(b.subarray(2))].map(x=>x.toString()),['你好','next']);
+  assert.deepEqual([...f.push(b.subarray(2))].map(x=>x.toString()),['\u4f60\u597d','next']);
   assert.throws(()=>[...f.push(Buffer.alloc(13,65))],/too large/);f.clear();assert.equal(f.pendingByteLength,0);
 });
 

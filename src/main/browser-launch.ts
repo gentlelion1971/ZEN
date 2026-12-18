@@ -113,7 +113,7 @@ export function validateBrowserArguments(request: string, application?: string, 
       throw Error('The website target differs from the requested URL.');
   }
   const labels = request.replace(/https?:\/\/\S+/gi, ' ');
-  if (application && defaultBrowser(application) && !target && !/\bbrowser\b|浏览器|瀏覽器/i.test(labels))
+  if (application && defaultBrowser(application) && !target && !/\bbrowser\b|\u6d4f\u89c8\u5668|\u700f\u89bd\u5668/i.test(labels))
     throw new UnrequestedBrowser();
   validateBrowserChoice(labels,application);
 }

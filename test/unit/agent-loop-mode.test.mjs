@@ -141,8 +141,8 @@ test('translation instruction at end: long source stays planner, short goes dire
   const short = 'The meeting moved to Friday.\nPlease translate this into Chinese.';
   assert.equal(directLoopEligible({ ...baseFacts, textLength: short.length }), true);
   const calls = [];
-  const answer = await withFetch([{ content: '会议改到星期五。' }], calls, () => turn(short));
-  assert.equal(answer, '会议改到星期五。');
+  const answer = await withFetch([{ content: '\u4f1a\u8bae\u6539\u5230\u661f\u671f\u4e94。' }], calls, () => turn(short));
+  assert.equal(answer, '\u4f1a\u8bae\u6539\u5230\u661f\u671f\u4e94。');
   assert.equal(calls.length, 1);
 });
 

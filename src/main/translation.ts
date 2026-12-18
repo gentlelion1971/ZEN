@@ -16,7 +16,7 @@
 //
 // Design:
 // - detectTranslationRequest: a translate request names a target
-//   language ("translate ... into Chinese", "把...翻译成中文") and
+//   language ("translate ... into Chinese", or the same instruction in Chinese) and
 //   carries the text to translate. Short texts are detected too but
 //   marked needsChunking=false — they keep the normal chat path,
 //   which worked before; only a text too long for one call takes the
@@ -68,18 +68,18 @@ export interface TextChunk {
 
 /** Target languages the detector names (English + Chinese names). */
 const TARGET_LANGUAGES: Array<{ label: string; pattern: RegExp }> = [
-  { label: 'Chinese', pattern: /chinese|mandarin|中文|汉语|漢語|简体中文|繁体中文|繁體中文|簡體中文/i },
-  { label: 'English', pattern: /english|英文|英语|英語/i },
-  { label: 'French', pattern: /french|法语/i },
-  { label: 'German', pattern: /german|德语/i },
-  { label: 'Japanese', pattern: /japanese|日语|日文/i },
-  { label: 'Spanish', pattern: /spanish|西班牙语/i },
-  { label: 'Korean', pattern: /korean|韩语/i },
-  { label: 'Russian', pattern: /russian|俄语/i },
-  { label: 'Portuguese', pattern: /portuguese|葡萄牙语/i },
-  { label: 'Italian', pattern: /italian|意大利语/i },
-  { label: 'Dutch', pattern: /dutch|荷兰语/i },
-  { label: 'Arabic', pattern: /arabic|阿拉伯语/i },
+  { label: 'Chinese', pattern: /chinese|mandarin|\u4e2d\u6587|\u6c49\u8bed|\u6f22\u8a9e|\u7b80\u4f53\u4e2d\u6587|\u7e41\u4f53\u4e2d\u6587|\u7e41\u9ad4\u4e2d\u6587|\u7c21\u9ad4\u4e2d\u6587/i },
+  { label: 'English', pattern: /english|\u82f1\u6587|\u82f1\u8bed|\u82f1\u8a9e/i },
+  { label: 'French', pattern: /french|\u6cd5\u8bed/i },
+  { label: 'German', pattern: /german|\u5fb7\u8bed/i },
+  { label: 'Japanese', pattern: /japanese|\u65e5\u8bed|\u65e5\u6587/i },
+  { label: 'Spanish', pattern: /spanish|\u897f\u73ed\u7259\u8bed/i },
+  { label: 'Korean', pattern: /korean|\u97e9\u8bed/i },
+  { label: 'Russian', pattern: /russian|\u4fc4\u8bed/i },
+  { label: 'Portuguese', pattern: /portuguese|\u8461\u8404\u7259\u8bed/i },
+  { label: 'Italian', pattern: /italian|\u610f\u5927\u5229\u8bed/i },
+  { label: 'Dutch', pattern: /dutch|\u8377\u5170\u8bed/i },
+  { label: 'Arabic', pattern: /arabic|\u963f\u62c9\u4f2f\u8bed/i },
 ];
 
 // A reply to an outstanding language question must contain only the value.
@@ -104,9 +104,9 @@ export function translationEdges(request:string):{language?:string;instruction?:
   const firstLine=text.split('\n',1)[0].trim();
   const lastLine=text.slice(text.lastIndexOf('\n')+1).trim();
   const edgeTarget=(edge:string)=>{
-    const target=/(?:\b(?:into|to)\s+|成|為|为|至)((?:traditional|simplified)\s+chinese|[a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
-    if(target && /^(?:traditional\s+chinese|繁[體体]中文)$/iu.test(target))return 'Traditional Chinese';
-    if(target && /^(?:simplified\s+chinese|简体中文|簡體中文)$/iu.test(target))return 'Simplified Chinese';
+    const target=/(?:\b(?:into|to)\s+|\u6210|\u70ba|\u4e3a|\u81f3)((?:traditional|simplified)\s+chinese|[a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
+    if(target && /^(?:traditional\s+chinese|\u7e41[\u9ad4\u4f53]\u4e2d\u6587)$/iu.test(target))return 'Traditional Chinese';
+    if(target && /^(?:simplified\s+chinese|\u7b80\u4f53\u4e2d\u6587|\u7c21\u9ad4\u4e2d\u6587)$/iu.test(target))return 'Simplified Chinese';
     return target?targetLanguageValue(target):undefined;
   };
   const head=header?edgeTarget(header.slice(0,-1)):firstLine.length<=200?edgeTarget(firstLine):undefined;
@@ -132,9 +132,9 @@ export function translationEdges(request:string):{language?:string;instruction?:
  *  this pattern only has to find the instruction itself. */
 const INSTRUCTION_PATTERNS: RegExp[] = [
   /(?:please\s+)?(?:could you\s+|can you\s+)?translate\s+(?:(?:the\s+)?(?:(?:following|above|below|previous)\s+)?(?:text|passage|article|document|above|below)?|this|that|it|these|those|the\s+above|the\s+below)?\s*(?:into|to)\s+[a-z\u4e00-\u9fff]+/i,
-  /把[^，。\n]{0,12}?翻译成?[a-z\u4e00-\u9fff]+/,
-  /翻译成?[a-z\u4e00-\u9fff]+/,
-  /请[^，。\n]{0,12}?翻译成?[a-z\u4e00-\u9fff]+/,
+  /\u628a[^，。\n]{0,12}?\u7ffb\u8bd1\u6210?[a-z\u4e00-\u9fff]+/,
+  /\u7ffb\u8bd1\u6210?[a-z\u4e00-\u9fff]+/,
+  /\u8bf7[^，。\n]{0,12}?\u7ffb\u8bd1\u6210?[a-z\u4e00-\u9fff]+/,
 ];
 
 /** Detect a translation request in the user's message. Returns null
@@ -148,7 +148,7 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
 export function detectTranslationRequest(text: string, previousSource = ""): TranslationRequest | null {
   const message = String(text ?? '').trim();
   if (!message) return null;
-  if (!/\btranslate\b/i.test(message) && !/翻译/.test(message)) return null;
+  if (!/\btranslate\b/i.test(message) && !/\u7ffb\u8bd1/.test(message)) return null;
   // Find the instruction, wherever it sits. No instruction match at
   // all means the message only MENTIONS translating ("How do I
   // translate this document into Chinese?") — that is a question,

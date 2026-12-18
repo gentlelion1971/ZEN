@@ -128,23 +128,23 @@ test('rule 9: superviseTurn flags the false promise and strips the sentence', ()
 // ---- Rule 10: reply in the language the user used ----
 
 test('rule 10: a Chinese request answered in English mismatches; same-language does not', () => {
-  assert.equal(hasLanguageMismatch('照片上的余数是多少？', 'The remainder is 5x.', 'chat'), true);
-  assert.equal(hasLanguageMismatch('what is the remainder?', '余数是 5x。', 'chat'), true);
-  assert.equal(hasLanguageMismatch('照片上的余数是多少？', '余数是 5x。', 'chat'), false);
+  assert.equal(hasLanguageMismatch('\u7167\u7247\u4e0a\u7684\u4f59\u6570\u662f\u591a\u5c11？', 'The remainder is 5x.', 'chat'), true);
+  assert.equal(hasLanguageMismatch('what is the remainder?', '\u4f59\u6570\u662f 5x。', 'chat'), true);
+  assert.equal(hasLanguageMismatch('\u7167\u7247\u4e0a\u7684\u4f59\u6570\u662f\u591a\u5c11？', '\u4f59\u6570\u662f 5x。', 'chat'), false);
   assert.equal(hasLanguageMismatch('what is the capital of France?', 'The capital of France is Paris.', 'chat'), false);
   // Translation turns answer in the target language by design.
-  assert.equal(hasLanguageMismatch('Translate this into Chinese: hello', '你好。', 'translate'), false);
+  assert.equal(hasLanguageMismatch('Translate this into Chinese: hello', '\u4f60\u597d。', 'translate'), false);
   // Email turns quote content in its own language — out of scope.
-  assert.equal(hasLanguageMismatch('照片上的邮件是什么？', 'Here is the email — from Lenovo US.', 'email'), false);
+  assert.equal(hasLanguageMismatch('\u7167\u7247\u4e0a\u7684\u90ae\u4ef6\u662f\u4ec0\u4e48？', 'Here is the email — from Lenovo US.', 'email'), false);
   // Too short / unreadable either side is not a mismatch.
-  assert.equal(hasLanguageMismatch('你好', '42.', 'chat'), false);
+  assert.equal(hasLanguageMismatch('\u4f60\u597d', '42.', 'chat'), false);
   assert.equal(hasLanguageMismatch('42', 'The remainder is 5x.', 'chat'), false);
 });
 
 test('rule 10: superviseTurn flags the mismatch (detection only — the answer stands)', () => {
   const decision = superviseTurn(
     base({
-      requestText: '照片上的余数是多少？',
+      requestText: '\u7167\u7247\u4e0a\u7684\u4f59\u6570\u662f\u591a\u5c11？',
       answerText: 'The remainder is 5x.',
     }),
   );

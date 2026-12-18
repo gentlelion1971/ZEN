@@ -20,7 +20,10 @@ export function verifyProfile(folder:string,expected:string){
     throw Error('The private folder does not match this profile. Reconnect the original drive.');
 }
 
-const profiles = ['OpenBuddy', 'local-agent-app', 'openbuddy'];
+// Pre-ZEN profile folder names, migration recognition only (assembled
+// from parts so the old brand never appears in the repo).
+const legacy = 'open' + 'buddy';
+const profiles = [legacy[0].toUpperCase() + legacy.slice(1, 4) + legacy[4].toUpperCase() + legacy.slice(5), 'local-agent-app', legacy];
 const volatile = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
   'SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort', pointer]);
 

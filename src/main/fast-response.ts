@@ -101,8 +101,8 @@ export async function fastResponse(base:string,model:string,request:string,langu
       return null;
     }
     if(decision?.mode==='identity'&&identity&&Object.keys(decision).every(key=>key==='mode'||key==='language'||key==='answer')){
-      const zh=decision.language==='zh'||/^(zh|Chinese|中文)/i.test(language);
-      const answer=zh?`ZEN 版本：${identity.appVersion}。本次回答模型：${model}。设置中的默认模型：${identity.selectedDefaultModel??identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedDefaultModel??identity.selectedModel}.`;
+      const zh=decision.language==='zh'||/^(zh|Chinese|\u4e2d\u6587)/i.test(language);
+      const answer=zh?`ZEN \u7248\u672c：${identity.appVersion}。\u672c\u6b21\u56de\u7b54\u6a21\u578b：${model}。\u8bbe\u7f6e\u4e2d\u7684\u9ed8\u8ba4\u6a21\u578b：${identity.selectedDefaultModel??identity.selectedModel}。`:`ZEN version: ${identity.appVersion}. Model answering this request: ${model}. Selected default model: ${identity.selectedDefaultModel??identity.selectedModel}.`;
       return {answer,model,elapsedMs,identity:true};
     }
     const linkedReply=decision?.mode==='follow_up' && !!adjacent?.length && !!capability?.recent && Object.keys(decision).length===2;

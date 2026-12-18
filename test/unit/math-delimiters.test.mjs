@@ -208,11 +208,11 @@ test('buildPhotoContext: vision refusal carries the OCR text as the fallback', (
   const context = buildPhotoContext({
     model: 'gemma4:e4b',
     description: '',
-    ocrText: '游泳训练 星期一 6:00',
+    ocrText: '\u6e38\u6cf3\u8bad\u7ec3 \u661f\u671f\u4e00 6:00',
     visionRefused: true,
   });
   assert.ok(context.includes('could not read this photo'), context);
-  assert.ok(context.includes('游泳训练 星期一 6:00'), context);
+  assert.ok(context.includes('\u6e38\u6cf3\u8bad\u7ec3 \u661f\u671f\u4e00 6:00'), context);
 });
 
 test('recover JSON-damaged LaTeX from saved cube root answers outside code',()=>{

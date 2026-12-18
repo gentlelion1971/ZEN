@@ -10,7 +10,7 @@ const sidecar = fileURLToPath(new URL('../../python/sidecar/', import.meta.url))
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 test('fresh voice process responds after unavailable, empty and corrupt captures offline', t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ZEN 语音 '));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ZEN \u8bed\u97f3 '));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const files = ['missing.wav','empty.webm','broken.webm'].map(name => path.join(root,name));
   fs.writeFileSync(files[1], '');

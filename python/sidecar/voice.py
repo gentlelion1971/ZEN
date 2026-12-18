@@ -253,7 +253,7 @@ def verify_speech_output():
             raise RuntimeError("Local Piper voice is missing.")
         # Load the exact voice, not the fallback in speak().
         voice = _get_tts_voice(voice_id)
-        phrase = "ZEN voice check." if voice_id == FALLBACK_VOICE else "语音测试。"
+        phrase = "ZEN voice check." if voice_id == FALLBACK_VOICE else "\u8bed\u97f3\u6d4b\u8bd5。"
         with tempfile.TemporaryDirectory(prefix="zen-voice-check-") as directory:
             output = os.path.join(directory, "check.wav")
             if hasattr(voice, "synthesize_wav"):

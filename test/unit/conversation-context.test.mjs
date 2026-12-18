@@ -8,7 +8,7 @@ test('retrieve actual prior artifact without regeneration',()=>{assert.equal(ima
 test('separate chat keys and no context without task',()=>{assert.notEqual(imageTaskKey('a'),imageTaskKey('b'));assert.equal(imageFollowup('draw again',null,true),null);assert.equal(readImageTask('bad'),null)});
 test('unrelated and new tasks are not revisions',()=>{for(const t of ['send an email','make a calendar event','draw a picture of a dog','what is a triangle?'])assert.equal(imageFollowup(t,task,true),null);assert.equal(imageFollowup('make the flag red',task,false),null)});
 test('retry uses full prompt',()=>assert.equal(imageFollowup('draw again',task,true).prompt,task.prompt));
-test('Chinese correction',()=>assert.match(imageFollowup('把旗帜改成红色',task,true).prompt,/把旗帜改成红色/));
+test('Chinese correction',()=>assert.match(imageFollowup('\u628a\u65d7\u5e1c\u6539\u6210\u7ea2\u8272',task,true).prompt,/\u628a\u65d7\u5e1c\u6539\u6210\u7ea2\u8272/));
 
 import {proposeSpecialist,specialistOffer} from '../../dist/main/specialist-proposal.js';
 import {buildContentRegistry,resolveExecutionSources,selectedText} from '../../dist/main/content-registry.js';

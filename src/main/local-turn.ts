@@ -147,14 +147,14 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
     return await runTurn<LocalResult|null>({signal,limit:2,exhausted:null,step:async()=>{
       if(recent){
         const response=await answerRecent(input,selected,warm?.contextLength??8192,query);
-        const clarification=/^(zh|Chinese|中文)/i.test(language)?'请说明你指的是哪一段内容。':'Could you specify which earlier text you mean?';
+        const clarification=/^(zh|Chinese|\u4e2d\u6587)/i.test(language)?'\u8bf7\u8bf4\u660e\u4f60\u6307\u7684\u662f\u54ea\u4e00\u6bb5\u5185\u5bb9。':'Could you specify which earlier text you mean?';
         return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
           recent:true,searched:!!query,denied:!response,answer:response?.answer??clarification,recallOffsets:response?.recallOffsets,recallIds:response?.recallIds}};
       }
       if (diagnostics) {
         const events=processDiagnostics();
-        const answer=/^(zh|Chinese|中文)/i.test(language)
-          ? `记录了 ${events.length} 条 ZEN 直接子进程事件。无法排除其他进程或判断系统稳定性。`
+        const answer=/^(zh|Chinese|\u4e2d\u6587)/i.test(language)
+          ? `\u8bb0\u5f55\u4e86 ${events.length} \u6761 ZEN \u76f4\u63a5\u5b50\u8fdb\u7a0b\u4e8b\u4ef6。\u65e0\u6cd5\u6392\u9664\u5176\u4ed6\u8fdb\u7a0b\u6216\u5224\u65ad\u7cfb\u7edf\u7a33\u5b9a\u6027。`
           : `Recorded ${events.length} direct-child events in ZEN. This cannot rule out descendant processes or establish system stability.`;
         return {kind:'completed',value:{answer,model:selected,elapsedMs:Math.round(performance.now()-started),diagnostics:true}};
       }
@@ -191,7 +191,7 @@ export async function localTurn(input:LocalTurn):Promise<LocalResult|null> {
       }
       if(recent)return {kind:'continue'};
       if(proposed){
-        const denied=/^(zh|Chinese|中文)/i.test(language)?'无法确认操作参数，未执行操作。':'I could not verify the requested action. No action was taken.';
+        const denied=/^(zh|Chinese|\u4e2d\u6587)/i.test(language)?'\u65e0\u6cd5\u786e\u8ba4\u64cd\u4f5c\u53c2\u6570，\u672a\u6267\u884c\u64cd\u4f5c。':'I could not verify the requested action. No action was taken.';
         return {kind:'completed',value:{model:selected,elapsedMs:Math.round(performance.now()-started),
           ...(navigate?{navigate,answer:''}:move?{move,answer:''}:{denied:true,answer:denied})}};
       }

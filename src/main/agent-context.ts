@@ -2,6 +2,9 @@ import {CHAT_REPLY_RESERVE_TOKENS,DEFAULT_NUM_CTX,estimateTokens,
   type OllamaMessage,type OllamaToolDef} from './ollama.js';
 import {delegationToolDef,resolveDelegation,type Delegation,type SpecialistProfile} from './specialist-agents.js';
 import {puzzlePlanName} from './orchestrator-puzzle.js';
+import {coreTools,fallbackTools,loadCount,rankTools,validateSelection,
+  MAX_LOADED_TOOLS,MIN_LOADED_TOOLS} from './tool-retrieval.js';
+export {MAX_LOADED_TOOLS,MIN_LOADED_TOOLS} from './tool-retrieval.js';
 
 const schemaCost=(tools:OllamaToolDef[])=>estimateTokens(JSON.stringify(tools))+tools.length*12;
 export const discoverName='zen_select_tools';
@@ -10,18 +13,30 @@ export {puzzlePlanName};
 
 // The caller supplies the permission-filtered list. A discovery step cannot
 // grant permissions, submit arguments or run an action in the same batch.
+//
+// Deferred loading (P0): a large pool starts as search + core tools only.
+// The model formulates a capability query; the host ranks the permitted
+// pool (tool-retrieval.ts) and loads the 3-8 most relevant definitions
+// for the next step. A no-match search or invalid selection loads the
+// fallback set (core + self-creation/acquisition tools) instead of
+// leaving the model empty-handed, preserving the inability-claim
+// invariant: "cannot" requires a search receipt plus an attempted,
+// alternative, created, or escalated route, and a route is always loaded.
+const LAZY_SCHEMA_BUDGET=1800;
+const CORE_SCHEMA_BUDGET=1100;
+const LOADED_SCHEMA_BUDGET=2600;
 export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistProfile[]=[]){
   const byName=new Map(allowed.map(t=>[t.function.name,t]));
-  const lazy=schemaCost(allowed)>1800;
+  const lazy=schemaCost(allowed)>LAZY_SCHEMA_BUDGET;
   // No enum of every tool name here: with ~90 permitted tools that list
   // alone cost ~500+ prompt tokens on every step. Names come from
   // zen_search_capabilities results; select() host-validates them and an
   // unknown name gets corrective feedback, never execution.
   const discovery:OllamaToolDef={type:'function',function:{
     name:discoverName,
-    description:'Load definitions for up to three tools by exact name (from zen_search_capabilities matches). Only loads; call them separately afterwards. Answer directly when no tool is needed.',
+    description:`Load definitions for ${MIN_LOADED_TOOLS}-${MAX_LOADED_TOOLS} tools by exact name (from zen_search_capabilities matches). Only loads; call them separately afterwards. Answer directly when no tool is needed.`,
     parameters:{type:'object',required:['names'],additionalProperties:false,properties:{
-      names:{type:'array',minItems:1,maxItems:3,uniqueItems:true,items:{type:'string',maxLength:80}}
+      names:{type:'array',minItems:1,maxItems:MAX_LOADED_TOOLS,uniqueItems:true,items:{type:'string',maxLength:80}}
     }}
   }};
   // Specialist delegation is always offered: the front-desk model may hand
@@ -31,7 +46,7 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
   const delegation=delegationToolDef([...byName.keys()],extraAgents);
   const search:OllamaToolDef={type:'function',function:{
     name:searchCapabilitiesName,
-    description:'Search permitted capabilities by need, e.g. "disk usage ram chart". Matches auto-load; call the best next. No match: acquisition guidance (create tool/agent yourself). Never give up after one search.',
+    description:'Search permitted capabilities by need, e.g. "disk usage ram chart". The 3-8 best matches auto-load; call the best next. No match: fallback tools load with acquisition guidance (create tool/agent yourself). Never give up after one search.',
     parameters:{type:'object',required:['query'],additionalProperties:false,properties:{query:{type:'string',maxLength:200}}}
   }};
   // PM orchestrator puzzle board (owner design 2026-12-17): the model
@@ -44,58 +59,81 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
     parameters:{type:'object',additionalProperties:false,properties:{
       pieces:{type:'array',items:{type:'object'}},
       updates:{type:'array',items:{type:'object'}}}}}};
-  let tools=lazy?[puzzle,search,discovery,delegation]:[...allowed,puzzle,delegation];
+  const meta=[puzzle,search,discovery,delegation];
+  const core=lazy?coreTools(allowed,schemaCost,CORE_SCHEMA_BUDGET):[];
+  // Search + core first; a small pool loads whole (strictly more than
+  // deferred loading would offer, so no search step is needed).
+  let loaded:OllamaToolDef[]=lazy?[...core]:[...allowed];
+  let tools:OllamaToolDef[]=lazy?[...loaded,...meta]:[...loaded,puzzle,delegation];
+  const publish=()=>{tools=lazy?[...loaded,...meta]:[...loaded,puzzle,delegation];};
+  // Replace the loaded window: chosen tools first, then previously
+  // loaded ones retained while count and schema budgets allow, so a
+  // follow-up step need not rediscover tools it already has.
+  const setLoaded=(chosen:OllamaToolDef[],retain=true)=>{
+    if(!lazy){loaded=[...allowed];publish();return loaded.map(t=>t.function.name);}
+    const next=[...chosen];
+    if(retain)for(const tool of loaded){
+      if(next.includes(tool)||next.length>=MAX_LOADED_TOOLS)continue;
+      if(schemaCost([...next,tool,...meta])<=LOADED_SCHEMA_BUDGET)next.push(tool);
+    }
+    loaded=next.slice(0,Math.max(MAX_LOADED_TOOLS,chosen.length));
+    publish();
+    return loaded.map(t=>t.function.name);
+  };
   return {
     lazy,
     current:()=>tools,
+    loadedNames:()=>loaded.map(t=>t.function.name),
+    coreNames:core.map(t=>t.function.name),
     // Model-formulated query over the permitted registry pool. Ranking is
-    // retrieval only; the model decides which capability to load and call.
+    // retrieval only; the model decides which capability to call. The
+    // top matches auto-load (topped up toward the minimum with core
+    // tools); no match loads the fallback acquisition set.
     searchCapabilities(query:unknown){
-      // Synonym expansion (retrieval only; the model still decides):
-      // "draw a cat" / "paint a picture" must surface image_generate
-      // even though the subject word appears in no description, and
-      // similar verb/noun gaps for other capability families.
-      const SYNONYMS:Record<string,string[]>={
-        draw:['image','picture','generate'],paint:['image','picture','generate'],
-        sketch:['image','picture','generate'],illustrate:['image','picture','generate'],
-        picture:['image','generate'],photo:['image','generate'],image:['picture','generate'],
-        artwork:['image','picture'],portrait:['image','picture'],
-        schedule:['reminder','calendar','job'],remind:['reminder','calendar'],
-        mail:['email','inbox'],inbox:['email'],
-      };
-      const raw=String(query??'').toLowerCase().match(/[a-z0-9]+/g)??[];
-      const terms=[...new Set(raw.flatMap(t=>[t,...(SYNONYMS[t]??[])]))];
-      const scored=allowed.map(t=>{
-        const nameWords=t.function.name.replace(/_/g,' ').toLowerCase();
-        const hay=`${nameWords} ${t.function.description??''}`.toLowerCase();
-        // Name hits outweigh description hits so image_generate beats
-        // tools that merely mention images (show/read/avatar).
-        const score=terms.reduce((n,term)=>n+(nameWords.includes(term)?3:hay.includes(term)?1:0),0);
-        return {name:t.function.name,description:t.function.description??'',score};
-      }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,8);
-      if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description:description.length>180?description.slice(0,177)+'…':description})),
-        next:'Load the needed capabilities with zen_select_tools, then call them with real arguments.'};
-      return {ok:true,matches:[],acquisition:{
-        guidance:'No permitted capability matches. Do not give up: (1) reformulate the search once with different words; (2) consider an alternative capability or approach that achieves the goal; (3) if a capability is truly missing, MAKE THE TOOL YOURSELF with zen_create_tool (write the code, declare network hosts, include fixture tests), then run it with zen_run_user_tool in this same task - read-only data tools need no user confirmation; (4) only if self-creation cannot work, propose acquiring/downloading/installing with user approval; (5) explain what you tried and what happens next. Never give up while self-creation is untried.'}};
+      const ranked=rankTools(allowed,query,MAX_LOADED_TOOLS);
+      if(ranked.length){
+        const chosen=ranked.slice(0,loadCount(ranked.length))
+          .map(m=>byName.get(m.name)!).filter(Boolean);
+        for(const tool of core){
+          if(chosen.length>=MIN_LOADED_TOOLS)break;
+          if(!chosen.includes(tool))chosen.push(tool);
+        }
+        const loadedNames=setLoaded(chosen);
+        return {ok:true,
+          matches:ranked.map(({name,description})=>({name,
+            description:description.length>180?description.slice(0,177)+'…':description})),
+          loaded:loadedNames,
+          next:'These tools are now loaded: '+loadedNames.join(', ')+
+            '. Call the best one now with real arguments, or load others with zen_select_tools.'};
+      }
+      const loadedNames=setLoaded(fallbackTools(allowed));
+      return {ok:true,matches:[],loaded:loadedNames,acquisition:{
+        guidance:'No permitted capability matches. Do not give up and do not claim inability yet: fallback tools are loaded ('+
+          (loadedNames.join(', ')||'none permitted')+'). (1) reformulate the search once with different words; '+
+          '(2) consider an alternative capability or approach that achieves the goal; '+
+          '(3) if a capability is truly missing, MAKE THE TOOL YOURSELF with zen_create_tool (write the code, declare network hosts, include fixture tests), then run it with zen_run_user_tool in this same task - read-only data tools need no user confirmation; '+
+          '(4) only if self-creation cannot work, propose acquiring/downloading/installing with user approval; '+
+          '(5) explain what you tried and what happens next. An inability claim needs this search receipt plus an attempted, alternative, created, or escalated route.'}};
     },
     select(names:unknown){
-      if(!Array.isArray(names)||!names.length||names.length>3||
-         new Set(names).size!==names.length||!names.every(n=>typeof n==='string'&&byName.has(n)))return false;
-      const selected=names.map(n=>byName.get(n)!);
-      // Keep prior definitions when the bounded window has room. Present
-      // actions first so the next inference need not rediscover the same tool.
-      for(const tool of tools){
-        if(tool===discovery||tool===search||tool===delegation||tool===puzzle||selected.includes(tool)||selected.length>=3)continue;
-        if(schemaCost([...selected,tool,puzzle,search,discovery,delegation])<=1800)selected.push(tool);
+      const result=validateSelection(names,byName);
+      if(!result.ok){
+        // Invalid selection: corrective feedback plus the fallback set,
+        // never a partial load and never an empty window.
+        if(lazy&&allowed.length)setLoaded(fallbackTools(allowed));
+        return false;
       }
-      tools=[...selected,puzzle,search,discovery,delegation];
+      setLoaded(result.tools);
       return true;
     },
     delegate(args:Record<string,unknown>):Delegation|undefined{
       const resolved=resolveDelegation(args,[...byName.keys()],extraAgents);
       if(!resolved)return undefined;
       const subset=resolved.toolNames.map(n=>byName.get(n)!).filter(Boolean);
-      tools=[...subset,puzzle,search,discovery,delegation];
+      // Specialist subsets may exceed the deferred window; keep them
+      // whole, with search/discovery still offered for the full pool.
+      loaded=subset;
+      tools=[...subset,...meta];
       return resolved;
     }
   };

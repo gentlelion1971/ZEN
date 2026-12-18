@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {pinRoot, allowedRoot, projectText, projectEntries, safeRelative} from '../../dist/main/tools/mcp-project-files.js';
 
 test('bounded project files reject escape, aliases, binary and replaced roots', async t => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(),'ZEN 项目 ')));
+  const dir = await realpath(await mkdtemp(join(tmpdir(),'ZEN \u9879\u76ee ')));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const path = join(dir,'project');
   await mkdir(join(path,'docs'),{recursive:true});
@@ -17,9 +17,9 @@ test('bounded project files reject escape, aliases, binary and replaced roots', 
     assert.equal(safeRelative(bad),false,bad);
     await assert.rejects(projectText(root,bad));
   }
-  await writeFile(join(path,'docs','测试.txt'),'hello');
-  assert.equal(await projectText(root,'docs/测试.txt'),'hello');
-  assert.deepEqual(JSON.parse(await projectEntries(root,'docs')).entries,['docs/测试.txt']);
+  await writeFile(join(path,'docs','\u6d4b\u8bd5.txt'),'hello');
+  assert.equal(await projectText(root,'docs/\u6d4b\u8bd5.txt'),'hello');
+  assert.deepEqual(JSON.parse(await projectEntries(root,'docs')).entries,['docs/\u6d4b\u8bd5.txt']);
   await writeFile(join(dir,'secret'),'outside');
   await symlink(dir,join(path,'out'),'junction');
   await assert.rejects(projectText(root,'out/secret'));

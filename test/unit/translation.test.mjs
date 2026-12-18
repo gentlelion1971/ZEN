@@ -94,11 +94,11 @@ test('detectTranslationRequest: inline "Translate into Chinese: <short text>" st
   assert.equal(req.needsChunking, false);
 });
 
-test('detectTranslationRequest: Chinese instruction "翻译成英文"', () => {
-  const req = detectTranslationRequest(`把下面这段文字翻译成英文：\n\n这是一个很长的中文段落，需要翻译成英文。`);
+test('detectTranslationRequest: Chinese instruction (translate into English)', () => {
+  const req = detectTranslationRequest(`\u628a\u4e0b\u9762\u8fd9\u6bb5\u6587\u5b57\u7ffb\u8bd1\u6210\u82f1\u6587：\n\n\u8fd9\u662f\u4e00\u4e2a\u5f88\u957f\u7684\u4e2d\u6587\u6bb5\u843d，\u9700\u8981\u7ffb\u8bd1\u6210\u82f1\u6587。`);
   assert.ok(req);
   assert.equal(req.targetLanguage, 'English');
-  assert.ok(req.sourceText.includes('这是一个很长的中文段落'));
+  assert.ok(req.sourceText.includes('\u8fd9\u662f\u4e00\u4e2a\u5f88\u957f\u7684\u4e2d\u6587\u6bb5\u843d'));
 });
 
 test('detectTranslationRequest: not a request — a question about translating, code, or plain chat', () => {
@@ -136,10 +136,10 @@ test('splitTextIntoChunks: paragraph breaks survive, short text is one chunk, em
   assert.deepEqual(splitTextIntoChunks(''), []);
   assert.deepEqual(splitTextIntoChunks('   '), []);
   const joined = joinTranslatedChunks([
-    { text: '第一段。', breakAfter: 'paragraph' },
-    { text: '第二段。', breakAfter: 'sentence' },
+    { text: '\u7b2c\u4e00\u6bb5。', breakAfter: 'paragraph' },
+    { text: '\u7b2c\u4e8c\u6bb5。', breakAfter: 'sentence' },
   ]);
-  assert.equal(joined, '第一段。\n\n第二段。');
+  assert.equal(joined, '\u7b2c\u4e00\u6bb5。\n\n\u7b2c\u4e8c\u6bb5。');
 });
 
 test('splitTextIntoChunks: a single over-long sentence cuts at word boundaries, never mid-word', () => {
@@ -154,7 +154,7 @@ test('splitTextIntoChunks: a single over-long sentence cuts at word boundaries, 
 
 test('estimateTokens: English ~1 token per 4 chars, Chinese ~1 per char', () => {
   assert.equal(estimateTokens('a'.repeat(400)), 100);
-  assert.equal(estimateTokens('你'.repeat(100)), 100);
+  assert.equal(estimateTokens('\u4f60'.repeat(100)), 100);
   assert.ok(estimateTokens('Hello world, this is a test.') <= 10);
   assert.equal(estimateTokens(''), 0);
 });
@@ -206,7 +206,7 @@ test('translateTextChunked retries the same empty part once and emits it only on
     model: 'mock', text: longEnglishText(2500), targetLanguage: 'Chinese',
     chat: async messages => {
       requests.push(messages[1].content);
-      return requests.length === 2 ? '   ' : '翻译好的部分。';
+      return requests.length === 2 ? '   ' : '\u7ffb\u8bd1\u597d\u7684\u90e8\u5206。';
     },
     onChunk: (_, index) => emitted.push(index),
   });
@@ -221,7 +221,7 @@ test('translateTextChunked reports the failed part after two empty replies', asy
   await assert.rejects(
     translateTextChunked({
       model: 'mock', text: longEnglishText(2500), targetLanguage: 'Chinese',
-      chat: async () => ++calls === 1 ? '翻译好的部分。' : '   ',
+      chat: async () => ++calls === 1 ? '\u7ffb\u8bd1\u597d\u7684\u90e8\u5206。' : '   ',
     }),
     /part 2 of .*Empty translation/,
   );
@@ -233,7 +233,7 @@ test('translateTextChunked discards a reply received after cancellation', async 
   const reason = new Error('Stopped');
   await assert.rejects(translateTextChunked({
     model: 'mock', text: 'Hello', targetLanguage: 'Chinese', signal: controller.signal,
-    chat: async () => { controller.abort(reason); return '你好'; },
+    chat: async () => { controller.abort(reason); return '\u4f60\u597d'; },
     onChunk: () => assert.fail('published a cancelled reply'),
   }), error => error === reason);
 });
@@ -333,7 +333,7 @@ test('supervisor: a translate turn needs no tool — rule 4 never fires on a tra
     requestText: 'Translate the following text into Chinese:\n\nSome long English text here.',
     toolsUsed: ['translate_chunk (1/4)', 'translate_chunk (2/4)'],
     createdFiles: [],
-    answerText: '一些很长的中文翻译文本。',
+    answerText: '\u4e00\u4e9b\u5f88\u957f\u7684\u4e2d\u6587\u7ffb\u8bd1\u6587\u672c。',
   });
   assert.deepEqual(decision.violations, []);
 });

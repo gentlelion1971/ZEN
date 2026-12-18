@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import type { ChatSummary, Memory, MemoryProposal, ProfilePage, ProfileProposal, Project } from '../../../preload/preload.js';
+import type { ChatSummary, Memory, MemoryAudit, MemoryProposal, ProfilePage, ProfileProposal, Project } from '../../../preload/preload.js';
 
-// SOUL / MEMORY cards (local Markdown files the user owns) plus the
-// extraction proposal queue: the model proposes, the user approves.
+// SOUL / MEMORY cards (local Markdown files the user owns) plus
+// automatic memory distillation: low-risk facts are remembered
+// automatically with provenance and one-click undo (audit card);
+// sensitive or conflicting facts are held here for a user decision.
 // Nothing here is uploaded; files live in the private profile folder.
 export default function MemoryView() {
   const [globalMemories, setGlobalMemories] = useState<Memory[]>([]);
@@ -19,7 +21,8 @@ export default function MemoryView() {
   const [memoryPath, setMemoryPath] = useState('');
   const [userMd, setUserMd] = useState('');
   const [userPath, setUserPath] = useState('');
-  const [autoProposals, setAutoProposals] = useState(false);
+  const [autoProposals, setAutoProposals] = useState(true);
+  const [audit, setAudit] = useState<MemoryAudit>({ autoRemembered: [], history: [] });
   const [proposals, setProposals] = useState<MemoryProposal[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [chatId, setChatId] = useState('');
@@ -50,6 +53,10 @@ export default function MemoryView() {
     }).catch(() => undefined);
     window.agent.soulMemory.autoProposals().then((v) => setAutoProposals(v === true)).catch(() => undefined);
     window.agent.soulMemory.proposals().then((v) => setProposals(Array.isArray(v) ? v : [])).catch(() => undefined);
+    window.agent.soulMemory.audit().then((v) => setAudit({
+      autoRemembered: Array.isArray(v?.autoRemembered) ? v.autoRemembered : [],
+      history: Array.isArray(v?.history) ? v.history : [],
+    })).catch(() => undefined);
     window.agent.profiles.list().then((v) => {
       setPeople(Array.isArray(v?.people) ? v.people : []);
       setGroups(Array.isArray(v?.groups) ? v.groups : []);
@@ -103,8 +110,12 @@ export default function MemoryView() {
     if (!chatId) return;
     setBusy(true); setStatus('Asking the local model what is worth remembering…');
     try {
-      const added = await window.agent.soulMemory.proposeFromChat(chatId);
-      setStatus(added.length ? `${added.length} new proposal(s) below — nothing is saved until you approve.` : 'No new durable memories found in that chat.');
+      const result = await window.agent.soulMemory.proposeFromChat(chatId);
+      const applied = result?.applied?.length ?? 0;
+      const held = result?.held?.length ?? 0;
+      setStatus(applied || held
+        ? `${applied} remembered automatically (undo below)${held ? `; ${held} held for your decision` : ''}.`
+        : 'No new durable memories found in that chat.');
       load();
     } catch (e) {
       setStatus(`Extraction failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -188,7 +199,40 @@ export default function MemoryView() {
       {editor({ title: 'MEMORY — curated long-term facts', path: memoryPath, value: memoryMd, savedValue: saved.memory, max: 50000, onChange: setMemoryMd, onSave: () => saveFile('memory'), saveLabel: 'Save MEMORY.md', onOpenFile: (action) => window.agent.soulMemory.openFile('memory', action).catch((e) => setStatus(String(e))) })}
       {editor({ title: 'USER — who you are', path: userPath, value: userMd, savedValue: saved.user, max: 20000, onChange: setUserMd, onSave: () => saveFile('user'), saveLabel: 'Save USER.md', onOpenFile: (action) => window.agent.soulMemory.openFile('user', action).catch((e) => setStatus(String(e))) })}
       <div className="card">
-        <h3>Proposed memories — your approval required</h3>
+        <h3>Remembered automatically — undo anytime</h3>
+        <p className="muted">ZEN remembers low-risk facts from your chats by itself, so there is nothing to approve. Sensitive or conflicting facts are never remembered automatically; they wait below for your decision. Undo removes the fact everywhere.</p>
+        {audit.autoRemembered.length === 0 ? <p className="muted">Nothing remembered automatically yet.</p> : (
+          <table>
+            <thead><tr><th>Fact</th><th>Kind</th><th>Remembered</th><th /></tr></thead>
+            <tbody>
+              {audit.autoRemembered.map((entry) => (
+                <tr key={`${entry.date}:${entry.text}`}><td>{entry.text}</td><td>{entry.kind}</td><td>{entry.date}</td>
+                  <td><button className="btn danger" disabled={busy} onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const undone = await window.agent.soulMemory.undoAuto(entry.text);
+                      setStatus(undone ? 'Forgotten. That fact was removed.' : 'That fact was already gone.');
+                      load();
+                    } catch (e) { setStatus(`Could not undo: ${e instanceof Error ? e.message : String(e)}`); }
+                    finally { setBusy(false); }
+                  }}>Undo — forget this</button></td></tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {audit.history.length > 0 && (
+          <details>
+            <summary>Memory history (audit log)</summary>
+            <ul>
+              {audit.history.map((commit) => (
+                <li key={commit.hash} className="muted">{commit.date.slice(0, 10)} — {commit.subject}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </div>
+      <div className="card">
+        <h3>Held for your decision</h3>
         <label className="muted">
           <input type="checkbox" checked={autoProposals} onChange={async (e) => {
             const enabled = e.target.checked;
@@ -196,21 +240,21 @@ export default function MemoryView() {
             try { await window.agent.soulMemory.setAutoProposals(enabled); }
             catch { setAutoProposals(!enabled); }
           }} />{' '}
-          Automatically suggest memories after each chat (local model only, off by default; approval still required)
+          Remember low-risk facts automatically after each chat (on by default, local model only; sensitive or conflicting facts are always held for your decision)
         </label>
-        <p className="muted">The local model can suggest durable facts from a chat. Nothing is remembered until you approve it here.</p>
+        <p className="muted">Only sensitive or conflicting facts wait here. Approving remembers the fact; rejecting discards it. Nothing here was remembered yet.</p>
         <div className="field"><label>Chat</label>
           <select value={chatId} onChange={(e) => setChatId(e.target.value)}>
             {chats.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
           </select>
         </div>
-        <button className="btn" disabled={busy || !chatId} onClick={propose}>Suggest memories from this chat</button>
-        {proposals.length === 0 ? <p className="muted">No pending proposals.</p> : (
+        <button className="btn" disabled={busy || !chatId} onClick={propose}>Remember facts from this chat now</button>
+        {proposals.length === 0 ? <p className="muted">Nothing is waiting for your decision.</p> : (
           <table>
             <thead><tr><th>Proposal</th><th>Kind</th><th>Scope</th><th /></tr></thead>
             <tbody>
               {proposals.map((p) => (
-                <tr key={p.id}><td>{p.text}{p.supersedes ? <div className="muted">Supersedes: {p.supersedes}</div> : null}{p.auto ? <div className="muted">Automatic suggestion</div> : null}</td><td>{p.kind}</td><td>{p.scope}</td>
+                <tr key={p.id}><td>{p.text}{p.heldReason ? <div className="muted">{p.heldReason}</div> : null}{p.conflictsWith ? <div className="muted">Earlier memory: {p.conflictsWith}</div> : null}{p.supersedes ? <div className="muted">Supersedes: {p.supersedes}</div> : null}</td><td>{p.kind}</td><td>{p.scope}</td>
                   <td>
                     <button className="btn primary" disabled={busy} onClick={() => decide(p.id, true)}>Approve</button>{' '}
                     <button className="btn danger" disabled={busy} onClick={() => decide(p.id, false)}>Reject</button>

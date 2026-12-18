@@ -293,8 +293,8 @@ function voiceFixture(t, mode, deadlines = { startup: 5000, operation: 3000 }) {
       } else if (mode === 'large') {
         process.stdout.write('x'.repeat(1024*1024+1));
       } else {
-        const bytes = Buffer.from(JSON.stringify({type:'transcript',text:'中文 ' + req.audioPath}) + '\\n');
-        const cut = bytes.indexOf(Buffer.from('中'))+1;
+        const bytes = Buffer.from(JSON.stringify({type:'transcript',text:'\u4e2d\u6587 ' + req.audioPath}) + '\\n');
+        const cut = bytes.indexOf(Buffer.from('\u4e2d'))+1;
         process.stdout.write(bytes.subarray(0,cut));
         setImmediate(() => process.stdout.write(bytes.subarray(cut)));
       }
@@ -329,7 +329,7 @@ for (const [mode, detail] of [
     }
     assert.equal(children.length, 1);
     assert.ok(children[0].exitCode !== null || children[0].signalCode !== null);
-    assert.equal(await engine.transcribe('retry'), '中文 retry');
+    assert.equal(await engine.transcribe('retry'), '\u4e2d\u6587 retry');
     assert.equal(children.length, 2);
     assert.equal(engine.isBusy(), false);
   });
@@ -343,7 +343,7 @@ test('voice rejects a blank transcript rather than returning an empty composer u
 test('voice keeps concurrent replies ordered across split UTF-8 frames', async t => {
   const {engine, children} = voiceFixture(t, 'healthy');
   assert.deepEqual(await Promise.all(['a','b','c'].map(name => engine.transcribe(name))),
-    ['中文 a', '中文 b', '中文 c']);
+    ['\u4e2d\u6587 a', '\u4e2d\u6587 b', '\u4e2d\u6587 c']);
   assert.equal(children.length, 1);
 });
 
@@ -354,5 +354,5 @@ test('voice cancellation closes the old child before retry', { timeout: 15000 },
   children[0].stderr.once('data', () => controller.abort());
   await assert.rejects(pending, /exited|abort/i);
   assert.ok(children[0].exitCode !== null || children[0].signalCode !== null);
-  assert.equal(await engine.transcribe('new'), '中文 new');
+  assert.equal(await engine.transcribe('new'), '\u4e2d\u6587 new');
 });

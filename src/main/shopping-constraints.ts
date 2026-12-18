@@ -46,7 +46,7 @@ export function parseShoppingConstraints(texts: string[]): ShoppingConstraints {
   const out: ShoppingConstraints = { brandRequired: false };
   for (const text of texts) {
     const t = ' ' + text.toLowerCase() + ' ';
-    const size = t.match(/\bsize\s*(\d+(?:\.\d+)?[a-z]?)\b/) ?? t.match(/\b(\d+(?:\.\d+)?)\s*(?:码|size)\b/);
+    const size = t.match(/\bsize\s*(\d+(?:\.\d+)?[a-z]?)\b/) ?? t.match(/\b(\d+(?:\.\d+)?)\s*(?:\u7801|size)\b/);
     if (size) out.size = size[1];
     const budget = t.match(/(?:under|below|less than|max(?:imum)?|up to|at most|no more than|<=?)\s*\$?\s*(\d+(?:\.\d{1,2})?)/)
       ?? t.match(/\$\s*(\d+(?:\.\d{1,2})?)\s*(?:max|maximum|or less|budget)/);

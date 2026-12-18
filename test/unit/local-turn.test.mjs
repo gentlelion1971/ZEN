@@ -8,7 +8,7 @@ const input={base:'http://localhost:11434',identity:{selectedModel:'mock',appVer
 const reply=decision=>Response.json({done:true,message:{content:JSON.stringify(decision)}});
 test('diagnostics to standalone math uses one call per turn and no child commands',async()=>{
   const before=processDiagnostics();
-  for(const text of ['proof 1+1=3','Inspect the last console events','proof 1+1=3','证明一加一等于三','Is this equality true? 1+1=3']){
+  for(const text of ['proof 1+1=3','Inspect the last console events','proof 1+1=3','\u8bc1\u660e\u4e00\u52a0\u4e00\u7b49\u4e8e\u4e09','Is this equality true? 1+1=3']){
     const diagnostics=text.startsWith('Inspect');
     const calls=[];
     const result=await localTurn({...input,text,fetcher:async(url,opts)=>{
@@ -30,7 +30,7 @@ test('image requests require explicit tool identity and current evidence',async(
     ['proof 1+1=3',{tool:'image_generate',instruction:'Draw a cat'},null],
     ['proof 1+1=3',{kind:'image',instruction:'proof 1+1=3'},null],
     ['Draw a cat',{tool:'image_generate',instruction:'Draw a cat'},'Draw a cat'],
-    ['画一只猫',{tool:'image_generate',instruction:'画一只猫'},'画一只猫'],
+    ['\u753b\u4e00\u53ea\u732b',{tool:'image_generate',instruction:'\u753b\u4e00\u53ea\u732b'},'\u753b\u4e00\u53ea\u732b'],
     ['Make it blue',{tool:'image_generate',instruction:'Make it blue'},'Make it blue'],
   ]) assert.equal(await imageToolRequest({...input,text,fetcher:async()=>reply(decision)},text==='Make it blue'),expected);
 });
@@ -59,7 +59,7 @@ test('ambiguous residency never triggers a second model load',async()=>{
 test('one local proposal binds pointer coordinates to this request or stops',async()=>{
   for (const [text,extra,valid] of [
     ['Move the cursor to 123, 212.',{},true],
-    ['移动鼠标到 123，212',{},true],
+    ['\u79fb\u52a8\u9f20\u6807\u5230 123，212',{},true],
     ['proof 1+1=3',{},false],
     ['Move to 123, 212',{x:124},false],
     ['Move to 123, 212',{request:'old'},false],
@@ -180,7 +180,7 @@ test('picture requests reach the scoped image gate and math stays local',async()
 });
 
 test('a scoped picture tool binds original words without asking the model to repeat them',async()=>{
-  for(const text of ['can you draw a cat','你能畫一隻貓嗎？']){
+  for(const text of ['can you draw a cat','\u4f60\u80fd\u756b\u4e00\u96bb\u8c93\u55ce？']){
     for(const [source,expected] of [['current-message',text],['previous-message',null]]){
       const actual=await imageToolRequest({...input,text,fetcher:async(url,opts)=>{
         assert.deepEqual(JSON.parse(opts.body).format.required,['tool','source']);
