@@ -53,7 +53,7 @@ export function createImageTools(deps: ImageToolDeps): ToolDefinition[] {
     {
       name: 'image_generate',
       description:
-        'Draw a picture from a text description with the local image model (Stable Diffusion, fully offline). Call it when the user asks you to draw, paint, sketch, generate or create a picture or image — never just describe the scene instead. The picture is saved to the ZEN Files folder and shown in the chat. Takes the description of the picture to draw.',
+        'Draw/generate a picture, image, photo, illustration or artwork (a cat, animal, portrait, landscape, realistic or cartoon) from a text description with the local image model (Stable Diffusion, fully offline). Call it when the user asks you to draw, paint, sketch, generate or create a picture or image — never claim you cannot draw and never just describe the scene instead; charts are only for data. The picture is saved to the ZEN Files folder and shown in the chat. Takes the description of the picture to draw.',
       parameters: {
         type: 'object',
         properties: {

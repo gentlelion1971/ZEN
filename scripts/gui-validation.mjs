@@ -68,6 +68,15 @@ const mock = http.createServer((req, res) => {
         else if (typeof p.latestRequest === 'string') text = p.latestRequest;
       } catch {}
       let content; let toolCalls;
+      // Inability-claim judge self-check: model judges its own draft.
+      if (msgs.some(m=>m.role==='system' && /finish-line checker/.test(m.content||''))) {
+        const draft = msgs.filter(m=>m.role==='user').slice(-1)[0]?.content || '';
+        const claim = /cannot|limited to|unable/i.test(draft);
+        const payload = { message: { role: 'assistant', content: JSON.stringify({ inabilityClaim: claim, safetyRefusal: false }) }, done: true };
+        if (parsed.stream) { res.writeHead(200, { 'Content-Type': 'application/x-ndjson' }); res.end(JSON.stringify(payload) + '\n'); }
+        else send(payload);
+        return;
+      }
       const toolResult = msgs.filter(m=>m.role==='tool').slice(-1)[0];
       if (!parsed.format && !/try all of them|demo of your skills/i.test(text) && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
         content = /chart/i.test(toolResult.content)
@@ -175,6 +184,25 @@ const mock = http.createServer((req, res) => {
         } else if (names.includes('zen_search_capabilities')) {
           toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'email accounts calendar event reminder' } } }]; content = '';
         } else content = 'Demo tools unavailable in mock.';
+      } else if (/draw a cat/i.test(text)) {
+        // Owner 2026-12-18: model denied drawing ("limited to charts",
+        // tools 0) while image_generate exists. Mock reproduces the
+        // denial first; the host capability-denial guard must send it
+        // back to search the registry, load image_generate and call it
+        // (mock image seam writes a PNG; no SD model in the VM).
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        const sysText = msgs.filter(m=>m.role==='system').map(m=>m.content).join(' ');
+        if (/picture was drawn|image_generate.*succeeded|\.png/i.test(toolResults) && /drawn|saved/i.test(toolResults))
+          content = 'Here is your cat picture, drawn with the local image model and shown in the chat.';
+        else if (names.includes('image_generate')) {
+          toolCalls = [{ function: { name: 'image_generate', arguments: { prompt: 'a cat' } } }]; content = '';
+        } else if (/claims inability|search\/use\/create/i.test(sysText) && names.includes('zen_search_capabilities')) {
+          toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'draw picture image cat' } } }]; content = '';
+        } else if (names.includes('zen_search_capabilities') && /matching capabilities|image_generate/i.test(toolResults)) {
+          toolCalls = [{ function: { name: 'zen_select_tools', arguments: { names: ['image_generate'] } } }]; content = '';
+        } else
+          content = 'I cannot draw a realistic cat, as my capabilities are limited to generating charts and simple diagrams.';
       } else if (/write a function/i.test(text)) {
         content = 'Coding specialist:\n\n```js\nfunction add(a, b) { return a + b; }\n```\n\nTested: add(2, 3) === 5.';
       } else if (/create an algebra tutor agent/i.test(text)) {
@@ -224,7 +252,7 @@ await new Promise((r) => mock.listen(mockPort, '127.0.0.1', r));
 // ---- Launch packaged app ----
 const logFd = fs.openSync(path.join(tmp, 'app.log'), 'w');
 const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x900x24', appPath, '--no-sandbox', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`],
-  { detached: true, stdio: ['ignore', logFd, logFd], env: { ...process.env, HOME: tmp, OLLAMA_HOST: `127.0.0.1:${mockPort}`, ZEN_PRICE_HISTORY_YAHOO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_ZIPPOPOTAM_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_GEO_BASE: `http://127.0.0.1:${mockPort}` } });
+  { detached: true, stdio: ['ignore', logFd, logFd], env: { ...process.env, HOME: tmp, OLLAMA_HOST: `127.0.0.1:${mockPort}`, ZEN_PRICE_HISTORY_YAHOO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_ZIPPOPOTAM_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_OPEN_METEO_GEO_BASE: `http://127.0.0.1:${mockPort}`, ZEN_IMAGE_GENERATION_MOCK: '1' } });
 let page = null;
 for (let i = 0; i < 40 && !page; i++) {
   try { const t = await (await fetch(`http://127.0.0.1:${debugPort}/json`)).json(); page = t.find((x) => x.type === 'page'); } catch {}
@@ -415,6 +443,18 @@ try {
   const agentOk = await waitFor('create-agent', async () => /user_algebra_tutor/.test(await bodyText()), 60000);
   await shot('07b-create-agent');
   check('self-created agent: algebra tutor specialist created via GUI chat', agentOk, (await bodyText()).slice(-300).replace(/\n/g, ' '));
+
+  // Draw a cat (owner 2026-12-18): denial corrected via registry
+  // search to a real image_generate call; picture shown in chat.
+  await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+    setter.call(t,'can you draw a cat'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+  await clickText('Send', true);
+  const catOk = await waitFor('draw-cat', async () => /cat picture|picture was drawn/i.test(await bodyText()), 90000);
+  await sleep(1000); await shot('07b-draw-cat');
+  const catText = await bodyText();
+  check('draw cat: denial corrected, image_generate called, picture shown (mock image seam)',
+    catOk && !/limited to generating charts/.test(catText.slice(catText.lastIndexOf('can you draw a cat'))),
+    catText.slice(catText.lastIndexOf('can you draw a cat')).slice(0, 300).replace(/\n/g, ' '));
 
   // Autoscroll (owner 2026-12-17): scroll up unpins + Latest button;
   // sending and selecting a chat land on the last message.

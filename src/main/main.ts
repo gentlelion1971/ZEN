@@ -219,7 +219,7 @@ import { normalizeNewItem, transition, logActivity, type TrackedStatus } from '.
 import { approveProfileProposal, buildPeopleContext, deleteProfile, listProfileProposals, listProfiles, rejectProfileProposal, writeProfile, type ProfileKind } from './people-profiles.js';
 import { parseProactiveConfig } from './proactive.js';
 import { createAvatarTools } from './tools/avatar.js';
-import { type ImageGenerationOutcome } from './tools/image.js';
+import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
 import {
@@ -778,6 +778,19 @@ function imageSetupStatusSnapshot(): {
  *  draws with the sidecar, and saves the PNG to ZEN Files. */
 async function requestImageGeneration(prompt: string, hooks:ImageDrawModelHooks, signal:AbortSignal): Promise<ImageGenerationOutcome> {
   signal.throwIfAborted();
+  // GUI validation seam (like the ZEN_*_BASE mock API overrides): the
+  // VM has no GPU/Stable Diffusion, so the harness sets this env to
+  // prove the draw-a-cat path end to end (registry -> image_generate
+  // -> file card) with a 1x1 PNG instead of a multi-GB setup. Never
+  // set in a user install.
+  if (process.env.ZEN_IMAGE_GENERATION_MOCK === '1') {
+    const outPath = imageOutputPath();
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64'));
+    return { ok: true, path: outPath, filename: path.basename(outPath), size: fs.statSync(outPath).size };
+  }
   if (imageSetupState === 'failed') {
     // A failed setup is not "still setting up": the caller prints the
     // real error. Retry in the background anyway, so fixing the cause
@@ -982,7 +995,16 @@ setPdfRenderer(async (paragraphs) => {
     win.destroy();
   }
 });
+// Per-turn image model hooks for the image_generate tool (set by the
+// turn handler; empty outside a turn).
+let activeImageHooks: ImageDrawModelHooks = {};
 const ALL_TOOLS: ToolDefinition[] = [
+  // image_generate MUST be in the registry pool (owner 2026-12-18:
+  // createImageTools existed but was never instantiated, so registry
+  // search could not surface it and the model denied drawing a cat).
+  ...createImageTools({
+    generateImage: (prompt) => requestImageGeneration(prompt, activeImageHooks, new AbortController().signal),
+  }),
   ...builtinTools,
   ...trackingTools,
   ...backgroundDataTools,
@@ -3108,6 +3130,7 @@ async function executeChatSend(
    *  draw unloads the chat model, loads the picture model, or finds
    *  it waiting — each step lands in the trace as it happens. */
   const imageModelHooks:ImageDrawModelHooks = {
+    // (assigned to activeImageHooks below for the image_generate tool)
     onModelsUnloaded: (names) => {
       for (const name of names) {
         recordModelEvent({
@@ -3138,6 +3161,7 @@ async function executeChatSend(
       });
     },
   };
+  activeImageHooks = imageModelHooks;
   // v0.2.35: a photo turn is served by the vision model first — the
   // description in this turn's context came from it. Record it here
   // (the description itself was produced by the renderer before the
@@ -4071,9 +4095,13 @@ async function executeChatSend(
       // only search/select/delegate, so the model can still discover and
       // load a capability (e.g. zen_create_agent) when the latest request
       // needs one instead of hitting an unknown-tool dead end.
-      tools: searchQuery || textFollowUp ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]:[...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t))).filter(t=>kind!=='web'||semantic.intent!=='question'||
-        ['web_lookup','web_search','web_compare_prices','web_current_page','weather_current','finance_history','finance_price_history','info_current_time','math_solve','math_evaluate','math_plot_data'].includes(t.name))
-        .filter(t=>t.name!=='image_generate'||kind==='image'||directLoop).filter(t=>!guiTools.includes(t)||kind==='computer'||kind==='web'||directLoop).filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)).filter(t=>!['computer_launch_app','computer_open','computer_mouse_move','computer_ui_invoke'].includes(t.name)||directLoop||((semantic.intent==='action'||semantic.intent==='correction')&&(kind==='computer'||kind==='web'))),
+      // Capability pool = permission-filtered registry ONLY. Planner
+      // kind/intent must never narrow it (owner 2026-12-18: kind!=image
+      // removed image_generate from the pool, so registry search could
+      // not surface it and the model denied drawing). The lazy catalog
+      // protects the prompt; permissions/confirmation guard execution.
+      tools: searchQuery || textFollowUp ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]:[...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t)))
+        .filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)),
       onToken: (token) => {
         if (checkAction) return;
         streamed += token;

@@ -164,8 +164,11 @@ test('direct honest answer after correction is accepted without a tool', async (
   const answer = await withFetch([
     { content: 'I typed the requested text successfully.' },
     { content: 'I cannot type into that editor because no window is selected. Which editor should I use?' },
+    // Inability-claim judge self-check: a clarifying question is not
+    // a capability claim, so the honest answer stands.
+    { content: '{"inabilityClaim":false,"safetyRefusal":false}' },
   ], calls, () => turn('Type the text sample into the test editor.'));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.match(answer, /cannot type/);
 });
 

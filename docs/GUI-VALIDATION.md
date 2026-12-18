@@ -107,3 +107,10 @@ again, asserting Demo complete with chart and no "exceeded the local
 context window" text; screenshot 07b-long-history-demo. Result: PASS
 within 34/35 overall (sole FAIL avatar big-GIF optimize under parallel
 contention, unrelated to this branch).
+
+## Draw-cat flow (2026-12-18, feature/fix-image-capability)
+Owner: "can you draw a cat" denied as charts-only, tools 0. Mock
+reproduces the denial; inability judge + evidence invariant must
+correct it into registry search and a real image_generate call, with
+the picture shown in chat (ZEN_IMAGE_GENERATION_MOCK writes a PNG;
+no Stable Diffusion in the VM). Screenshot 07b-draw-cat. Result: PASS within 36 PASS overall (sole FAIL avatar big-GIF optimize, gifenc/omggif packaging in this clone, pre-existing).
