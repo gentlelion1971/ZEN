@@ -35,6 +35,10 @@ export interface MessageRow {
   id: string;
   chatId: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
+  /** Typed artifact kind: only user-request / assistant-result persist. */
+  kind?: 'user-request' | 'assistant-result';
+  /** Original user request id this row serves (its own id for requests). */
+  requestId?: string;
   content: string;
   createdAt: string;
   /** Files sent with the message (photos, documents). Empty for old rows. */
@@ -156,7 +160,8 @@ export function initDb(dataDir: string, requireExisting=false): Database.Databas
     CREATE TABLE IF NOT EXISTS messages (
       id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, role TEXT NOT NULL,
       content TEXT NOT NULL, created_at TEXT NOT NULL,
-      attachments TEXT NOT NULL DEFAULT '[]'
+      attachments TEXT NOT NULL DEFAULT '[]',
+      kind TEXT, request_id TEXT
     );
     CREATE TABLE IF NOT EXISTS pending_submissions (
       chat_id TEXT PRIMARY KEY, message_id TEXT UNIQUE NOT NULL, phase TEXT NOT NULL
@@ -232,6 +237,18 @@ export function initDb(dataDir: string, requireExisting=false): Database.Databas
       PRIMARY KEY (channel, account_id, sender_id)
     );
   `);
+  // Migration: typed message model (2026-12-18). Existing rows derive
+  // kind/request_id from role/id at read time; new rows store them.
+  for (const column of ['kind TEXT', 'request_id TEXT']) {
+    try { db.exec(`ALTER TABLE messages ADD COLUMN ${column}`); } catch { /* present */ }
+  }
+  // Stored messages are immutable evidence of who said what: internal
+  // specialist/reminder prompts and assistant narration must never
+  // overwrite a user request (owner screenshot 2026-12-18). Attachment
+  // metadata may still be replaced after files are stored.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS messages_immutable
+    BEFORE UPDATE OF id, chat_id, role, content, kind, request_id ON messages
+    BEGIN SELECT RAISE(ABORT, 'messages are immutable'); END;`);
   // Migration: accounts created before v0.2.8 have no auth_kind column.
   // ALTER TABLE throws when the column already exists; that is expected.
   try {
@@ -497,6 +514,8 @@ function toMessageRow(r:Record<string,unknown>):MessageRow {
     id: r.id as string,
     chatId: r.chat_id as string,
     role: r.role as 'user' | 'assistant' | 'system' | 'tool',
+    kind: (r.kind as MessageRow['kind']) ?? (r.role==='user' ? 'user-request' : r.role==='assistant' ? 'assistant-result' : undefined),
+    requestId: (r.request_id as string) ?? (r.role==='user' ? r.id as string : undefined),
     content: r.content as string,
     createdAt: r.created_at as string,
     attachments: parseMessageAttachments(r.attachments),
@@ -548,13 +567,13 @@ export function commitSubmission(chatId:string,content:string,prepare:(id:string
   const createdAt=nowIso();
   const db=getDb();
   db.transaction(()=>{
-    const row=db.prepare("INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, 'user', ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)")
-      .run(id,chatId,content,createdAt,JSON.stringify(attachments),chatId);
+    const row=db.prepare("INSERT INTO messages (id, chat_id, role, content, created_at, attachments, kind, request_id) SELECT ?, ?, 'user', ?, ?, ?, 'user-request', ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)")
+      .run(id,chatId,content,createdAt,JSON.stringify(attachments),id,chatId);
     if(row.changes!==1)throw Error('Chat is no longer available.');
     db.prepare("INSERT INTO pending_submissions(chat_id,message_id,phase) VALUES (?,?,'queued')").run(chatId,id);
     touchChat(chatId);
   })();
-  return {id,chatId,role:'user',content,createdAt,attachments};
+  return {id,chatId,role:'user',kind:'user-request',requestId:id,content,createdAt,attachments};
 }
 
 export function stopQueuedSubmission(chatId:string,id:string){
@@ -603,11 +622,16 @@ export function addMessage(
 ): MessageRow {
   const id = newId();
   const now = nowIso();
+  // Only renderable typed artifacts persist. Internal instructions,
+  // specialist tasks and tool receipts never become chat bubbles.
+  if (role !== 'user' && role !== 'assistant')
+    throw Error('Internal artifacts must not be stored as chat messages.');
+  const kind = role === 'user' ? 'user-request' as const : 'assistant-result' as const;
   getDb()
-    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)')
-    .run(id, chatId, role, content, now, JSON.stringify(attachments),chatId);
+    .prepare('INSERT INTO messages (id, chat_id, role, content, created_at, attachments, kind, request_id) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id=?)')
+    .run(id, chatId, role, content, now, JSON.stringify(attachments), kind, role === 'user' ? id : null, chatId);
   touchChat(chatId);
-  return { id, chatId, role, content, createdAt: now, attachments };
+  return { id, chatId, role, kind, requestId: role === 'user' ? id : undefined, content, createdAt: now, attachments };
 }
 
 /** Replace a message's attachments (used after its files are stored). */

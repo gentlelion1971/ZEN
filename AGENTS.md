@@ -200,3 +200,14 @@ Low-risk reversible local actions execute autonomously without confirmation: rem
 ## Owner principle: the agent makes its own tools (2026-12-17)
 
 When a capability is missing, ZEN does not wait for a developer to build the tool: the agent authors it itself (`zen_create_tool`), the host static-scans it (no credentials/process/filesystem, declared network hosts only), runs its fixture tests in a sandbox, registers it into the capability pool with provenance and versioning under `<dataDir>/user-tools/`, and uses it in the same task (`zen_run_user_tool`). Low-risk read-only/data tools are autonomous with no user confirmation (minimize human involvement); write/external/delete/send/money and Python tools need user approval (`zen_approve_user_tool`). Failed scan/tests return feedback and the agent iterates; only after self-creation truly cannot work does it escalate honestly or propose download/install. Background data tools (weather, stock) fetch in the background and plot/answer in chat - no browser unless the user asks or the API path fails with explanation.
+
+## Owner design directive: typed artifacts, fix families not instances (2026-12-18)
+
+Do not fix a single symptom with a hard-coded rule. Revise the data structure
+and workflow at the higher level so the whole family of issues cannot recur,
+complying with project requirements. Turn artifacts are typed
+(docs/TYPED-MESSAGE-MODEL.md): immutable UserRequest, InternalInstruction,
+SpecialistTask, ToolReceipt and AssistantResult are distinct types with
+provenance; only a UserRequest may take the provider user role or render as a
+user bubble; the original request id threads through puzzle, demo and
+delegation; persistence/UI render only correct types; invariants are tested.

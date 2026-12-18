@@ -321,6 +321,13 @@ try {
   check('demo: executed real tools, chart rendered, evidence ledger, no raw JSON dump',
     demoOk && demoChart && /weather_current: succeeded/.test(demoText) && !/\{"id":|imap\./.test(demoText),
     demoText.slice(demoText.lastIndexOf('Demo complete')).slice(0, 300).replace(/\n/g, ' '));
+  // Typed message model (owner 2026-12-18): the user bubble keeps the
+  // verbatim original request; specialist narration never renders as You.
+  const userBubbles = await ev(`[...document.querySelectorAll('.msg.user')].map((el) => el.innerText)`);
+  check('demo: user bubble is the original request, narration is not a user message',
+    userBubbles.some((t) => t.includes('show me a demo of your skills one by one')) &&
+    !userBubbles.some((t) => /drawing specialist mode/.test(t)),
+    JSON.stringify(userBubbles).slice(0, 300));
   // PM orchestrator puzzle demo: decompose, ping-pong, deliver aligned.
   await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
     setter.call(t,'run a demo of email, calendar and reminders'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);

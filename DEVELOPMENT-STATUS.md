@@ -704,3 +704,23 @@ auto-optimize, demo/puzzle, autoscroll, current-chat export, SOUL editor,
 phone remote, no renderer console errors. Real Windows/qwen retest pending:
 boy-shoes shopping (provider rotation / direct retailer), long-history demo,
 math+graph preservation.
+
+## Typed message/task model — request override family fix (2026-12-18)
+Owner screenshot: demo request appeared replaced by assistant specialist
+narration in a user bubble; owner directive: fix the family at the data
+structure/workflow level, no single-problem hard-coded rule. Implemented
+src/main/typed-messages.ts: UserRequest (immutable/frozen), InternalInstruction,
+SpecialistTaskArtifact, ToolReceipt, AssistantResult as distinct discriminated
+types with provenance (original requestId threaded through puzzle board, demo,
+delegation); toModelMessage is the single provider-role mapping (only
+UserRequest -> user); assertTurnInvariants before delivery. Persistence stores
+only renderable kinds with kind+request_id columns, addMessage rejects internal
+roles, SQLite trigger makes stored messages immutable; UI renders user bubble
+only for kind user-request. Audit of similar leaks in docs/TYPED-MESSAGE-MODEL.md.
+Evidence (Linux fixture, mock model, not Windows acceptance): build pass;
+request-override + demo-mode + specialist-agents + chat-search 24/24; packaged
+GUI 36/37 incl. new check "user bubble is the original request, narration is
+not a user message" PASS; sole FAIL 4.6 MB GIF auto-optimize timeout in this
+clone (gifenc/omggif missing from stale node_modules, dist warning) - rerun
+serially at integration after dependency install. Real Windows/qwen retest:
+demo one by one, user bubble must stay the verbatim request.
