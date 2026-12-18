@@ -1,5 +1,20 @@
 # ZEN development checkpoint
 
+## Owner screenshot fixes — 2026-12-18 (feature/owner-screenshot-fixes, base develop 8414bd8)
+
+Self-tool creation autonomous at any declared risk (logged + inspectable
+via zen_list_user_tools; execution gated by risk); confirmation dialogs
+plain-language, no raw code/params/secrets. Broad skill demo detected in
+any word order so host-seeded puzzle pieces always board the demo;
+board delivery replaces raw evidence ledger; internal guidance, email
+addresses and legacy folder brand scrubbed from demo output; markdown
+heading/sentence concatenation repaired. Browser page-step failure in
+multi-part/demo ping-pongs an alternative instead of ending the turn;
+web_current_page argument shape normalized (authority = host-bound
+chat/session/permissions); idle no-task browser bar hidden. Legacy
+output folder migrates in place to ZEN Files. Email account listing
+returns id + non-address label only.
+
 ## P0 integrated candidate — 2026-12-18 (feature/p0-integrated)
 
 Cherry-picked onto lane B durable blackboard 7357e14 (base 4f3e527):

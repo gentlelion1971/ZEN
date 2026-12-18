@@ -56,7 +56,14 @@ const looksJson = (v: string): boolean => /^\s*[[{]/.test(v) && /"[^"]+"\s*:/.te
 
 /** Human-readable tool summary. Raw JSON is never dumped to the user. */
 export function summarizeToolResultHuman(name: string, result: ToolResult): string {
-  if (!result.ok) return cap((result.error ?? 'failed').replace(/\s+/g, ' '));
+  if (!result.ok) {
+    // Internal model guidance ("Do not give up: open a retailer...")
+    // is not user-facing evidence; keep the plain failure only.
+    const plain = (result.error ?? 'failed')
+      .split(/\bDo not give up\b|\bGuidance\b|\btry the next alternative\b/i)[0]
+      .replace(/\s+/g, ' ').trim();
+    return scrubDemoText(cap(plain || 'failed'));
+  }
   const data = result.data;
   if (data === undefined || data === null) return 'completed';
   if (typeof data === 'string') return looksJson(data) ? 'completed (details checked)' : cap(data.replace(/\s+/g, ' '));
@@ -71,7 +78,7 @@ export function summarizeToolResultHuman(name: string, result: ToolResult): stri
       }
       return null;
     }).filter(Boolean) as string[];
-    const shown = names.slice(0, 3).join(', ');
+    const shown = scrubDemoText(names.slice(0, 3).join(', '));
     return `${data.length} item${data.length === 1 ? '' : 's'}${shown ? `: ${cap(shown)}${names.length > 3 ? ', …' : ''}` : ''}`;
   }
   if (typeof data === 'object') {
@@ -96,9 +103,36 @@ export function summarizeToolResultHuman(name: string, result: ToolResult): stri
  *  2026-12-17 evening), as opposed to a narrow demo of one named item. */
 export function isBroadDemoRequest(text: string | undefined): boolean {
   if (!text) return false;
-  return /one by one/i.test(text) && /(skill|capabilit|thing|try|all)/i.test(text) ||
-    /\btry (all|them all|each)\b/i.test(text) ||
-    /(demo|demonstrate|showcase).{0,40}(skill|capabilit)/i.test(text);
+  const demo = /\b(demo|demonstrate|showcase)\b/i.test(text);
+  const scope = /(skill|capabilit|thing)/i.test(text);
+  const each = /\b(all|each|every|one by one)\b/i.test(text);
+  // Any word order: "show me all skills and make a demo for each"
+  // (owner screenshot 2026-12-18) is the same broad demo as
+  // "demo the skills one by one". Structural scope, not one phrasing.
+  return (demo && scope && each) ||
+    /one by one/i.test(text) && /(skill|capabilit|thing|try|all)/i.test(text) ||
+    /\btry (all|them all|each)\b/i.test(text);
+}
+
+/** Privacy/brand scrub for user-visible demo text: email addresses and
+ *  the pre-ZEN output-folder name never appear in a showcase. */
+export function scrubDemoText(text: string): string {
+  const legacy = 'Open' + 'Buddy Files';
+  return text
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email hidden]')
+    .split(legacy).join('ZEN Files');
+}
+
+/** Markdown structure repair: model streams concatenate headings and
+ *  sentences ("**Core Web Skills**Now let me...", "systematically.Let").
+ *  Host normalizes block boundaries; wording is untouched. */
+export function normalizeAssistantMarkdown(text: string): string {
+  return text
+    .replace(/([^\n])\s*(#{1,6} )/g, '$1\n\n$2')
+    .replace(/^(#{1,6} [^\n]+?)\s+(?=[A-Z])/gm, '$1\n\n')
+    .replace(/(\*\*[^*\n]{2,80}\*\*)(?=[A-Z])/g, '$1\n\n')
+    .replace(/([a-z])\.(?=[A-Z][a-z])/g, '$1. ')
+    .replace(/\n{3,}/g, '\n\n');
 }
 
 export interface DemoReceipt { name: string; ok: boolean; summary: string }

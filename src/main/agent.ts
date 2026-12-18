@@ -7,7 +7,7 @@ import {CAPABILITY_DENIAL_GUIDANCE,INABILITY_JUDGE_SYSTEM,inabilityEvidenceProbl
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {assistantResult,assertTurnInvariants,internalInstruction,requestAnchor,specialistTaskArtifact,toModelMessage,toolReceipt,userRequest,type TurnArtifact} from './typed-messages.js';
-import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,DEMO_PIECES,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
+import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,DEMO_PIECES,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,normalizeAssistantMarkdown,scrubDemoText,summarizeToolResultHuman} from './demo-mode.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
 // loops until the model answers with plain text.
@@ -194,18 +194,44 @@ function toOllamaTools(tools: ToolDefinition[]): OllamaToolDef[] {
   }));
 }
 
+const PLAIN_ACTION: Record<string, string> = {
+  email_send: 'Send an email', calendar_delete: 'Delete a calendar event',
+  computer_shell: 'Run a command on this computer',
+  zen_approve_user_tool: 'Allow a self-created tool to run',
+  file_delete: 'Delete a file', web_submit_form: 'Submit a web form',
+  scheduled_job_cancel: 'Cancel a scheduled job',
+};
+
+/** Plain-language confirmation summary (owner 2026-12-18): the dialog
+ *  states what will happen in ordinary words. Raw code, parameter
+ *  schemas, test cases and secret-shaped values never appear; only
+ *  short, safe identifiers (a name, a title, a recipient count). */
 function summarizeToolCall(name: string, args: Record<string, unknown>): string {
   if(name==='zen_prepare_model')return `Download the local AI model ${String(args.model)}? This can use several gigabytes of storage and internet data.`;
   if(name==='zen_prepare_voice')return 'Install local speech recognition and speech output? This may download several gigabytes.';
   if(name==='zen_prepare_ocr')return 'Download local text-recognition language files?';
   if(name==='zen_setting')return `Change the protected ZEN setting ${String(args.key)}?`;
+  const action = PLAIN_ACTION[name] ?? name.replace(/_/g, ' ');
+  const safe: string[] = [];
+  for (const key of ['name', 'title', 'label']) {
+    const v = args[key];
+    if (typeof v === 'string' && v && v.length <= 80 && !/[{}<>]/.test(v)) safe.push(v);
+  }
+  if (name === 'zen_approve_user_tool' && safe.length)
+    return `Allow the self-created tool "${safe[0]}" to run at its declared risk? It was created and logged earlier; you can inspect or disable it any time.`;
+  return safe.length ? `${action}: ${safe.join(' — ')}?` : `${action}?`;
+}
 
-  const short = (v: unknown): string => {
-    const s = typeof v === 'string' ? v : JSON.stringify(v);
-    return s.length > 120 ? `${s.slice(0, 120)}…` : s;
-  };
-  const parts = Object.entries(args).map(([k, v]) => `${k}: ${short(v)}`);
-  return `${name} (${parts.join(', ')})`;
+/** Confirmation details with code-shaped fields removed entirely. */
+function confirmationDetails(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (/code|script|parameters|testCases|body|content|password|secret|token/i.test(k)) continue;
+    if (typeof v === 'string' && v.length > 200) continue;
+    if (v && typeof v === 'object') continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 /** Run one agent turn. Returns the final assistant text. */
@@ -973,7 +999,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             toolName: def.name,
             summary: redactSecrets(summarizeToolCall(def.name, decision.redactedArgs)).text,
-            details: decision.redactedArgs,
+            details: confirmationDetails(decision.redactedArgs),
           });
           opts.signal?.throwIfAborted();
           if (!approved) {
@@ -1012,7 +1038,19 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               // honestly. Identical retries stay blocked above.
               iterationRetries++;
               opts.onProgress?.('Browser step needs a different next action. Continuing iteration.');
-            }else if(!result.ok)return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
+            }else if(!result.ok){
+              // A failed page step inside a multi-part/demo task is an
+              // incorrect piece, not the end of the turn (owner demo
+              // 2026-12-18): release the reader and ping-pong an
+              // alternative route for the remaining pieces.
+              if(demoMode||puzzle.pieces.length){
+                reader=undefined;readingPage=false;
+                reminder='The browser page step failed ('+(result.error??'unverified')+'). That piece is incorrect, not finished: use an alternative route now (background web_search/web_lookup, a different tool, or the next piece), and keep going with the remaining pieces. Board:\n'+puzzle.progressBoard();
+                opts.onProgress?.('Browser piece failed. Continuing with an alternative route.');
+                return {kind:'continue'};
+              }
+              return {kind:'completed',value:'I could not verify the requested page. No further actions ran.'};
+            }
             else{
             if(verifiedOpen||!readingPage)reader=def.name==='web_current_page'?def:opts.pageReader?.();
             readingPage=true;
@@ -1046,9 +1084,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   for (const block of chartBlocks) {
     if (!finalText.includes(block)) finalText = `${finalText.trim()}\n\n${block}`;
   }
-  if (demoMode && partialResults.length && !finalText.includes('Demo evidence:')) {
+  // Board delivery already numbers pieces with evidence; the raw
+  // ledger is only for board-less demos and never dumps internal
+  // guidance or addresses (summaries are scrubbed at the source).
+  if (demoMode && !puzzle.pieces.length && partialResults.length && !finalText.includes('Demo evidence:')) {
     finalText += '\n\nDemo evidence:\n' + demoEvidence(partialResults).ledger;
   }
+  finalText = normalizeAssistantMarkdown(finalText);
+  if (demoMode) finalText = scrubDemoText(finalText);
   if (demoMode && demoCleanups.length) {
     const cleaned: string[] = [];
     for (const cleanup of demoCleanups) {

@@ -545,17 +545,27 @@ export function currentPageTool(chat:string,id:string,recentUserText=''):ToolDef
       checklist:{type:'array',items:{type:'object',properties:{item:{type:'string'},status:{enum:['pending','met','unmet','unknown']},evidence:{type:'string'}},required:['item','status'],additionalProperties:false}},
       claim:{type:'string',maxLength:300},evidence:{type:'string',maxLength:300}},additionalProperties:false},
     requiresConfirmation:false,
-    handler:async(args,ctx)=>{
-      const action=args.action??'read';
-      const keys=Object.keys(args);
-      if(typeof action!=='string'||(!actions.includes(action)&&!legacy.includes(action))||
-         (['inspect','open','open_listing'].includes(action)?typeof args.ref!=='string'||!args.ref:args.ref!==undefined)||
-         (action==='search'?typeof args.query!=='string'||!ctx.browserRequest:
-          action==='refine'?(args.query!==undefined&&(typeof args.query!=='string'||!ctx.browserRequest)):args.query!==undefined)||
-         (action==='compare_first'?(args.count!==undefined&&(!Number.isInteger(args.count)||(args.count as number)<2||(args.count as number)>5)):args.count!==undefined)||
-         (action==='record'?(args.checklist===undefined&&args.claim===undefined):(args.checklist!==undefined||args.claim!==undefined||args.evidence!==undefined))||
-         ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx)||keys.some(k=>!['action','ref','query','count','checklist','claim','evidence'].includes(k)))
-        return {ok:false,error:'This turn cannot access the requested browser action.'};
+    handler:async(rawArgs,ctx)=>{
+      // Authority is the host-bound chat/session/permissions, never
+      // argument shape: a small model adding an irrelevant key (url,
+      // ref on read, query on back) must not lose the page it just
+      // opened (owner demo 2026-12-18). Strip to the action's fields.
+      const action=typeof rawArgs.action==='string'?rawArgs.action:'read';
+      const args:Record<string,unknown>={action};
+      if(['inspect','open','open_listing'].includes(action)&&typeof rawArgs.ref==='string')args.ref=rawArgs.ref;
+      if((action==='search'||action==='refine')&&typeof rawArgs.query==='string')args.query=rawArgs.query;
+      if(action==='compare_first'&&Number.isInteger(rawArgs.count))args.count=rawArgs.count;
+      if(action==='record'){args.checklist=rawArgs.checklist;args.claim=rawArgs.claim;args.evidence=rawArgs.evidence;}
+      if(!actions.includes(action)&&!legacy.includes(action))
+        return {ok:false,error:`Unknown browser action "${action}". Use one of: ${actions.join(', ')}.`};
+      if(['inspect','open','open_listing'].includes(action)&&!args.ref)
+        return {ok:false,error:'That browser action needs a ref from the latest page read. Call action read first for fresh refs.'};
+      if(action==='search'&&(!args.query||!ctx.browserRequest))
+        return {ok:false,error:'Browser search needs a public query formulated from the user goal.'};
+      if(action==='record'&&args.checklist===undefined&&args.claim===undefined)
+        return {ok:false,error:'Record needs a claim with a verbatim evidence quote, or a checklist.'};
+      if(ctx.browserChat!==chat||ctx.projectId!==null||gateBrowse(ctx)||gateBrowser(ctx))
+        return {ok:false,error:'Browser access is not authorized for this chat or project. Use background web_search/web_lookup instead.'};
       try{
         if(ctx.browserRequest)BrowserSession.validateContinuation(chat,id,ctx.browserRequest);
         const task=browserTask(chat,ctx.browserRequest??'');

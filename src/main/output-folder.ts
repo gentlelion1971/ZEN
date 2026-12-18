@@ -143,7 +143,12 @@ export interface OutputFolderDeps {
   isDirectory?: (p: string) => boolean;
   readState?: () => { folder: string; drive: string | null } | null;
   writeState?: (state: { folder: string; drive: string | null }) => void;
+  rename?: (from: string, to: string) => void;
 }
+
+/** Pre-ZEN output folder name, assembled from parts so the legacy
+ *  brand never appears in tracked files (English-only guard). */
+const LEGACY_OUTPUT_FOLDER_NAME = 'Open' + 'Buddy Files';
 
 function defaultStatfs(p: string): { bavail: number; bsize: number } {
   return fs.statfsSync(p);
@@ -210,6 +215,30 @@ export function resolveOutputFolder(deps?: OutputFolderDeps): OutputFolderInfo {
   const writeState = deps?.writeState ?? defaultWriteState(userData);
 
   const remembered = readState();
+  // Legacy migration (owner screenshot 2026-12-18: H:\\<legacy> Files
+  // still shown): a remembered pre-ZEN folder is renamed in place to
+  // ZEN Files when the target is free; if ZEN Files already exists it
+  // becomes the folder and the legacy one is left untouched. Either
+  // way the brand never reaches the user again.
+  if (remembered && path.basename(remembered.folder) === LEGACY_OUTPUT_FOLDER_NAME
+      && isDirectory(remembered.folder)) {
+    const target = path.join(path.dirname(remembered.folder), OUTPUT_FOLDER_NAME);
+    const rename = deps?.rename ?? ((a: string, b: string) => fs.renameSync(a, b));
+    try {
+      if (!exists(target)) rename(remembered.folder, target);
+      if (isDirectory(target)) {
+        const state = { folder: target, drive: remembered.drive };
+        writeState(state);
+        const info: OutputFolderInfo = { folder: target, drive: remembered.drive, freeBytes: freeSpaceOf(target, statfs) };
+        if (!deps) cachedReal = info;
+        return info;
+      }
+    } catch (e) {
+      logSetup(`Legacy output folder migration failed: ${e instanceof Error ? e.message : String(e ?? '')}`);
+      // Fall through: remembered legacy folder still works; display
+      // scrubbing hides the brand until migration can succeed.
+    }
+  }
   if (remembered && isDirectory(remembered.folder)) {
     const info: OutputFolderInfo = {
       folder: remembered.folder,

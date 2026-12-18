@@ -148,8 +148,15 @@ export function redactValue(value: unknown, depth = 0): { value: unknown; findin
 // ---- Risk classification ----
 
 const CRITICAL_TOOLS = new Set([
-  'computer_shell', 'zen_create_tool', 'zen_approve_user_tool',
+  'computer_shell',
 ]);
+// Tool/agent CREATION is autonomous (owner 2026-12-18): creating a
+// self-tool only writes a scanned, fixture-tested, provenance-logged
+// record the user can inspect later (zen_list_user_tools). It executes
+// nothing. Execution stays gated by the created tool's declared risk
+// (pendingApproval + per-call confirmation), so creation itself never
+// prompts - at any declared risk.
+const CREATION_TOOLS = new Set(['zen_create_tool', 'zen_create_agent']);
 const MONEY_RE = /(pay|purchase|checkout|order_place|buy_|_buy|transfer_money|payment)/;
 const DELETE_RE = /(delete|remove|trash|erase|wipe|destroy|purge|cancel_booking)/;
 const SEND_RE = /(send|submit|post_message|reply|forward)/;
@@ -170,7 +177,13 @@ export function assessToolRisk(
   let effect: EffectKind = 'unknown';
   let score = 40;
   let reversible = false;
-  if (CRITICAL_TOOLS.has(name) || /\bshell\b|_shell$/.test(name)) {
+  if (CREATION_TOOLS.has(name)) {
+    effect = 'write-local'; score = 20; reversible = true;
+    reasons.push('creates a logged, inspectable capability record; execution is gated separately by declared risk');
+  } else if (name === 'zen_approve_user_tool') {
+    effect = 'execute'; score = 80;
+    reasons.push('approves a self-created tool for execution at its declared risk');
+  } else if (CRITICAL_TOOLS.has(name) || /\bshell\b|_shell$/.test(name)) {
     effect = 'execute'; score = 95; reasons.push('arbitrary local execution');
   } else if (MONEY_RE.test(name)) {
     effect = 'money'; score = 95; reasons.push('money movement is irreversible');
@@ -192,7 +205,7 @@ export function assessToolRisk(
   } else {
     reasons.push('unclassified tool; treated as medium risk');
   }
-  if (opts.requiresConfirmation && score < 70) {
+  if (opts.requiresConfirmation && score < 70 && !CREATION_TOOLS.has(name)) {
     score = 70;
     reasons.push('tool declares requiresConfirmation');
   }
@@ -301,7 +314,7 @@ export function evaluateToolPermission(req: PermissionRequest): PermissionDecisi
     }
   }
   stages.push('declared-floor');
-  if (req.requiresConfirmation && toolState !== 'allow') {
+  if (req.requiresConfirmation && toolState !== 'allow' && !CREATION_TOOLS.has(req.toolName.toLowerCase())) {
     // Never weaken the tool's own declared confirmation requirement.
     if (STRENGTH_ORDER.indexOf(confirmation) < STRENGTH_ORDER.indexOf('confirm')) {
       confirmation = 'confirm';
