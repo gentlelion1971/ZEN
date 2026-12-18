@@ -99,12 +99,14 @@ export function parsePuzzleUpdates(args: Record<string, unknown>):
 
 export class PuzzleBoard {
   readonly request: string;
+  /** Immutable original request id threaded through every piece. */
+  readonly requestId: string;
   pieces: PuzzlePiece[] = [];
   /** Completed check-and-retry rounds after a draft finish. */
   pingPongRounds = 0;
   private sequence = 0;
 
-  constructor(request: string) { this.request = request; }
+  constructor(request: string, requestId = '') { this.request = request; this.requestId = requestId; }
 
   /** (Re)decompose. Replanning keeps receipts of pieces whose title is
    *  unchanged, so a PM replan never erases evidence already gathered. */

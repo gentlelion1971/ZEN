@@ -831,6 +831,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         id: optimisticId,
         chatId: id!,
         role: 'user',
+        kind: 'user-request',
+        requestId: submissionId,
         content: displayText,
         createdAt: new Date().toISOString(),
         attachments: pending.map(toMessageAttachment),
@@ -1590,7 +1592,7 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
             look something up, or draft a reply. Outward actions always ask for approval first.
           </div>
         )}
-        {messages.map((m) => (
+        {messages.filter((m) => (m.kind ?? (m.role === 'user' ? 'user-request' : 'assistant-result')) === (m.role === 'user' ? 'user-request' : 'assistant-result')).map((m) => (
           <div
             key={m.id}
             id={`msg-${m.id}`}

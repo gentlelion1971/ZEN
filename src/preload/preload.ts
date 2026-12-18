@@ -26,6 +26,9 @@ export interface ChatMessage {
   id: string;
   chatId: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
+  /** Typed artifact kind; only user-request renders as a user bubble. */
+  kind?: 'user-request' | 'assistant-result';
+  requestId?: string;
   content: string;
   createdAt: string;
   attachments?: MessageAttachment[];

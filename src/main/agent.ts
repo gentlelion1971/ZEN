@@ -5,6 +5,7 @@ import {parsePuzzlePlan,parsePuzzleUpdates,PuzzleBoard,puzzleGuidance} from './o
 import {SHOPPING_PERSISTENCE_GUIDANCE,shoppingGiveUpProblem} from './shopping-persistence.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
+import {assistantResult,assertTurnInvariants,internalInstruction,requestAnchor,specialistTaskArtifact,toModelMessage,toolReceipt,userRequest,type TurnArtifact} from './typed-messages.js';
 import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
@@ -240,7 +241,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let specialistTask:SpecialistTask|undefined;
   // PM puzzle board: piece state from host receipts, alignment checked
   // before delivery (owner orchestrator design 2026-12-17).
-  const puzzle=new PuzzleBoard(opts.currentRequest??'');
+  // Typed turn model: one immutable UserRequest; internal instructions,
+  // specialist tasks, receipts and the result are distinct artifacts
+  // with provenance, never interchangeable message bags.
+  const request=userRequest(opts.requestId??'request',opts.currentRequest??'');
+  const artifacts:TurnArtifact[]=[request];
+  const puzzle=new PuzzleBoard(request.text,request.id);
   let puzzlePlanSteps=0;
   let delegations=0;
   let toolsUnsupported = false;
@@ -292,6 +298,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     try{result=await def.handler(args,ctx);}
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
     partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(def.name,result) });
+    artifacts.push(toolReceipt(request,def.name,result.ok,summarizeResult(def.name,result)));
     if(puzzle.pieces.length){puzzle.recordReceipt(def.name,result.ok,summarizeResult(def.name,result));
       opts.onProgress?.(puzzle.progressLine());}
     const chartBlock=(result.data as {chartMarkdown?:unknown}|undefined)?.chartMarkdown;
@@ -402,7 +409,19 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       // Reminder goes after the static system head (just before the latest
       // user message), never prepended: a variable first message would
       // invalidate the whole prefix cache on every correction step.
-      const input=reminder?[...opts.messages.slice(0,-1),{role:'system' as const,content:reminder},...opts.messages.slice(-1)]:opts.messages;
+      // Original-request anchor (owner screenshot 2026-12-18: demo request
+      // appeared replaced by assistant specialist narration as if it were
+      // the user request): internal specialist/puzzle/reminder text is
+      // system context only, assistant narration is assistant output only,
+      // and neither may rewrite or replace the immutable user request.
+      const internalArtifacts=[
+        ...(request.text.trim()?[requestAnchor(request)]:[]),
+        ...(reminder?[internalInstruction(request,reminder,'correction')]:[]),
+      ];
+      artifacts.push(...internalArtifacts);
+      const input=internalArtifacts.length
+        ?[...opts.messages.slice(0,-1),...internalArtifacts.map(toModelMessage),...opts.messages.slice(-1)]
+        :opts.messages;
       reminder=undefined;
       // Compaction, never a terminal context stop (owner long-history
       // demo): history/tool results shrink, board state is preserved,
@@ -679,6 +698,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           const resolved=catalog.delegate(delegationCall.function.arguments??{});
           if(resolved){
             specialistTask=resolved.task;
+            artifacts.push(specialistTaskArtifact(request,resolved.profile.id,resolved.task.goal,resolved.prompt));
             reminder=resolved.prompt;
             opts.onProgress?.(`Delegated to the ${resolved.profile.title}. No action ran in this step.`);
           }else{
@@ -891,5 +911,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     if (cleaned.length)
       finalText += `\n\nDemo cleanup: removed the demo item${cleaned.length === 1 ? '' : 's'} I created (${cleaned.join(', ')}), so nothing demo-only is left on your calendar or reminders.`;
   }
+  artifacts.push(assistantResult(request,finalText));
+  assertTurnInvariants(artifacts,request);
   return finalText;
 }
