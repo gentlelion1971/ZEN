@@ -765,3 +765,34 @@ agent-loop-mode+capability-denial+request-override 27/27.
 Integrated candidate verified serially: build pass, full unit
 1242/1242, packaged GUI 38/38 (draw-cat denial corrected to
 image_generate, typed user bubble intact, 4.6MB GIF auto-optimize).
+
+
+## Electron processes during/after installation (2026-12-18, feature/fix-electron-shutdown)
+Owner: 4 Electron processes during installation after stopping ZEN;
+clarified they started during/after installation, before he launched ZEN.
+Audit found three orderings: (1) closing the window hides to tray
+(main/renderer/GPU/utility family stays resident, no notice); (2) Windows
+installer deferred the shutdown request until after staging/build/model
+setup, so a tray-hidden family lingered through installation; (3) the
+installer auto-launched a detached full ZEN at the end
+(`electron.exe <dest>`, parent install-manager) and NSIS
+runAfterFinish launched packaged ZEN - the resident family before any
+user launch. Probes (Electron-as-Node version/SQLite, acceptance tests)
+are single-process and exit before commit; Ollama serve is resident by
+design and never killed.
+Fix family (docs/SHUTDOWN-AND-INSTALL.md): bounded named shutdown drain
+(src/main/shutdown.ts, 10 s deadline, hung adapter logged by name, quit
+proceeds); browser/remote close awaited to real exit; one-time tray-hide
+notification naming Quit ZEN; installer preflight stops installed ZEN
+before staging on every platform and re-checks before commit; exact
+process identity for source electron.exe and packaged ZEN.exe;
+force-close includes owned descendants, Ollama subtree excluded;
+post-install launch is explicit opt-in only (--launch / -Launch,
+NSIS runAfterFinish false) with final verification that no ZEN
+processes remain resident.
+Evidence (Linux fixture, mock model, not Windows acceptance): build pass;
+shutdown unit 3/3; focused shutdown+phone-remote+scheduled-jobs 21/21;
+maintenance 73/73; packaged GUI 39/39 incl. graceful window-close quit
+exiting the whole Electron process group. Physical Windows retest:
+install with tray-hidden ZEN, confirm processes gone before staging and
+none resident after completion until shortcut launch.

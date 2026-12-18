@@ -552,3 +552,21 @@ test('isolated install, three upgrades, interruption, rollback and simulated uni
   assert.deepEqual(fs.readdirSync(dest),['data-location.json']);
  });
 });
+
+import {windowsZenExecutablePaths} from '../../scripts/install-manager.mjs';
+test('installed process identity covers source electron.exe and packaged ZEN.exe exactly',()=>{
+ const dest=path.join('D:','ZEN');
+ assert.deepEqual(windowsZenExecutablePaths(dest),[
+  path.join(dest,'node_modules','electron','dist','electron.exe'),
+  path.join(dest,'ZEN.exe'),
+ ]);
+});
+
+import {shouldLaunchAfterInstall} from '../../scripts/install-manager.mjs';
+test('installer never auto-launches ZEN unless explicitly requested',()=>{
+ assert.equal(shouldLaunchAfterInstall([]),false);
+ assert.equal(shouldLaunchAfterInstall(['--approved']),false);
+ assert.equal(shouldLaunchAfterInstall(['--no-launch']),false);
+ assert.equal(shouldLaunchAfterInstall(['--launch']),true);
+ assert.equal(shouldLaunchAfterInstall(['--launch','--no-launch']),false);
+});

@@ -1,4 +1,4 @@
-param([string]$Destination,[switch]$UpgradeOllama,[switch]$Plan,[switch]$SkipModels,[switch]$NoLaunch,[switch]$Recover)
+param([string]$Destination,[switch]$UpgradeOllama,[switch]$Plan,[switch]$SkipModels,[switch]$Launch,[switch]$NoLaunch,[switch]$Recover)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $caption='ZEN Setup and Maintenance'
@@ -25,7 +25,7 @@ try {
   exit 0
  }
  if(-not $Plan){
-  $msg="ZEN will detect your computer, reuse working components, install missing software/models from official sources, and build the new version before replacing the old one. Your chats and existing models will not be deleted. Downloads can be several GB. Save your work first. If ZEN stays open, setup will force-close this installation before replacing files. Unsaved work may be lost. Continue?"
+  $msg="ZEN will detect your computer, reuse working components, install missing software/models from official sources, and build the new version before replacing the old one. Your chats and existing models will not be deleted. Downloads can be several GB. Save your work first. Setup fully stops the installed ZEN (including its background/tray processes) before installation begins, and checks again before replacing files; if ZEN does not quit gracefully, setup will force-close this installation. Unsaved work may be lost. Continue?"
   if($UpgradeOllama){$msg+="`r`nYou also requested an Ollama runtime upgrade; this may interrupt other Ollama users."}
   if([System.Windows.Forms.MessageBox]::Show($msg,$caption,'YesNo','Question') -ne 'Yes'){exit 0}
  }
@@ -41,13 +41,13 @@ try {
  $a=@((Join-Path $PSScriptRoot 'scripts\install-manager.mjs'))
  if($Destination){$a+=@('--destination',$Destination)}
  if($Plan){$a+='--plan'}else{$a+='--approved'}
- if($SkipModels){$a+='--skip-models'};if($UpgradeOllama){$a+='--upgrade-ollama'};if($NoLaunch){$a+='--no-launch'}
+ if($SkipModels){$a+='--skip-models'};if($UpgradeOllama){$a+='--upgrade-ollama'};if($Launch -and -not $NoLaunch){$a+='--launch'}else{$a+='--no-launch'}
  & $node @a
  if($LASTEXITCODE -ne 0){throw "Installation did not complete (exit $LASTEXITCODE). See the maintenance log in %LOCALAPPDATA%\ZENMaintenance."}
  if(-not $Plan){
   $record=Get-Content (Join-Path $env:LOCALAPPDATA 'ZENMaintenance\installation.json') -Raw | ConvertFrom-Json
   $report=Get-Content (Join-Path $record.path 'install-report.json') -Raw | ConvertFrom-Json
-  $summary=@("ZEN $($record.version) application installation completed.")
+  $summary=@("ZEN $($record.version) application installation completed. ZEN was not started and no ZEN processes remain running; launch it from the desktop shortcut when ready.")
   if($report.readiness -and $report.readiness.capabilities){
    $summary+=@($report.readiness.capabilities.PSObject.Properties | ForEach-Object {"$($_.Name): $($_.Value.status)"})
    $summary+='Deferred capabilities have not been verified. Continue setup in ZEN.'

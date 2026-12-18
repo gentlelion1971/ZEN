@@ -481,23 +481,75 @@ async function fixElectron(stage){
 export async function sqlite(stage){const check=()=>run(electronPath(stage),['-e',"const db=new (require('better-sqlite3'))(':memory:');db.prepare('SELECT 1').get();db.close();console.log('SQLite ABI OK')"],{cwd:stage,env:{ELECTRON_RUN_AS_NODE:'1'}});try{await check();}catch{const rebuild=path.join(stage,'node_modules','@electron','rebuild','lib','cli.js');if(exists(rebuild))await run(process.execPath,[rebuild,'-f','-w','better-sqlite3'],{cwd:stage});else await run(process.execPath,[npmCli(),'exec','--offline','--','electron-rebuild','-f','-w','better-sqlite3'],{cwd:stage});await check();}}
 // Match only the installed executable in this logon session. Never use
 // command-line substrings, which can match another installation or an editor.
+// The installed process family: a source installation runs
+// node_modules/electron/dist/electron.exe, a packaged installation runs
+// ZEN.exe in the destination root. Electron's main/renderer/GPU/utility
+// helpers share that executable path, so exact-path matching in this
+// logon session identifies the whole family (typically 4 processes)
+// without ever matching another installation, an editor, or Ollama.
+export function windowsZenExecutablePaths(dest){
+ return [path.join(dest,'node_modules','electron','dist','electron.exe'),path.join(dest,'ZEN.exe')];
+}
 export function windowsZenProcesses(dest,force=false){
  if(!win)throw Error('Windows process inspection requires Windows');
- const exe=electronPath(dest);
- if(exists(exe)&&canonical(exe)!==path.resolve(exe).toLowerCase())
-  throw Error('Cannot verify a redirected ZEN runtime path.');
+ const exes=windowsZenExecutablePaths(dest);
+ for(const exe of exes)
+  if(exists(exe)&&canonical(exe)!==path.resolve(exe).toLowerCase())
+   throw Error('Cannot verify a redirected ZEN runtime path.');
  const script=`$ErrorActionPreference='Stop'
  $session=(Get-Process -Id $PID).SessionId
- $targets=@(Get-Process -Name electron -ErrorAction SilentlyContinue | Where-Object {
-   $_.SessionId -eq $session -and $_.Path -eq $env:ZEN_MAINTENANCE_EXE
+ $paths=@($env:ZEN_MAINTENANCE_EXES -split [char]10 | Where-Object { $_ })
+ $targets=@(Get-Process -Name electron,ZEN -ErrorAction SilentlyContinue | Where-Object {
+   $_.SessionId -eq $session -and $paths -contains $_.Path
  })
+ if($env:ZEN_MAINTENANCE_FORCE -eq '1' -and $targets.Count -gt 0){
+   # Owned descendants (browser, Python sidecars, MCP helpers) must not
+   # be orphaned when the Electron family is force-closed. Descendants
+   # are found by parent chain from the exact-path roots only, in this
+   # session. Ollama is user-owned: never kill it or its subtree, even
+   # if ZEN happened to start it.
+   $all=@(Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq $session })
+   $byParent=@{}
+   foreach($proc in $all){
+     $key=[string]$proc.ParentProcessId
+     if(-not $byParent.ContainsKey($key)){$byParent[$key]=@()}
+     $byParent[$key]+=$proc
+   }
+   $rootIds=@($targets | ForEach-Object { [int]$_.Id })
+   $descendants=@()
+   $queue=@($rootIds | ForEach-Object { @{Id=$_;Depth=0} })
+   $seen=@{}
+   while($queue.Count -gt 0){
+     $item=$queue[0]; $queue=@($queue | Select-Object -Skip 1)
+     $children=$byParent[[string]$item.Id]
+     if(-not $children){continue}
+     foreach($child in $children){
+       $childId=[int]$child.ProcessId
+       if($seen.ContainsKey($childId)){continue}
+       $seen[$childId]=$true
+       if($child.Name -ieq 'ollama.exe'){continue}
+       if($rootIds -contains $childId){continue}
+       $descendants+=@{Id=$childId;Name=$child.Name;Path=$child.ExecutablePath;Depth=($item.Depth+1)}
+       $queue+=@{Id=$childId;Depth=($item.Depth+1)}
+     }
+   }
+   foreach($desc in @($descendants | Sort-Object Depth -Descending)){
+     try {
+       $proc=Get-Process -Id $desc.Id -ErrorAction Stop
+       $handle=$proc.Handle
+       if($proc.ProcessName -ieq 'ollama'){continue}
+       $proc.Kill()
+       [void]$proc.WaitForExit(3000)
+     } catch { if(-not (Get-Process -Id $desc.Id -ErrorAction SilentlyContinue)){continue} else {throw} }
+   }
+ }
  foreach($p in $targets){
    try {
      if($p.HasExited){continue}
      if($env:ZEN_MAINTENANCE_FORCE -eq '1'){
        # Keep a handle open while rechecking identity to prevent PID reuse.
        $handle=$p.Handle
-       if($p.Path -ne $env:ZEN_MAINTENANCE_EXE -or $p.SessionId -ne $session){throw 'Process identity changed'}
+       if($paths -notcontains $p.Path -or $p.SessionId -ne $session){throw 'Process identity changed'}
        $p.Kill()
        if(!$p.WaitForExit(3000)){throw 'Timed out waiting for ZEN to close'}
      }
@@ -507,7 +559,7 @@ export function windowsZenProcesses(dest,force=false){
  // A cold Windows PowerShell host can exceed the generic discovery deadline.
  // Never replay a possibly partial force operation after timeout.
  const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{
-   env:{...process.env,ZEN_MAINTENANCE_EXE:exe,ZEN_MAINTENANCE_FORCE:force?'1':'0'},
+   env:{...process.env,ZEN_MAINTENANCE_EXES:exes.join('\n'),ZEN_MAINTENANCE_FORCE:force?'1':'0'},
    encoding:'utf8',windowsHide:true,timeout:45000,maxBuffer:4*1024*1024
  });
  if(result.status!==0||result.error){
@@ -523,6 +575,15 @@ export function windowsZenProcesses(dest,force=false){
 function runningAt(dest){if(win)return windowsZenProcesses(dest).length>0;
  if(mac){const result=probe('ps',['-axo','command']);if(result===null)throw Error('Cannot inspect macOS processes');return result.split('\n').some(line=>line.includes(dest+path.sep)&&line.includes('Electron.app'));}
  for(const pid of fs.readdirSync('/proc').filter(x=>/^\d+$/.test(x))){try{const exe=fs.readlinkSync('/proc/'+pid+'/exe');if(exe.startsWith(dest+path.sep)&&exe.includes('electron'))return true;}catch{}}return false;}
+// The installer must never leave a resident Electron family behind.
+// Probes (Electron-as-Node version/SQLite checks, acceptance tests) are
+// synchronous/awaited and exit before commit. The only resident spawn
+// was the post-install auto-launch: a detached full ZEN (main, renderer,
+// GPU, utility = the 4 Electron processes) started before the user ever
+// launched it. Launching after install is now explicit opt-in only.
+export function shouldLaunchAfterInstall(args){
+ return args.includes('--launch')&&!args.includes('--no-launch');
+}
 // First ask idle versions to quit. Only the approved Windows upgrade supplies a force fallback.
 export async function requestIdleShutdown(dest,existing,{isRunning=runningAt,forceClose,timeoutMs=15000,delay=ms=>new Promise(r=>setTimeout(r,ms)),now=Date.now}={}){
  if(!isRunning(dest))return;
@@ -700,7 +761,14 @@ async function main(){
  try{
   requireSettledInstall(registryFile,{clear:true});
   if(JSON.stringify(json(registryFile))!==JSON.stringify(registry))throw Error('Installation registration changed during preflight; restart setup.');
-  if(existing&&!win)await requestIdleShutdown(dest,existing);
+  // Fully stop the installed ZEN family BEFORE staging/building, on
+  // every platform: closing the window may only hide it to the tray
+  // (main/renderer/GPU/utility keep running), and the owner must not
+  // watch Electron processes linger through the whole installation.
+  // Graceful maintenance quit first; the approved Windows force
+  // fallback only after the grace period. Verified zero processes
+  // before any staging or file replacement begins.
+  if(existing){log('Stopping the installed ZEN before installation...');await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});log('Installed ZEN is fully stopped; no ZEN processes remain.');}
   workspace=createInstallWorkspace(dest,!!existing);stage=workspace.stage;backup=workspace.backup;const cache=workspace.cache;log('Installation workspace: '+workspace.root);ensureDirectory(stage);ensureDirectory(cache);for(const [key,folder] of Object.entries({npm_config_cache:'npm',ELECTRON_CACHE:'electron',ELECTRON_BUILDER_CACHE:'builder',TMPDIR:'temp',TEMP:'temp',TMP:'temp'})){const full=path.join(cache,folder);fs.mkdirSync(full,{recursive:true});process.env[key]=full;}
   for(const n of names)fs.cpSync(path.join(source,n),path.join(stage,n),{recursive:true,verbatimSymlinks:true});
   const compatible=existing&&exists(path.join(dest,'node_modules'))&&!!depFingerprint(source)&&depFingerprint(source)===depFingerprint(dest);
@@ -711,6 +779,8 @@ async function main(){
   let ai;try{ai=await ensureOllama({dest,hardware:hw,skip:args.includes('--skip-models'),upgrade:args.includes('--upgrade-ollama')});}catch(e){ai={ready:false,reason:String(e)};log(`AI setup incomplete: ${e}`);}
   const finalReport={...report,ai,readiness:installationReadiness(ai),log:logFile,installedAt:new Date().toISOString()};fs.writeFileSync(path.join(stage,'install-report.json'),JSON.stringify(finalReport,null,2));
   if(!existing&&ai.ready){fs.writeFileSync(path.join(stage,'.zen-install.json'),JSON.stringify({version,preferred:ai.preferred,resident:ai.resident,ready:true,dataDirectory:win?undefined:path.join(path.dirname(dest),'ZEN Data')}));names.push('.zen-install.json');}
+  // Re-check immediately before replacing files: ZEN may have been
+  // relaunched (tray/scheduler/startup) while staging ran.
   if(existing)await requestIdleShutdown(dest,existing,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});
   const entries=[...names,'node_modules','dist','install-report.json'];commitStarted=true;
   try {
@@ -720,7 +790,17 @@ async function main(){
   if(existing)try{if(retireRegisteredBackup(registry,dest,backup))log('Retired the previous registered rollback backup.');}catch(e){log('Previous backup cleanup skipped: '+String(e));}
   try{await shortcut(dest);}catch(e){log(`Shortcut creation failed: ${e}`);}
   log(`ZEN ${version} installed. Previous version backup: ${existing?backup:'none (fresh installation)'}`);if(!ai.ready)log(`Application installed; AI setup incomplete: ${ai.reason}`);
-  if(!args.includes('--no-launch')){const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();}
+  if(shouldLaunchAfterInstall(args)){
+   log('Launching ZEN because --launch was explicitly requested.');
+   const child=spawn(electronPath(dest),[dest],{cwd:dest,detached:true,stdio:'ignore',windowsHide:true});child.on('error',e=>log(`Launch failed: ${e.message}`));child.unref();
+  }else{
+   // Verify the contract: no resident installed-ZEN processes remain
+   // after installation. Anything relaunched during staging (tray,
+   // scheduler, startup item) is stopped the same approved way.
+   if(runningAt(dest)){log('ZEN processes appeared during installation; stopping them so none remain resident.');await requestIdleShutdown(dest,version,win?{forceClose:dir=>windowsZenProcesses(dir,true)}:{});}
+   if(runningAt(dest))throw Error('Installation completed but ZEN processes are still running. Quit ZEN from its tray menu; no files were left half-replaced.');
+   log('ZEN was not started. No ZEN/Electron processes remain resident; launch ZEN from its shortcut when ready.');
+  }
  }finally{try{const cleanup=cleanInstallWorkspace(workspace,{committed,commitStarted,rollbackComplete});if(cleanup.preserved)log('Recovery workspace preserved: '+workspace.root);else if(cleanup.removed.length)log('Removed rebuildable installation staging and caches.');}catch(e){log('Temporary cleanup failed: '+String(e));}finally{releaseLock();}}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main().catch(e=>{log(`Installation stopped: ${e.stack||e}`);process.exitCode=1;});
