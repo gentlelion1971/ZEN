@@ -35,6 +35,7 @@ import {
   AVATAR_ACTIVITY_LABELS,
   WARP_GRID_SEGMENTS,
   computeFaceWarp,
+  isAnimatedAvatar,
   isPhotoAvatar,
   mouthTargetFromToken,
   smoothMouthLevel,
@@ -284,7 +285,23 @@ function AvatarFace({
   const radius = Math.round(size / 2);
   return (
     <span className={`avatar-face avatar-face--${activity}`} style={{ width: size, height: size, borderRadius: radius }}>
-      {isPhoto ? (
+      {isPhoto && isAnimatedAvatar(src) ? (
+        // Animated GIF: plain <img> so every frame plays; the canvas
+        // mesh warp would freeze it. Falls back to the mark on error.
+        photoFailed || !src ? (
+          <DefaultAvatarMark size={size} />
+        ) : (
+          <img
+            src={src}
+            alt=""
+            width={size}
+            height={size}
+            data-animated-avatar="gif"
+            onError={() => setPhotoFailed(true)}
+            style={{ borderRadius: radius, objectFit: 'cover', display: 'block', width: size, height: size }}
+          />
+        )
+      ) : isPhoto ? (
         photoFailed || !src ? (
           <DefaultAvatarMark size={size} />
         ) : (

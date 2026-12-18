@@ -16,17 +16,20 @@ import {
 } from '../../dist/main/avatar.js';
 
 const PNG = 'image/png';
+// 1x1 transparent GIF89a.
+const TINY_GIF_BASE64 = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const TINY_JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==';
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-test('avatar: png/jpeg/webp under 2 MB are valid', () => {
-  for (const mime of ['image/png', 'image/jpeg', 'image/webp']) {
+test('avatar: png/jpeg/webp/gif under 2 MB are valid', () => {
+  for (const mime of ['image/png', 'image/jpeg', 'image/webp', 'image/gif']) {
     assert.equal(validateAvatarUpload(mime, 1024), null);
   }
 });
 
 test('avatar: other types are rejected by name', () => {
-  const problem = validateAvatarUpload('image/gif', 1024);
-  assert.match(problem, /PNG, JPG or WebP/);
+  const problem = validateAvatarUpload('image/bmp', 1024);
+  assert.match(problem, /PNG, JPG, WebP or GIF/);
   assert.equal(validateAvatarUpload('', 1024) !== null, true);
 });
 
@@ -40,6 +43,7 @@ test('avatar: file names follow the MIME type', () => {
   assert.equal(avatarFileName('image/png'), 'avatar.png');
   assert.equal(avatarFileName('image/jpeg'), 'avatar.jpg');
   assert.equal(avatarFileName('image/webp'), 'avatar.webp');
+  assert.equal(avatarFileName('image/gif'), 'avatar.gif');
 });
 
 test('avatar: set then get round-trips the picture', () => {
@@ -52,7 +56,7 @@ test('avatar: set then get round-trips the picture', () => {
 
 test('avatar: replacing the picture swaps the stored file', () => {
   const first = setAvatar(TINY_PNG_BASE64, PNG);
-  const second = setAvatar(TINY_PNG_BASE64, 'image/jpeg');
+  const second = setAvatar(TINY_JPEG_BASE64, 'image/jpeg');
   assert.match(second, /^data:image\/jpeg;base64,/);
   assert.notEqual(second, first);
   assert.equal(getAvatarDataUrl(), second);
@@ -68,6 +72,26 @@ test('avatar: clear removes the picture and get returns null', () => {
 
 test('avatar: set rejects an invalid upload without storing anything', () => {
   clearAvatar();
-  assert.throws(() => setAvatar(TINY_PNG_BASE64, 'image/gif'), /PNG, JPG or WebP/);
+  assert.throws(() => setAvatar(TINY_PNG_BASE64, 'image/bmp'), /PNG, JPG, WebP or GIF/);
+  assert.equal(getAvatarDataUrl(), null);
+});
+
+test('avatar: mislabeled bytes are rejected with a clear error', () => {
+  clearAvatar();
+  // PNG bytes claiming to be a GIF must not be stored.
+  assert.throws(() => setAvatar(TINY_PNG_BASE64, 'image/gif'), /does not look like a real image/);
+  assert.equal(getAvatarDataUrl(), null);
+});
+
+test('avatar: animated GIF round-trips byte-identical and persists', () => {
+  clearAvatar();
+  setAvatar(TINY_PNG_BASE64, PNG);
+  const url = setAvatar(TINY_GIF_BASE64, 'image/gif');
+  assert.match(url, /^data:image\/gif;base64,/);
+  // Stored file keeps every frame: get (the restart path) returns the
+  // exact same bytes, and the replaced PNG cannot shadow it.
+  assert.equal(getAvatarDataUrl(), url);
+  assert.equal(Buffer.from(url.split(',')[1], 'base64').toString('base64'), TINY_GIF_BASE64);
+  clearAvatar();
   assert.equal(getAvatarDataUrl(), null);
 });

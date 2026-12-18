@@ -10,7 +10,7 @@ import path from 'node:path';
 import { getDataDir } from './store.js';
 
 /** Image types the avatar picker accepts. */
-export const AVATAR_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export const AVATAR_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 /** Largest avatar upload the app accepts (2 MB — avatars are shown small). */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -18,6 +18,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
+  'image/gif': 'gif',
 };
 
 /** Pure validation for an avatar upload. Returns an error message, or null
@@ -25,7 +26,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
  *  touching the filesystem. */
 export function validateAvatarUpload(mimeType: string, byteLength: number): string | null {
   if (!(AVATAR_MIME_TYPES as readonly string[]).includes(mimeType)) {
-    return `That file is a ${mimeType || 'unknown type'} — pick a PNG, JPG or WebP image.`;
+    return `That file is a ${mimeType || 'unknown type'} — pick a PNG, JPG, WebP or GIF image.`;
   }
   if (!Number.isFinite(byteLength) || byteLength <= 0) {
     return 'That file looks empty — pick a different image.';
@@ -34,6 +35,25 @@ export function validateAvatarUpload(mimeType: string, byteLength: number): stri
     return `That image is ${(byteLength / 1024 / 1024).toFixed(1)} MB — pick one under 2 MB.`;
   }
   return null;
+}
+
+/** True when the bytes really are the declared image type (magic bytes),
+ *  so a mislabeled file is rejected with a clear message instead of being
+ *  stored and silently failing to render. Animated GIFs pass through
+ *  untouched — the stored file keeps every frame. */
+export function avatarBytesMatchType(mimeType: string, bytes: Buffer): boolean {
+  switch (mimeType) {
+    case 'image/gif':
+      return bytes.length >= 6 && (bytes.toString('ascii', 0, 6) === 'GIF87a' || bytes.toString('ascii', 0, 6) === 'GIF89a');
+    case 'image/png':
+      return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case 'image/jpeg':
+      return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'image/webp':
+      return bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+    default:
+      return false;
+  }
 }
 
 /** File name for a stored avatar of the given MIME type. */
@@ -45,7 +65,7 @@ export function avatarFileName(mimeType: string): string {
  *  supported extensions counts — the file is stored under a single name
  *  per type, so at most one avatar file exists at a time. */
 export function avatarFilePath(dataDir: string): string | null {
-  for (const ext of ['png', 'jpg', 'webp']) {
+  for (const ext of ['gif', 'png', 'jpg', 'webp']) {
     const candidate = path.join(dataDir, `avatar.${ext}`);
     if (fs.existsSync(candidate)) return candidate;
   }
@@ -73,30 +93,32 @@ export function setAvatar(base64: string, mimeType: string): string {
   const bytes = Buffer.from(base64, 'base64');
   const problem = validateAvatarUpload(mimeType, bytes.length);
   if (problem) throw new Error(problem);
+  if (!avatarBytesMatchType(mimeType, bytes)) {
+    throw new Error('That file does not look like a real image of its type — pick a PNG, JPG, WebP or GIF picture.');
+  }
   const dir = getDataDir();
-  const previous = avatarFilePath(dir);
-  if (previous) {
-    try {
-      fs.unlinkSync(previous);
-    } catch {
-      // A stale avatar file that cannot be removed is not fatal — the new
-      // file is written under its own name and found first next time only
-      // if the old one is gone; keep going and let getAvatarDataUrl sort
-      // it out (it checks png, then jpg, then webp).
+  const target = path.join(dir, avatarFileName(mimeType));
+  // Write the new picture first, then remove any avatar stored under a
+  // different extension, so a failed write never loses the old avatar
+  // and a stale file can never shadow the new one after a restart.
+  fs.writeFileSync(target, bytes);
+  for (const ext of Object.values(MIME_EXTENSIONS)) {
+    const stale = path.join(dir, `avatar.${ext}`);
+    if (stale !== target) {
+      try { fs.unlinkSync(stale); } catch { /* already gone */ }
     }
   }
-  const target = path.join(dir, avatarFileName(mimeType));
-  fs.writeFileSync(target, bytes);
   return `data:${mimeType};base64,${bytes.toString('base64')}`;
 }
 
 /** Remove the stored avatar (if any). The UI falls back to the default. */
 export function clearAvatar(): void {
-  const file = avatarFilePath(getDataDir());
-  if (!file) return;
-  try {
-    fs.unlinkSync(file);
-  } catch {
-    // Already gone (or locked) — the fallback avatar shows either way.
+  const dir = getDataDir();
+  for (const ext of Object.values(MIME_EXTENSIONS)) {
+    try {
+      fs.unlinkSync(path.join(dir, `avatar.${ext}`));
+    } catch {
+      // Already gone (or locked) — the fallback avatar shows either way.
+    }
   }
 }

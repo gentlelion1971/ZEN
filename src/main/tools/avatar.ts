@@ -20,11 +20,12 @@ const AVATAR_IMAGE_EXTENSIONS: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.gif': 'image/gif',
 };
 
 /** Resolve a candidate picture to an absolute file the avatar tool may
- *  use, or null when it is not one. The picture must be a PNG, JPG or
- *  WebP file the user sent in this chat — i.e. a file under the
+ *  use, or null when it is not one. The picture must be a PNG, JPG,
+ *  WebP or GIF file the user sent in this chat — i.e. a file under the
  *  chat-attachments folder in the app data dir. Anything else (an
  *  invented path, a file outside the attachments folder, a document) is
  *  refused, so the model can never point the avatar at an arbitrary
@@ -58,7 +59,7 @@ export function createAvatarTools(onAvatarChanged: (url: string | null) => void)
           imagePath: {
             type: 'string',
             description:
-              'Absolute path of the PNG, JPG or WebP picture the user sent in this chat (from the attached-pictures list in this turn).',
+              'Absolute path of the PNG, JPG, WebP or GIF picture the user sent in this chat (from the attached-pictures list in this turn).',
           },
         },
         required: ['imagePath'],

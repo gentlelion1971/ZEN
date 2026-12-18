@@ -80,6 +80,13 @@ export function isPhotoAvatar(imageUrl: string | null): boolean {
   return imageUrl !== null && imageUrl !== '';
 }
 
+/** True for an animated GIF avatar. A GIF must render as a plain <img>
+ *  so the browser plays its frames — drawing it onto the mesh-warp
+ *  canvas would freeze it on the first frame. */
+export function isAnimatedAvatar(imageUrl: string | null): boolean {
+  return typeof imageUrl === 'string' && /^data:image\/gif[;,]/i.test(imageUrl);
+}
+
 /**
  * RMS level of one analyser frame (Uint8 time-domain data, 128 =
  * silence). Pure: the speech-amplitude driver feeds it live analyser

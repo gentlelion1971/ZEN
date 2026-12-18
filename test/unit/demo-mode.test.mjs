@@ -83,3 +83,52 @@ test('agent demo: step budget exceeds the ordinary 12-step limit', async (t) => 
   assert.match(answer, /Demo finished/);
   assert.ok(steps > 12, `used ${steps} model steps`);
 });
+
+test('demo finish check: narration-only chart after failed search is not done', async () => {
+  const { demoFinishProblem } = await import('../../dist/main/demo-mode.js');
+  const receipts = [{ name: 'web_search', ok: false, summary: 'No search results were verified.' }];
+  const narration = 'Perfect! Now I am in drawing specialist mode. Let me create a bar chart showing monthly sales data: January 500, February 600, March 750.';
+  assert.match(demoFinishProblem(narration, receipts, { broad: true, chartBlocks: 0 }), /no rendered/);
+  assert.match(demoFinishProblem('Demo complete.', receipts, { broad: true, chartBlocks: 0 }), /only failed/);
+  assert.equal(demoFinishProblem('Demo: weather, time and math checked; web search failed and was skipped.\n\n```chart\n{"type":"bar"}\n```',
+    [...receipts,
+      { name: 'weather_current', ok: true, summary: '39F' },
+      { name: 'info_current_time', ok: true, summary: 'now' },
+      { name: 'math_evaluate', ok: true, summary: '5' }],
+    { broad: true, chartBlocks: 0 }), null);
+});
+
+test('agent demo: failed search + narrated chart corrected into real execution', async (t) => {
+  const tools = [
+    { name: 'web_search', description: '', parameters: { type: 'object', properties: {} }, requiresConfirmation: false,
+      handler: async () => ({ ok: false, error: 'No search results were verified.' }) },
+    { name: 'weather_current', description: '', parameters: { type: 'object', properties: {} }, requiresConfirmation: false,
+      handler: async () => ({ ok: true, data: { summary: '39.3F in Merion Station' } }) },
+    { name: 'info_current_time', description: '', parameters: { type: 'object', properties: {} }, requiresConfirmation: false,
+      handler: async () => ({ ok: true, data: { summary: '2026-12-17 19:31 EST' } }) },
+    { name: 'math_evaluate', description: '', parameters: { type: 'object', properties: {} }, requiresConfirmation: false,
+      handler: async () => ({ ok: true, data: { summary: '2+3=5' } }) },
+  ];
+  const call = (name, args = {}, content = '') => ({ done: true, message: { content, tool_calls: [{ function: { name, arguments: args } }] } });
+  const script = [
+    call('web_search', { query: 'monthly sales' }, 'Demo 1: drawing.'),
+    // Owner screenshot: narration-only chart, no chart block, would end Done.
+    { done: true, message: { content: 'Perfect! Let me create a bar chart showing monthly sales data: January 500, February 600, March 750, April 650, May $800.' } },
+    call('weather_current', { place: '19066' }, 'Web search failed, so next demo item: weather.'),
+    call('info_current_time', {}, 'Demo: current time.'),
+    call('math_evaluate', { expression: '2+3' }, 'Demo: math.'),
+    { done: true, message: { content: 'Demo complete: weather, time and math checked with real tools; web search failed and was skipped.\n\n```chart\n{"type":"bar","title":"Demo values","labels":["Jan","Feb","Mar"],"datasets":[{"label":"sample","data":[500,600,750]}]}\n```' } },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => stream([script.shift()]));
+  const answer = await runAgentTurn({
+    model: 'fixture', chatId: 'demo3', projectId: null, permissions: PERMS,
+    messages: [{ role: 'user', content: 'demo the skill you have one by one' }],
+    tools, currentRequest: 'demo the skill you have one by one',
+    onToken: () => {}, requestConfirmation: async () => false,
+  });
+  assert.equal(script.length, 0, 'correction retry consumed the full execution script');
+  assert.match(answer, /```chart/);
+  assert.match(answer, /Demo evidence:/);
+  assert.match(answer, /weather_current: succeeded/);
+  assert.match(answer, /web_search: failed/);
+});

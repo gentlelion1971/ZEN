@@ -39,8 +39,10 @@ export function parseChatExportRequest(text: string): ChatExportRequest | null {
   const lower = t.toLowerCase();
   const mentionsHistory =
     /\bchat(s)?\s+(history|log|logs|record|records)\b/.test(lower) ||
-    /\b(all|every|my|the)\s+(chats|conversations)\b/.test(lower) ||
-    /\b(this|current)\s+(chat|conversation)\b/.test(lower) ||
+    /\b(all|every|my|the)\s+(chats?|conversations?)\b/.test(lower) ||
+    /\b(this|current)\s+(chat|conversation|channel)\b/.test(lower) ||
+    /\b(all\s+)?chat\s+in\s+(the|this)\s+channel\b/.test(lower) ||
+    /\bchat\s+history\s+we\s+have\s+so\s+far\b/.test(lower) ||
     /聊天记录|聊天历史|对话记录|全部聊天|所有聊天|这个聊天|当前对话|本对话/.test(t);
   if (!mentionsHistory) return null;
   const wantsExport =
@@ -56,11 +58,14 @@ export function parseChatExportRequest(text: string): ChatExportRequest | null {
     if (/\b(summarize|summary|analyse|analyze|review)\b/.test(lower) || /总结|分析/.test(t)) return null;
     formats.push('pdf');
   }
-  const current =
-    /\b(this|current)\s+(chat|conversation)\b/.test(lower) || /这个聊天|当前对话|本对话|这次对话/.test(t);
-  // "all chats history" and ambiguous phrasing export everything; the
-  // answer states the scope so the user can ask for current-only.
-  return { scope: current ? 'current' : 'all', formats };
+  // Default scope is the current chat (owner report 2026-12-17: "save
+  // all chat in the channel" exported every conversation). All-chats
+  // export requires an explicit all/every + plural chats/conversations
+  // request; "all chat history" / "my chat history" means this chat.
+  const explicitAll =
+    /\b(all|every)\s+(of\s+)?(my\s+|the\s+)?(chats|conversations?)\b/.test(lower) || /\bevery\s+chat\b/.test(lower) ||
+    /全部聊天|所有聊天|全部对话|所有对话/.test(t);
+  return { scope: explicitAll ? 'all' : 'current', formats };
 }
 
 const MAX_PARAGRAPH_CHARS = 3500;

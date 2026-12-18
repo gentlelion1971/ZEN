@@ -91,3 +91,60 @@ export function summarizeToolResultHuman(name: string, result: ToolResult): stri
   }
   return 'completed';
 }
+
+/** Broad demo: demonstrate the skill set one by one (owner screenshot
+ *  2026-12-17 evening), as opposed to a narrow demo of one named item. */
+export function isBroadDemoRequest(text: string | undefined): boolean {
+  if (!text) return false;
+  return /one by one/i.test(text) && /(skill|capabilit|thing|try|all)/i.test(text) ||
+    /\btry (all|them all|each)\b/i.test(text) ||
+    /(demo|demonstrate|showcase).{0,40}(skill|capabilit)/i.test(text);
+}
+
+export interface DemoReceipt { name: string; ok: boolean; summary: string }
+
+/** Preparation is not execution: searching, selecting and delegating
+ *  never count as a demonstrated skill. */
+const PREPARATION_TOOLS = new Set([
+  'zen_search_capabilities', 'zen_select_tools', 'zen_delegate_specialist',
+]);
+
+export function demoEvidence(receipts: DemoReceipt[]): {
+  succeeded: string[]; failed: string[]; ledger: string;
+} {
+  const real = receipts.filter((r) => !PREPARATION_TOOLS.has(r.name));
+  const succeeded = [...new Set(real.filter((r) => r.ok).map((r) => r.name))];
+  const failed = [...new Set(real.filter((r) => !r.ok).map((r) => r.name))];
+  const ledger = real.length
+    ? real.map((r) => `- ${r.name}: ${r.ok ? 'succeeded' : 'failed'} — ${r.summary}`).join('\n')
+    : '- (no real tool has run yet)';
+  return { succeeded, failed, ledger };
+}
+
+/** Evidence-receipt finish check for demo turns (host guards evidence;
+ *  the model still owns the task list and execution). Returns why the
+ *  draft finish is narration-only, or null when it may stand. A demo
+ *  item is done only with a real tool receipt, or an inline chart /
+ *  diagram artifact the answer itself renders; a failed tool must be
+ *  retried via an alternative, skipped with an honest note, and the
+ *  demo continues to the next item. */
+export function demoFinishProblem(
+  content: string, receipts: DemoReceipt[], opts: { broad: boolean; chartBlocks: number },
+): string | null {
+  const { succeeded, failed } = demoEvidence(receipts);
+  const hasArtifact = /```(chart|mermaid)\b/.test(content) || opts.chartBlocks > 0;
+  const claimsChart = /\b(chart|graph|diagram)\b/i.test(content) &&
+    /\b(create|created|creating|draw|drew|drawn|showing|shows|here is|let me)\b/i.test(content);
+  if (claimsChart && !hasArtifact)
+    return 'the draft narrates a chart/diagram but contains no rendered ```chart or ```mermaid block';
+  const honestStop = /\b(skipped|skip|exhausted|could not|couldn't|failed|unavailable|not verified|remaining|continue|next)\b/i.test(content);
+  if (!succeeded.length && !hasArtifact)
+    return failed.length
+      ? `only failed tool(s) so far (${failed.join(', ')}); no demo item has evidence yet`
+      : 'no real tool has run yet; delegation/search/selection are preparation, not a demonstration';
+  if (opts.broad && succeeded.length < 3 && !honestStop)
+    return `a one-by-one skill demo needs several demonstrated items; only ${succeeded.length} distinct tool(s) succeeded so far (${succeeded.join(', ') || 'none'})`;
+  if (failed.length && !honestStop)
+    return `tool(s) failed (${failed.join(', ')}) and the draft neither retries an alternative nor notes the skip`;
+  return null;
+}

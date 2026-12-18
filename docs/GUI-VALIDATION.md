@@ -78,3 +78,18 @@ renderer console errors.
   `ok:true` with agent `user_algebra_tutor`; focused unit
   capability-search + self-created-agents 9/9 incl. new regression test.
 - Still untested here: real Windows, real qwen/GPU inference, live sites.
+
+## Chat export scope + autoscroll (owner 2026-12-17 night)
+- Problem: ambiguous export phrasing exported all conversations; no autoscroll on chat select/send.
+- Fix: current-chat default export (explicit all/every chats only for all-scope); stick-to-bottom with unpin on scroll-up + Latest button.
+- Harness: scroll-up/Latest, send-to-bottom, select-to-bottom, ambiguous-export-current flows added. First run under parallel-lane contention: scroll-up and send checks passed with screenshots; select/export flows need a clean serial rerun.
+
+## Avatar GIF flow (2026-12-17, feature/fix-avatar-gif)
+Owner: picking a plasma GIF in Settings changed nothing (GIF not in the
+picker accept list or main-process validation; canvas face would freeze
+it anyway). New flow picks a real 2-frame GIF through the Settings file
+input and asserts preview + sidebar render it as an animated <img>
+(data-animated-avatar="gif", naturalWidth > 0) with "Avatar updated."
+confirmation; screenshot 09d-avatar-gif. Result in the contention run:
+avatar-gif PASS within 24/29 overall (5 waitFor timeouts under parallel
+lanes, ~0.8GB available RAM; rerun serially at integration).

@@ -248,6 +248,21 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRafRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
+  /** Stick-to-bottom (owner report 2026-12-17): selecting a chat and
+   *  sending a request always land on the last message, and streaming
+   *  keeps the view pinned - until the user scrolls up to read history,
+   *  which unpins and shows a jump-to-bottom button instead of yanking
+   *  the view back down. */
+  const stickToBottomRef = useRef(true);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const scrollMessagesToBottom = (smooth = false) => {
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
+    requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (list) list.scrollTo({ top: list.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    });
+  };
   const mediaRef = useRef<MediaRecorder | null>(null);
   /** Live mic dictation (v0.2.30): the in-progress recording's
    *  dictation state, so interim transcriptions stream words into the
@@ -396,6 +411,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
     // answering state is per chat (streamState), so nothing is cleared
     // here: a turn streaming in the old chat keeps its buffer, and the
     // new chat shows its own (empty) state.
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
     if (!chatId) { setMessages([]); setTraces([]); setSelectedTurnId(null); return; }
     window.agent.chats.messages(chatId).then((msgs) => {
       // v0.2.32: a null list is an empty list — never let it reach the
@@ -497,19 +514,20 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
   }, []);
 
   useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    // Pin to the bottom while a turn streams in this chat; after it
-    // finishes, only stay pinned when the user was already near the
-    // bottom — a message reload must not yank the view away from an old
-    // Q&A the user scrolled to from the outline (v0.2.24: the drive
-    // harness caught agent:done reloading mid-scroll and resetting the
-    // list to the bottom).
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 200;
-    if (streaming || thinkingText || nearBottom) {
-      list.scrollTo({ top: list.scrollHeight });
-    }
-  }, [messages, streaming, thinkingText]);
+    // Stick to the bottom on chat select (messages load), on send (the
+    // optimistic user message) and while streaming - but only while
+    // pinned. Scrolling up to read history unpins (handleMessagesScroll)
+    // and a reload/stream must not yank the view away from an old Q&A.
+    if (!stickToBottomRef.current) return;
+    const pin = () => {
+      const list = listRef.current;
+      if (list && stickToBottomRef.current) list.scrollTo({ top: list.scrollHeight });
+    };
+    const raf = requestAnimationFrame(pin);
+    // Charts/images can grow the list after first paint; settle once more.
+    const settle = window.setTimeout(pin, 300);
+    return () => { cancelAnimationFrame(raf); window.clearTimeout(settle); };
+  }, [chatId, messages, streaming, thinkingText]);
 
   useEffect(() => {
     // Elapsed call time for the panel, ticking once a second.
@@ -740,7 +758,11 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
    *  is nearest above the top of the visible message area. */
   const handleMessagesScroll = () => {
     const list = listRef.current;
-    if (!list || scrollRafRef.current) return;
+    if (!list) return;
+    const distanceFromBottom = list.scrollHeight - list.scrollTop - list.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 120;
+    setShowJumpToBottom(distanceFromBottom >= 120 && list.scrollHeight > list.clientHeight + 120);
+    if (scrollRafRef.current) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = 0;
       const listRect = list.getBoundingClientRect();
@@ -799,6 +821,8 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
       id = chat.id;
       onChatCreated(id, projectId);
     }
+    stickToBottomRef.current = true;
+    setShowJumpToBottom(false);
     const displayText=fullText;
     const pending=uploads.flatMap(u=>u.attachment?[u.attachment]:[]);
     setMessages((m) => [
@@ -1604,6 +1628,11 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
           </div>
         )}
       </div>
+      {showJumpToBottom && (
+        <button className="btn jump-to-bottom" onClick={() => scrollMessagesToBottom(true)} aria-label="Jump to latest message">
+          ↓ Latest
+        </button>
+      )}
       {taskState && (
         <div className="task-state-bar" role="status" aria-label={`Task state: ${TASK_STATE_LABELS[taskState]}`}>
           <span className={`task-state-dot task-state-${taskState}`} aria-hidden="true" />

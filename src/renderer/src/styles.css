@@ -339,7 +339,8 @@ input::placeholder, textarea::placeholder { color: var(--text-faint); }
  * so opening one never squeezes the message area away — hiding a panel
  * gives its width straight back to the center. */
 .chat-layout { display: flex; flex: 1; min-height: 0; }
-.chat-center { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.chat-center { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.jump-to-bottom { position: absolute; right: 24px; bottom: 96px; z-index: 5; border-radius: 999px; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
 .chat-outline, .chat-trace {
   width: 260px; flex-shrink: 0; display: flex; flex-direction: column;
   background: var(--bg-sidebar); border-right: 1px solid var(--border); min-height: 0;
