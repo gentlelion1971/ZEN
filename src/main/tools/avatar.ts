@@ -90,12 +90,12 @@ export function createAvatarTools(onAvatarChanged: (url: string | null) => void)
         if (bytes.length > AVATAR_MAX_BYTES) {
           return {
             ok: false,
-            error: `That picture is ${(bytes.length / 1024 / 1024).toFixed(1)} MB — pick one under 2 MB.`,
+            error: `That picture is ${(bytes.length / 1024 / 1024).toFixed(1)} MB — pick one under 25 MB (large pictures are shrunk automatically).`,
           };
         }
         const mimeType = AVATAR_IMAGE_EXTENSIONS[path.extname(resolved).toLowerCase()];
         try {
-          const url = setAvatar(bytes.toString('base64'), mimeType);
+          const url = await setAvatar(bytes.toString('base64'), mimeType);
           onAvatarChanged(url);
           return { ok: true, data: { changed: true } };
         } catch (e) {

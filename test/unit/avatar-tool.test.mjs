@@ -74,13 +74,13 @@ test('avatar_set: refuses a missing file and a missing path', async () => {
   assert.match(empty.error, /send the picture in chat first/);
 });
 
-test('avatar_set: refuses a picture over 2 MB', async () => {
+test('avatar_set: refuses a picture over 25 MB', async () => {
   const big = Buffer.alloc(AVATAR_MAX_BYTES + 1, 0).toString('base64');
   const pic = writeAttachment('chat-attachments/msg-4/big.png', big);
   const [tool] = createAvatarTools(() => {});
   const result = await tool.handler({ imagePath: pic }, CTX);
   assert.equal(result.ok, false);
-  assert.match(result.error, /under 2 MB/);
+  assert.match(result.error, /under 25 MB/);
 });
 
 test('resolveAvatarSource: only attached images under chat-attachments resolve', () => {

@@ -480,6 +480,35 @@ try {
   const gifMsg = /Avatar updated/.test(await bodyText());
   await shot('09d-avatar-gif');
   check('avatar gif: animated GIF accepted, preview + sidebar update immediately', gifPicked === 'picked' && gifOk && gifMsg, `picked=${gifPicked} img=${gifOk} msg=${gifMsg}`);
+  // A 4.6 MB animated GIF (owner's plasma avatar) must be optimized
+  // automatically instead of rejected by a 2 MB cap.
+  const bigGifPicked = await ev(`(() => {
+    const input = document.querySelector('input[type=file][accept*=gif]');
+    if (!input) return 'no gif-accepting input';
+    const b64 = 'R0lGODlhQABAAIEAAP8A/wAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBFAABACwAAAAAQABAAIEA//8AAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7';
+    const base = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const parts = [base.slice(0, base.length - 1)];
+    let size = base.length;
+    while (size < 4.6 * 1024 * 1024) {
+      const block = new Uint8Array(259).fill(0x61);
+      block[0] = 0x21; block[1] = 0xfe; block[2] = 255; block[258] = 0;
+      parts.push(block); size += block.length;
+    }
+    parts.push(new Uint8Array([0x3b]));
+    const dt = new DataTransfer();
+    dt.items.add(new File(parts, 'plasma-big.gif', { type: 'image/gif' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'picked ' + size;
+  })()`);
+  const bigGifOk = await waitFor('avatar-big-gif', async () => ev(`(() => {
+    const imgs = [...document.querySelectorAll('img[data-animated-avatar="gif"]')];
+    return imgs.length >= 2 && imgs.every((i) => i.src.startsWith('data:image/gif;base64,') && i.src.length < 3 * 1024 * 1024 && i.naturalWidth > 0);
+  })()`), 15000);
+  await waitFor('avatar-big-gif-msg', async () => /Avatar updated/.test(await bodyText()), 15000);
+  const bigGifText = await bodyText();
+  await shot('09e-avatar-big-gif');
+  check('avatar gif: 4.6 MB GIF auto-optimized, no size rejection', String(bigGifPicked).startsWith('picked') && bigGifOk && /Avatar updated/.test(bigGifText) && !/pick one under/.test(bigGifText), `picked=${bigGifPicked} img=${bigGifOk}`);
   // Phone access toggle in settings
   text = await bodyText();
   if (/Phone access/i.test(text)) {
