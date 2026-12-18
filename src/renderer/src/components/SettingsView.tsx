@@ -800,7 +800,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           <p className="muted" style={{ margin: '6px 0 0' }}>
             {avatarUrl
               ? 'Custom picture. Remove it to go back to the built-in robot.'
-              : 'Built-in default (teal robot). Pick a PNG, JPG, WebP or animated GIF picture under 2 MB to use your own.'}
+              : 'Built-in default (teal robot). Pick a PNG, JPG, WebP or animated GIF picture to use your own — large pictures are shrunk automatically.'}
           </p>
           {avatarMsg && <p className="muted">{avatarMsg}</p>}
         </div>

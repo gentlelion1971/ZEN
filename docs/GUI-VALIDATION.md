@@ -93,3 +93,9 @@ input and asserts preview + sidebar render it as an animated <img>
 confirmation; screenshot 09d-avatar-gif. Result in the contention run:
 avatar-gif PASS within 24/29 overall (5 waitFor timeouts under parallel
 lanes, ~0.8GB available RAM; rerun serially at integration).
+
+## Avatar big-GIF auto-resize flow (2026-12-17, feature/fix-avatar-autoresize)
+Owner's 4.6 MB plasma GIF was rejected by the 2 MB cap. Flow picks a
+4.6 MB animated GIF through Settings and asserts automatic optimization:
+animated preview + sidebar update, "Avatar updated.", no size rejection;
+screenshot 09e-avatar-big-gif. Result: PASS within 34/34 overall.

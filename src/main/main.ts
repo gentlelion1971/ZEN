@@ -2376,8 +2376,8 @@ function registerIpc(): void {
   // single file under the app data dir. The renderer only ever sees data
   // URLs, never a filesystem path.
   ipcMain.handle('avatar:get', () => getAvatarDataUrl());
-  ipcMain.handle('avatar:set', (_e, input: { base64: string; mimeType: string }) => {
-    const url = setAvatar(input.base64, input.mimeType);
+  ipcMain.handle('avatar:set', async (_e, input: { base64: string; mimeType: string }) => {
+    const url = await setAvatar(input.base64, input.mimeType);
     sendToRenderer('avatar:changed', url);
     return url;
   });

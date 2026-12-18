@@ -97,7 +97,7 @@ test('buildSystemPrompt: app self-knowledge — ZEN has an avatar and avatar_set
   assert.match(prompt, /Never say you do not have an avatar/);
   assert.match(prompt, /avatar_set tool/);
   assert.match(prompt, /Settings → Assistant avatar/);
-  assert.match(prompt, /PNG\/JPG\/WebP\/GIF under 2 MB/);
+  assert.match(prompt, /PNG\/JPG\/WebP\/GIF, large pictures shrunk automatically/);
   assert.match(prompt, /Today view shows today/);
   assert.match(prompt, /phone button in the composer/);
   // v0.2.26: image generation now EXISTS (image_generate tool) — the

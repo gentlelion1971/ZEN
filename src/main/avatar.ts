@@ -8,11 +8,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDataDir } from './store.js';
+import { optimizeAvatar } from './avatar-optimize.js';
+
+export { AVATAR_STORED_MAX_BYTES } from './avatar-optimize.js';
 
 /** Image types the avatar picker accepts. */
 export const AVATAR_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
-/** Largest avatar upload the app accepts (2 MB — avatars are shown small). */
-export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+/** Largest avatar upload accepted before automatic optimization.
+ *  Bigger pictures are resized/recompressed in the background (animated
+ *  GIFs keep their animation); only truly huge files are refused. */
+export const AVATAR_MAX_BYTES = 25 * 1024 * 1024;
 
 const MIME_EXTENSIONS: Record<string, string> = {
   'image/png': 'png',
@@ -32,7 +37,7 @@ export function validateAvatarUpload(mimeType: string, byteLength: number): stri
     return 'That file looks empty — pick a different image.';
   }
   if (byteLength > AVATAR_MAX_BYTES) {
-    return `That image is ${(byteLength / 1024 / 1024).toFixed(1)} MB — pick one under 2 MB.`;
+    return `That image is ${(byteLength / 1024 / 1024).toFixed(1)} MB — pick one under 25 MB (large pictures are shrunk automatically).`;
   }
   return null;
 }
@@ -89,13 +94,17 @@ export function getAvatarDataUrl(): string | null {
 /** Store a new avatar picture (base64 bytes + MIME type) and return its
  *  data URL. Replaces any previously stored avatar. Throws a plain-language
  *  error when the upload is invalid. */
-export function setAvatar(base64: string, mimeType: string): string {
-  const bytes = Buffer.from(base64, 'base64');
-  const problem = validateAvatarUpload(mimeType, bytes.length);
+export async function setAvatar(base64: string, mimeType: string): Promise<string> {
+  const uploaded = Buffer.from(base64, 'base64');
+  const problem = validateAvatarUpload(mimeType, uploaded.length);
   if (problem) throw new Error(problem);
-  if (!avatarBytesMatchType(mimeType, bytes)) {
+  if (!avatarBytesMatchType(mimeType, uploaded)) {
     throw new Error('That file does not look like a real image of its type — pick a PNG, JPG, WebP or GIF picture.');
   }
+  // Large pictures (e.g. a 4.6 MB animated GIF) are optimized
+  // automatically — no manual shrinking by the user.
+  const { bytes, mimeType: storedMime } = await optimizeAvatar(uploaded, mimeType);
+  mimeType = storedMime;
   const dir = getDataDir();
   const target = path.join(dir, avatarFileName(mimeType));
   // Write the new picture first, then remove any avatar stored under a
