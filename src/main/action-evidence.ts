@@ -22,10 +22,10 @@ export function toolEffect(name:string):ActionEffect|undefined {
 }
 
 const labels: Record<ActionEffect, [string,string]> = {
-  launch:['app launch','启动应用'], open:['opening the item','打开项目'], navigate:['page load','加载网页'],
-  move:['cursor position','鼠标位置'], type:['text entry','输入文字'], key:['keystroke','按键'],
-  focus:['window focus','窗口焦点'], click:['control activation','激活控件'], window:['window change','窗口更改'],
-  submit:['form submission','提交表单'], search:['site search','站内搜索'],
+  launch:['app launch','\u542f\u52a8\u5e94\u7528'], open:['opening the item','\u6253\u5f00\u9879\u76ee'], navigate:['page load','\u52a0\u8f7d\u7f51\u9875'],
+  move:['cursor position','\u9f20\u6807\u4f4d\u7f6e'], type:['text entry','\u8f93\u5165\u6587\u5b57'], key:['keystroke','\u6309\u952e'],
+  focus:['window focus','\u7a97\u53e3\u7126\u70b9'], click:['control activation','\u6fc0\u6d3b\u63a7\u4ef6'], window:['window change','\u7a97\u53e3\u66f4\u6539'],
+  submit:['form submission','\u63d0\u4ea4\u8868\u5355'], search:['site search','\u7ad9\u5185\u641c\u7d22'],
 };
 
 // Do not persist tool arguments, typed text or destinations. Match repeated effects
@@ -78,7 +78,7 @@ export class ActionEvidence {
     // on its own. The gate must not replace it with a canned failure
     // (owner weather task, 2026-12-17: 'too easy to quit').
     if (!this.calls && !createdFiles.length && !this.remaining.length) return;
-    if (!this.calls && !createdFiles.length) return chinese ? '没有工具成功执行，无法确认操作完成。' : 'No tool succeeded. I could not confirm the requested action.';
+    if (!this.calls && !createdFiles.length) return chinese ? '\u6ca1\u6709\u5de5\u5177\u6210\u529f\u6267\u884c，\u65e0\u6cd5\u786e\u8ba4\u64cd\u4f5c\u5b8c\u6210。' : 'No tool succeeded. I could not confirm the requested action.';
     if (!this.remaining.length && !this.unverified.length && (createdFiles.length || !this.failures)) return;
     const list = (items: string[]) => items.map(item => Object.hasOwn(labels,item)
       ? labels[item as ActionEffect][chinese ? 1 : 0] : item).join(chinese ? '、' : ', ');
@@ -87,12 +87,12 @@ export class ActionEvidence {
     // only incidental planned effects such as app launch / text entry
     // have no evidence. What is missing is still listed below.
     const parts = createdFiles.length
-      ? [(chinese ? '已创建：' : 'Created: ') + createdFiles.join(chinese ? '、' : ', ')]
-      : [chinese ? '无法确认整个任务已完成。' : 'I could not verify the whole task.'];
-    if (this.verified.length) parts.push((chinese ? '已验证：' : 'Verified: ') + list(this.verified));
-    if (this.unverified.length) parts.push((chinese ? '已请求但未验证：' : 'Requested but unverified: ') + list(this.unverified));
-    if (this.remaining.length) parts.push((chinese ? '缺少执行证据：' : 'No successful call for: ') + list(this.remaining));
-    if (this.failures && !createdFiles.length) parts.push(chinese ? `失败 ${this.failures} 次。` : `${this.failures} failed tool call(s).`);
+      ? [(chinese ? '\u5df2\u521b\u5efa：' : 'Created: ') + createdFiles.join(chinese ? '、' : ', ')]
+      : [chinese ? '\u65e0\u6cd5\u786e\u8ba4\u6574\u4e2a\u4efb\u52a1\u5df2\u5b8c\u6210。' : 'I could not verify the whole task.'];
+    if (this.verified.length) parts.push((chinese ? '\u5df2\u9a8c\u8bc1：' : 'Verified: ') + list(this.verified));
+    if (this.unverified.length) parts.push((chinese ? '\u5df2\u8bf7\u6c42\u4f46\u672a\u9a8c\u8bc1：' : 'Requested but unverified: ') + list(this.unverified));
+    if (this.remaining.length) parts.push((chinese ? '\u7f3a\u5c11\u6267\u884c\u8bc1\u636e：' : 'No successful call for: ') + list(this.remaining));
+    if (this.failures && !createdFiles.length) parts.push(chinese ? `\u5931\u8d25 ${this.failures} \u6b21。` : `${this.failures} failed tool call(s).`);
     return parts.join('\n');
   }
 }
@@ -114,7 +114,7 @@ export function zeroToolAnswerStands(answer: string, pending: ActionEffect[] = [
   const substantive = pending.some(e => ['search','navigate','launch','open','submit','click','window'].includes(e));
   if (substantive) return false;
   return !/\b(opened|launched|started|sent|created|deleted|submitted|clicked|typed|moved|completed|done|finished|searched|found|bought|ordered)\b/i.test(answer)
-    && !/(已打开|已启动|已发送|已创建|已删除|已提交|已完成|已搜索|找到了)/.test(answer);
+    && !/(\u5df2\u6253\u5f00|\u5df2\u542f\u52a8|\u5df2\u53d1\u9001|\u5df2\u521b\u5efa|\u5df2\u5220\u9664|\u5df2\u63d0\u4ea4|\u5df2\u5b8c\u6210|\u5df2\u641c\u7d22|\u627e\u5230\u4e86)/.test(answer);
 }
 
 // Direct-loop turns have no planner-declared pending effects, so the gate
@@ -132,5 +132,5 @@ export function falseCompletionClaim(answer: string): boolean {
   if (new RegExp(`\\b(not|never|n't|unable|could not|cannot|can't)\\b[^.]{0,40}\\b(${claimVerbs})\\b`, 'i').test(text)) return false;
   return new RegExp(`\\b(${claimVerbs})\\b`, 'i').test(text)
     || /\bmoved (the )?(cursor|mouse|pointer|window|file|folder)\b/i.test(text)
-    || /(已打开|已启动|已发送|已创建|已删除|已提交|已搜索|已输入|已点击|已移动|已下载|已安装|已购买|已预订)/.test(text);
+    || /(\u5df2\u6253\u5f00|\u5df2\u542f\u52a8|\u5df2\u53d1\u9001|\u5df2\u521b\u5efa|\u5df2\u5220\u9664|\u5df2\u63d0\u4ea4|\u5df2\u641c\u7d22|\u5df2\u8f93\u5165|\u5df2\u70b9\u51fb|\u5df2\u79fb\u52a8|\u5df2\u4e0b\u8f7d|\u5df2\u5b89\u88c5|\u5df2\u8d2d\u4e70|\u5df2\u9884\u8ba2)/.test(text);
 }

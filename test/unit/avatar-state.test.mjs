@@ -279,9 +279,9 @@ test('avatar-tokens: a vowel-heavy token opens wider than a consonant-only one',
 });
 
 test('avatar-tokens: CJK characters count as syllables', () => {
-  assert.equal(countTokenSyllables('你好'), 2);
+  assert.equal(countTokenSyllables('\u4f60\u597d'), 2);
   assert.equal(countTokenSyllables('hello'), 2);
-  assert.ok(mouthTargetFromToken('你好') > mouthTargetFromToken('...'));
+  assert.ok(mouthTargetFromToken('\u4f60\u597d') > mouthTargetFromToken('...'));
 });
 
 test('avatar-tokens: the mouth opens on a token and closes gently after silence', () => {

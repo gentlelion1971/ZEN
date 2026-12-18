@@ -1,5 +1,40 @@
 # ZEN development checkpoint
 
+## P0 integrated candidate — 2026-12-18 (feature/p0-integrated)
+
+Cherry-picked onto lane B durable blackboard 7357e14 (base 4f3e527):
+lane A b6abd37 tool retrieval/deferred loading + skill progressive
+loading (clean), lane C be7fc62 layered memory + security pipeline
+(only conflict DEVELOPMENT-STATUS.md, resolved as union of both lane
+sections). Integration wiring in the same candidate: durable
+blackboard hooks 1+2 wired in runAgentTurn (root contract at turn
+start, per-receipt/puzzle-plan checkpoint, terminal interrupt/blocked/
+done, stall reasons into ping-pong feedback; plain chat leaves no
+file), startup prune + resumable-count log (resume-offer UI deferred,
+documented); skill directory scan `<dataDir>/skills` merged into the
+selection pool (bounded, no symlink follow); loaded-window report fix
+(agent loop reports the actual 3-8 auto-loaded/fallback window instead
+of re-selecting top 3). Automatic memory distillation (owner
+2026-12-18): default ON, low-risk facts auto-remembered with
+provenance, sensitive/high-risk and contradictions held for a user
+decision (never silently overwritten), Memory view audit card with
+undo over git history. Evidence (Linux VM, low RAM, serial):
+`npm run build` pass (vite needs >768MB heap here; 1280MB cap used);
+focused P0 + adjacent 93/93; distillation-focused 51/51; full unit
+serial 1274/1287 pass - 13 failures are environmental/pre-existing
+(12x Playwright Chrome not installed in VM, 1x avatar GIF optimize,
+untouched by P0 lanes). GUI validation skipped: packaged build +
+Electron/Xvfb not run at ~1.5-1.9GiB available RAM; stale
+dist-packaged binary is pre-integration and was not used as evidence.
+Not pushed; no main/stable. Next: push for CI, packaged GUI validation
+(Memory view audit/undo, blackboard checkpoint on a real turn),
+Windows + live-model acceptance, resume-offer UI, child-contract
+delegation wiring with budget enforcement.
+
+## Lane B P0 #3+#4+#5 durable blackboard — 2026-12-18
+
+Branch `feature/p0-durable-blackboard` from develop `4f3e527` (PR #104 merge). Separable module only; no puzzle/agent-loop files touched, so it integrates independently of puzzle candidate work. New `src/main/durable-blackboard.ts`: (#3) atomic checksummed checkpoint/snapshot under `<dataDir>/blackboards/` with one-generation backup, stale-writer refusal, interrupt with reason/resumability, resume plan listing only open pieces, startup `listResumable()` and retention `prune()`; (#4) typed `TaskContract` with budget/permission propagation — child derivation only narrows (budget clamped to parent remaining, one delegation spent on the child, permissions intersected incl. true folder set intersection, deadline clamped, depth cap 3, adjustments reported), `BudgetAccount` host-side consumption/release; (#5) bounded progress ledger (500 entries, monotonic sequence across restore) with stall detection from ledger facts only (time/steps without real progress, repeated identical failures) returning reasons and a deterministic suggestion. Structural adapter accepts puzzle-board snapshots without importing the puzzle module. Integration hooks documented in `docs/DURABLE-BLACKBOARD.md` (turn start, per-receipt checkpoint + interrupt, startup resume); wiring into the agent loop is the integrator's step. Evidence (Linux, plain Node): `tsc -p tsconfig.main.json` clean; new `test/unit/durable-blackboard.test.mjs` 15/15. No Windows/GPU/live-model claim. Not pushed; integrator pushes/merges to develop when CI is green; no main/stable release.
+
 ## Parallel integration candidate — 2026-12-15
 
 Staged on feature/parallel-integration-candidate, targeting draft PR #1 integration branch (not develop/main). All five worker heads inspected: A e4631c4, B 942b88b (PR #3), C 5b4b99b (PR #2), D 40f777f (PR #6), E fe3e561 (PR #7). C already contains A. Compared every worker against A in both directions; no overlapping changed paths, no deletions or renames. Preserved exact worker blobs and parent history, except this additive checkpoint. MCP and resource admission remain isolated pilots, not wired into production. Installer interruption recovery is fail-closed, not automatic.
@@ -647,7 +682,7 @@ Owner design: PM orchestrator decomposes request into puzzle pieces, gets each v
 ## Checkpoint 2026-12-17 night — chat export scope + autoscroll
 - Branch `feature/fix-chat-export-scroll` from develop `cf22a44`.
 - Owner defects: "save all chat in the channel to a pdf" exported every conversation; chat window did not autoscroll to bottom on chat select or new request.
-- Fix: chat-export parser defaults to current chat; all-chats only on explicit all/every + plural chats/conversations (incl. every chat/conversation, 全部/所有聊天/对话). Ambiguous "my chat history", "all chat in the channel", "chat history we have so far" export current only. ChatView stick-to-bottom: chat select and send pin to last message, streaming stays pinned, scrolling up unpins and shows a Latest jump button, settle re-pin after chart/image growth.
+- Fix: chat-export parser defaults to current chat; all-chats only on explicit all/every + plural chats/conversations (incl. every chat/conversation, or the Chinese equivalents). Ambiguous "my chat history", "all chat in the channel", "chat history we have so far" export current only. ChatView stick-to-bottom: chat select and send pin to last message, streaming stays pinned, scrolling up unpins and shows a Latest jump button, settle re-pin after chart/image growth.
 - Evidence (Linux, mock model): build pass; chat-export unit 7/7 incl. ambiguous-default-current cases. Packaged GUI run 18/31 under parallel-lane VM contention (mock 0 chat requests, turns "Stopped before execution"); new autoscroll checks passed in that run (scroll-up unpin + Latest button screenshot 07f, send lands at bottom distance 0 screenshot 07g, visually inspected). Chat-select and current-only export GUI flows added to harness; select selector fixed after run, export flow blocked by the same admission contention - clean serial GUI rerun needed at integration. Not pushed; main untouched.
 
 ## Animated GIF avatar — 2026-12-17 evening (branch feature/fix-avatar-gif, base develop cf22a44)
@@ -801,10 +836,44 @@ Integration recheck: build pass, full unit 1245/1245, maintenance 73/73 locally;
 Ubuntu CI failed twice at ~2.5 min with Windows/macOS green and local unit 1245/1245; retriggering once more to distinguish flake from CI-specific failure.
 Fix: shutdown deadline timer must not unref; a hung step with no event-loop handle left the drain unsettled (Ubuntu CI unit failure).
 
+## P0 tool retrieval/deferred loading + skill progressive loading (2026-12-18)
+
+Branch `feature/p0-tool-skill-loading` from develop tip 4f3e527.
+Tools: large pools start search+core only; model-formulated query ranks
+the permitted pool (IDF, name-weighted, stemming/synonyms) and
+auto-loads 3-8 relevant definitions; select accepts 1-8 exact names,
+invalid selections fail whole; no-match/invalid loads the fallback
+core+acquisition set so the inability-claim invariant (search receipt
+plus attempted/alternative/created/escalated route) stays satisfiable.
+Skills: three-level progressive loading - level-1 frontmatter
+discovery (name/description/tools/risk/inputs/outputs/verification,
+no bodies), level-2 body/steps after selection, level-3 declared
+references/scripts/assets resources with traversal rejection.
+Files: src/main/tool-retrieval.ts (new), src/main/agent-context.ts,
+src/main/skills.ts, docs/TOOL-SKILL-LOADING.md,
+test/unit/tool-skill-loading.test.mjs.
+Evidence (focused only, low-RAM VM; no GUI/full suite, no Windows or
+live-model claim): focused tsc compile of the touched modules clean;
+tool-skill-loading + capability-search + skills 15/15;
+capability-denial + orchestrator-puzzle 13/13. Full build/unit and
+real-model tool-choice quality remain CI/owner-test gates.
+
+## P0 #6 + #7 memory + security (feature/p0-memory-security, base 4f3e527)
+Layered memory service (working/episodic/semantic/procedural, mandatory
+provenance, git-versioned audit/rollback in profile/memory-git, BM25 +
+entity + temporal hybrid retrieval with optional semantic vectors,
+per-layer loading budgets) and security policy (2D risk x confirmation
+matrix, per-tool allow/ask/deny, strict/balanced/autonomous/read-only
+profiles, ordered permission pipeline in agent dispatch, secret
+redaction of confirmation details). Docs: docs/MEMORY-SECURITY-P0.md.
+Evidence (Linux fixture, low-RAM focused): tsc main typecheck+emit
+pass; memory-security 8/8, personal-memory 9/9, agent 12/12. Remaining:
+Settings UI for profile/tri-state and memory history/rollback, embedder
+provider, episodic capture, full unit suite, Windows/GUI validation.
+
 ## Puzzle loop general framework — 2026-12-18 (feature/fix-puzzle-demo-loop, base develop 82da6f2)
 Owner demo screenshots: narration numbered itself, failures stopped, browser flashed. Root cause: board only existed if model called zen_puzzle_plan; demo never did. Fix general, not demo shortcut: host-seeded typed demo pieces (model still chooses routes), board numbering/progressBoard in right panel (trace cap 300->2000), per-piece artifacts (chart/file/data) in host-assembled Puzzle results delivery, failure=incorrect piece ping-pong alternative/create/delegate/escalate invariant across all domains, browser session retargets same window across origins (provider rotation no close/relaunch flash). Principle recorded AGENTS.md. Evidence: build pass; orchestrator-puzzle+demo-mode unit 13/13. Integration onto develop 4f3e527 (shutdown merged): build + dist:linux pass; orchestrator-puzzle+demo-mode unit 13/13; packaged GUI serial first run 38 PASS / 0 FAIL incl. demo puzzle pieces aligned, draw-cat, typed user bubble, 4.6MB GIF (harness then hung in finally screenshot after Electron had exited; second run degraded under VM RAM contention, available ~421MB, timeouts - environment, not code). Main untouched.
 
 Integration CI: Ubuntu build first run failed, Windows build/runtime + Ubuntu runtime green; retriggering to distinguish flake.
 
-CI fix: browser-shopping-flow test updated to retarget contract (reuse returns same session; old close/relaunch assertion hung Ubuntu unit).
-Full unit locally 1246/1246 after updating XML demo test for seeded-piece ping-pong rounds.
+English-only repository (owner 2026-12-18): audited all tracked files; 48 files held 1,534 literal CJK characters, almost all functional Chinese-language handling (user-input patterns, i18n replies, fixtures), now written as \uXXXX escapes with English comments, behavior unchanged. Comments/docs translated to English. Pre-ZEN brand removed everywhere (LICENSE copyright, migration identifiers assembled from parts internally for compatibility only); historical legacy README deleted; README rewritten to project/features/modules/structure only, third-party notices stay in THIRD_PARTY_NOTICES.md. Guard test/unit/english-only-repo.test.mjs scans tracked files for literal CJK and the legacy brand. Evidence: build pass; focused unit (translation, chat-export, speech-stream, resident-orchestrator, capability-denial, conversation-context, image, local-turn, english-only guard) 146/146.

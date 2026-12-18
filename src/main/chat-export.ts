@@ -43,19 +43,19 @@ export function parseChatExportRequest(text: string): ChatExportRequest | null {
     /\b(this|current)\s+(chat|conversation|channel)\b/.test(lower) ||
     /\b(all\s+)?chat\s+in\s+(the|this)\s+channel\b/.test(lower) ||
     /\bchat\s+history\s+we\s+have\s+so\s+far\b/.test(lower) ||
-    /聊天记录|聊天历史|对话记录|全部聊天|所有聊天|这个聊天|当前对话|本对话/.test(t);
+    /\u804a\u5929\u8bb0\u5f55|\u804a\u5929\u5386\u53f2|\u5bf9\u8bdd\u8bb0\u5f55|\u5168\u90e8\u804a\u5929|\u6240\u6709\u804a\u5929|\u8fd9\u4e2a\u804a\u5929|\u5f53\u524d\u5bf9\u8bdd|\u672c\u5bf9\u8bdd/.test(t);
   if (!mentionsHistory) return null;
   const wantsExport =
     /\b(export|convert|save|download|put|turn|make|create|generate)\b/.test(lower) ||
-    /导出|转换|保存|生成|做成|转成/.test(t);
+    /\u5bfc\u51fa|\u8f6c\u6362|\u4fdd\u5b58|\u751f\u6210|\u505a\u6210|\u8f6c\u6210/.test(t);
   if (!wantsExport) return null;
   // A summary or analysis of history is model work, not an export,
   // unless a document format is explicitly requested with it.
   const formats: ChatExportFormat[] = [];
   if (/\bpdf\b/.test(lower)) formats.push('pdf');
-  if (/\bdocx\b/.test(lower) || /\bword\s+(document|file|doc)\b/.test(lower) || /word\s*文档/i.test(t)) formats.push('docx');
+  if (/\bdocx\b/.test(lower) || /\bword\s+(document|file|doc)\b/.test(lower) || /word\s*\u6587\u6863/i.test(t)) formats.push('docx');
   if (!formats.length) {
-    if (/\b(summarize|summary|analyse|analyze|review)\b/.test(lower) || /总结|分析/.test(t)) return null;
+    if (/\b(summarize|summary|analyse|analyze|review)\b/.test(lower) || /\u603b\u7ed3|\u5206\u6790/.test(t)) return null;
     formats.push('pdf');
   }
   // Default scope is the current chat (owner report 2026-12-17: "save
@@ -64,7 +64,7 @@ export function parseChatExportRequest(text: string): ChatExportRequest | null {
   // request; "all chat history" / "my chat history" means this chat.
   const explicitAll =
     /\b(all|every)\s+(of\s+)?(my\s+|the\s+)?(chats|conversations?)\b/.test(lower) || /\bevery\s+chat\b/.test(lower) ||
-    /全部聊天|所有聊天|全部对话|所有对话/.test(t);
+    /\u5168\u90e8\u804a\u5929|\u6240\u6709\u804a\u5929|\u5168\u90e8\u5bf9\u8bdd|\u6240\u6709\u5bf9\u8bdd/.test(t);
   return { scope: explicitAll ? 'all' : 'current', formats };
 }
 

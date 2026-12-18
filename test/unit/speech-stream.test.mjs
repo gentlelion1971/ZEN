@@ -28,10 +28,10 @@ test('speech-stream: voice ids match the two voices the Settings picker offers',
 });
 
 test('detectSpeechLanguage: Chinese, English, mixed majority, and neither', () => {
-  assert.equal(detectSpeechLanguage('你好，我是小明。'), 'zh');
+  assert.equal(detectSpeechLanguage('\u4f60\u597d，\u6211\u662f\u5c0f\u660e。'), 'zh');
   assert.equal(detectSpeechLanguage('Hello, how are you today?'), 'en');
-  assert.equal(detectSpeechLanguage('Hello 你好，今天怎么样？'), 'zh');
-  assert.equal(detectSpeechLanguage('你好 hello world, this is a test'), 'en');
+  assert.equal(detectSpeechLanguage('Hello \u4f60\u597d，\u4eca\u5929\u600e\u4e48\u6837？'), 'zh');
+  assert.equal(detectSpeechLanguage('\u4f60\u597d hello world, this is a test'), 'en');
   assert.equal(detectSpeechLanguage(''), 'unknown');
   assert.equal(detectSpeechLanguage('12345'), 'unknown');
   assert.equal(detectSpeechLanguage('... !!! ???'), 'unknown');
@@ -39,25 +39,25 @@ test('detectSpeechLanguage: Chinese, English, mixed majority, and neither', () =
 });
 
 test('detectSpeechLanguage: CJK punctuation counts, and a brand name does not flip a Chinese sentence', () => {
-  // The harness caught this one: "我是 ZEN，很高兴见到你。" has
+  // The harness caught this one: a Chinese greeting sentence has
   // only 8 Han characters against 9 Latin letters — without the
   // full-width punctuation it was detected as English and read aloud
   // with the English voice.
-  assert.equal(detectSpeechLanguage('我是 ZEN，很高兴见到你。'), 'zh');
-  assert.equal(detectSpeechLanguage('你好！'), 'zh');
-  assert.equal(detectSpeechLanguage('有什么我可以帮你的吗？'), 'zh');
+  assert.equal(detectSpeechLanguage('\u6211\u662f ZEN，\u5f88\u9ad8\u5174\u89c1\u5230\u4f60。'), 'zh');
+  assert.equal(detectSpeechLanguage('\u4f60\u597d！'), 'zh');
+  assert.equal(detectSpeechLanguage('\u6709\u4ec0\u4e48\u6211\u53ef\u4ee5\u5e2e\u4f60\u7684\u5417？'), 'zh');
   // The reverse: an English sentence that merely quotes a Chinese word
   // stays English.
-  assert.equal(detectSpeechLanguage('The word 你好 means hello.'), 'en');
+  assert.equal(detectSpeechLanguage('The word \u4f60\u597d means hello.'), 'en');
   assert.equal(detectSpeechLanguage('Use ZEN to write an email.'), 'en');
 });
 
 test('resolveSpeechVoice: the voice follows the reply language', () => {
-  assert.equal(resolveSpeechVoice('你好，今天怎么样？', 'en_US-lessac-medium'), ZH_TTS_VOICE);
+  assert.equal(resolveSpeechVoice('\u4f60\u597d，\u4eca\u5929\u600e\u4e48\u6837？', 'en_US-lessac-medium'), ZH_TTS_VOICE);
   assert.equal(resolveSpeechVoice('Hello, how are you?', 'zh_CN-huayan-medium'), EN_TTS_VOICE);
   // Mixed replies go to the majority language, per sentence in practice.
-  assert.equal(resolveSpeechVoice('Hello 你好，今天怎么样？', null), ZH_TTS_VOICE);
-  assert.equal(resolveSpeechVoice('你好 hello world, this is a test', null), EN_TTS_VOICE);
+  assert.equal(resolveSpeechVoice('Hello \u4f60\u597d，\u4eca\u5929\u600e\u4e48\u6837？', null), ZH_TTS_VOICE);
+  assert.equal(resolveSpeechVoice('\u4f60\u597d hello world, this is a test', null), EN_TTS_VOICE);
 });
 
 test('resolveSpeechVoice: ambiguous text falls back to the saved Settings voice, then the default', () => {
@@ -90,10 +90,10 @@ test('takeCompleteSentence: English sentences, quotes, and the offset', () => {
 });
 
 test('takeCompleteSentence: Chinese sentences and mixed text', () => {
-  assert.deepEqual(takeCompleteSentence('你好。我是小明。', 0), { sentence: '你好。', end: 3 });
-  assert.deepEqual(takeCompleteSentence('你好。我是小明。', 3), { sentence: '我是小明。', end: 8 });
-  assert.deepEqual(takeCompleteSentence('Hello 你好。今天怎么样？Fine.', 0), {
-    sentence: 'Hello 你好。',
+  assert.deepEqual(takeCompleteSentence('\u4f60\u597d。\u6211\u662f\u5c0f\u660e。', 0), { sentence: '\u4f60\u597d。', end: 3 });
+  assert.deepEqual(takeCompleteSentence('\u4f60\u597d。\u6211\u662f\u5c0f\u660e。', 3), { sentence: '\u6211\u662f\u5c0f\u660e。', end: 8 });
+  assert.deepEqual(takeCompleteSentence('Hello \u4f60\u597d。\u4eca\u5929\u600e\u4e48\u6837？Fine.', 0), {
+    sentence: 'Hello \u4f60\u597d。',
     end: 9,
   });
 });
@@ -115,9 +115,9 @@ test('splitCompleteSentences: complete sentences plus the trailing fragment', ()
     complete: ['One.', 'Two.'],
     rest: 'Three',
   });
-  assert.deepEqual(splitCompleteSentences('你好。我是小明'), {
-    complete: ['你好。'],
-    rest: '我是小明',
+  assert.deepEqual(splitCompleteSentences('\u4f60\u597d。\u6211\u662f\u5c0f\u660e'), {
+    complete: ['\u4f60\u597d。'],
+    rest: '\u6211\u662f\u5c0f\u660e',
   });
   assert.deepEqual(splitCompleteSentences(''), { complete: [], rest: '' });
   assert.deepEqual(splitCompleteSentences('No punctuation here'), { complete: [], rest: 'No punctuation here' });
@@ -126,10 +126,10 @@ test('splitCompleteSentences: complete sentences plus the trailing fragment', ()
 test('splitSpeechSentences: a finished text speaks every sentence, then the fragment', () => {
   assert.deepEqual(splitSpeechSentences('One. Two. Three'), ['One.', 'Two.', 'Three']);
   assert.deepEqual(splitSpeechSentences('Hello world.'), ['Hello world.']);
-  assert.deepEqual(splitSpeechSentences('你好。我是小明。很高兴见到你'), [
-    '你好。',
-    '我是小明。',
-    '很高兴见到你',
+  assert.deepEqual(splitSpeechSentences('\u4f60\u597d。\u6211\u662f\u5c0f\u660e。\u5f88\u9ad8\u5174\u89c1\u5230\u4f60'), [
+    '\u4f60\u597d。',
+    '\u6211\u662f\u5c0f\u660e。',
+    '\u5f88\u9ad8\u5174\u89c1\u5230\u4f60',
   ]);
   assert.deepEqual(splitSpeechSentences('  '), []);
 });

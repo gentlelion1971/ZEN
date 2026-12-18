@@ -130,6 +130,8 @@ export function buildSystemPrompt(
 }
 
 import { parseNativeAction, type NativeAction } from './native-action.js';
+import { evaluateToolPermission, redactSecrets, type SecurityProfile, type ToolPermissionState } from './security-policy.js';
+import { CheckpointStore, DurableBlackboard, contractPermissionsFrom, piecesFromSnapshot, rootContract, type BlackboardStatus } from './durable-blackboard.js';
 export interface AgentRunOptions {
   requestId?:string;
   /** Host-side revocation check; must return the same authorized tool contract. */
@@ -158,6 +160,13 @@ export interface AgentRunOptions {
    *  coalesced updating line. Never the main chat. */
   onProgress?: (message: string) => void;
   requestConfirmation: (req: ConfirmationRequest) => Promise<boolean>;
+  /** Security profile for the permission pipeline (default balanced). */
+  securityProfile?: SecurityProfile;
+  /** Data directory for durable blackboard checkpoints (P0 #3). When
+   *  omitted (tests, remote-only harnesses) no board is persisted. */
+  blackboardDir?: string;
+  /** Per-tool allow/ask/deny overrides chosen by the user. */
+  toolPermissionStates?: Record<string, ToolPermissionState>;
   signal?: AbortSignal;
   /** Qwen3 thinking mode for this run (local Ollama models only). */
   think?: boolean;
@@ -248,6 +257,40 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const request=userRequest(opts.requestId??'request',opts.currentRequest??'');
   const artifacts:TurnArtifact[]=[request];
   const puzzle=new PuzzleBoard(request.text,request.id);
+  // Durable blackboard (P0 #3+#4+#5) hook 1, turn start: root contract
+  // from the turn's resolved permissions. The board lives in memory
+  // until the first receipt or puzzle plan, so a plain no-tool chat
+  // turn leaves no checkpoint file. Checkpoint failures never fail the
+  // turn: the board is recovery state, not execution authority.
+  let board:DurableBlackboard|undefined;
+  let boardPersisted=false;
+  if(opts.blackboardDir&&request.text.trim()){
+    try{
+      board=DurableBlackboard.create({
+        requestText:request.text,
+        contract:rootContract({requestId:request.id,goal:request.text,
+          permissions:contractPermissionsFrom(opts.permissions,!opts.projectId,
+            opts.tools.map(tool=>tool.name))}),
+        store:new CheckpointStore(opts.blackboardDir)});
+    }catch{board=undefined;}
+  }
+  const checkpointBoard=(status?:BlackboardStatus):void=>{
+    if(!board)return;
+    try{
+      board.setPieces(piecesFromSnapshot({pieces:puzzle.pieces}));
+      board.state.pingPongRounds=puzzle.pingPongRounds;
+      board.checkpoint(status);
+      boardPersisted=true;
+    }catch{/* recovery state only; never break the turn */}
+  };
+  const interruptBoard=(reason:string):void=>{
+    if(!board||!boardPersisted)return;
+    try{
+      board.setPieces(piecesFromSnapshot({pieces:puzzle.pieces}));
+      board.state.pingPongRounds=puzzle.pingPongRounds;
+      board.interrupt(reason);
+    }catch{/* recovery state only; never break the turn */}
+  };
   let puzzlePlanSteps=0;
   let delegations=0;
   let toolsUnsupported = false;
@@ -305,6 +348,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         :typeof d?.filename==='string'?`file ${d.filename}`:summarizeResult(def.name,result);
       puzzle.recordReceipt(def.name,result.ok,summarizeResult(def.name,result),result.ok?artifact:undefined);
       opts.onProgress?.(puzzle.progressBoard());}
+    if(board){
+      board.budget.consume('toolCall');
+      board.ledger.append(result.ok?'tool-ok':'tool-fail',
+        summarizeResult(def.name,result),{tool:def.name});
+      checkpointBoard();
+    }
     const chartBlock=(result.data as {chartMarkdown?:unknown}|undefined)?.chartMarkdown;
     if(result.ok&&typeof chartBlock==='string'&&chartBlock.includes('```chart')&&!chartBlocks.includes(chartBlock))chartBlocks.push(chartBlock);
     try{
@@ -410,7 +459,18 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     limit: demoMode?DEMO_STEP_BUDGET:opts.browserRequest&&!opts.remote&&opts.pageReader?MAX_TOOL_ITERATIONS+6:MAX_TOOL_ITERATIONS,
     exhausted: exhaustedValue,
     record: (event, step, reason) => {
-      if (event === 'turn/end') logTurn();
+      if (event === 'turn/end') {
+        logTurn();
+        // Durable blackboard hook 2 (waiting/terminal state): only a
+        // board that actually checkpointed work is finalized, so plain
+        // chat still leaves no file. Aborted/error turns stay resumable.
+        if (board && boardPersisted) {
+          if (reason === 'aborted') interruptBoard('turn stopped before completion');
+          else if (reason === 'error') interruptBoard('turn ended with an error');
+          else if (reason === 'step-limit') checkpointBoard('blocked');
+          else checkpointBoard(puzzle.pieces.length && !puzzle.aligned() ? 'blocked' : 'done');
+        }
+      }
       if (event === 'step/start' || event === 'turn/end')
         logAgentEvent({type:event, step, reason, chatId:opts.chatId ?? null});
     },
@@ -697,9 +757,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(!opts.remote&&puzzle.pieces.length&&!puzzle.aligned()&&!toolsUnsupported){
           if(puzzle.canPingPong()){
             puzzle.pingPongRounds++;
+            const stall=board?.stall();
             reminder='Puzzle check before delivery - the pieces do not yet align with the request:\n'+
               puzzle.alignmentFeedback()+'\nContinue now: get/fix those pieces (tool, create-tool, create-agent, delegate, or alternative arguments). '+
-              'Do not repeat aligned pieces: '+puzzle.done().map(p=>p.title).join(', ')+'.';
+              'Do not repeat aligned pieces: '+puzzle.done().map(p=>p.title).join(', ')+'.'+
+              (stall?.stalled?'\nStall detected from the progress ledger: '+stall.reasons.join('; ')+
+                '. Change approach (alternative tool, agent, or arguments); do not repeat the same failed action.':'');
             opts.onProgress?.(puzzle.progressBoard()+'\nChecking missing/incorrect pieces before delivery.');
             return {kind:'continue'};
           }
@@ -742,6 +805,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             reminder=puzzleGuidance(demoMode)+' Current board:\n'+puzzle.progressBoard()+
               ' Start with the first missing piece now.';
             opts.onProgress?.(puzzle.progressBoard());
+            checkpointBoard();
           }else{
             reminder='That puzzle plan was not usable: 1-16 pieces, each with title and observable criterion. Replan once, or act directly with a real tool. No action ran.';
             opts.onProgress?.('Puzzle plan was invalid. Asking for a valid decomposition or direct action.');
@@ -785,17 +849,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           noActionStreak++;
           searchedCapabilities=true;
           const result=catalog.searchCapabilities(capabilitySearch.function.arguments?.query);
-          // Load the top matches immediately so the next step can call
-          // a real tool instead of spending another step selecting.
-          const loadedNames=result.matches.slice(0,3).map(m=>m.name);
-          if(loadedNames.length)catalog.select(loadedNames);
+          // searchCapabilities already auto-loaded the relevant window
+          // (3-8 matches, core top-up, retained tools) or the fallback
+          // set on no match. Report that actual loaded window; the old
+          // top-3 re-select undercounted it and could evict auto-loaded
+          // tools from the window the model was told about.
+          const loadedNames=result.loaded;
           if(noActionStreak>=2||discoverySteps>4){
             forceAction=true;
             reminder='Stop preparing. The matching tools are loaded. Call the best one NOW with concrete arguments from the user request, or answer from evidence already gathered. If it fails, try the next alternative (another loaded tool, web_search, browser) in this same turn - do not search or delegate again.';
           }
           opts.onProgress?.(result.matches.length?`Found ${result.matches.length} matching capabilities. No action ran in this step.\n`:'No matching capability. Acquisition guidance returned.\n');
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify(
-            call===capabilitySearch?{...result,executed:false,loaded:loadedNames,next:loadedNames.length?'These tools are now loaded: '+loadedNames.join(', ')+'. Call the best one now with real arguments.':result.next}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
+            call===capabilitySearch?{...result,executed:false,loaded:loadedNames,
+              next:result.matches.length?'These tools are now loaded: '+loadedNames.join(', ')+'. Call the best one now with real arguments.':'No matching capability; fallback tools are now loaded: '+loadedNames.join(', ')+'. Follow the acquisition guidance.'}:{ok:false,executed:false,detail:'Search capabilities first, then load and call them separately.'})});
           return {kind:'continue'};
         }
         const discovery=toolCalls.find(c=>c.function.name===discoverName);
@@ -817,7 +884,8 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onProgress?.(loaded?'Loaded tool definitions. No action ran in this step.\n':'Requested tool definitions were unavailable.');
           for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({
             ok:loaded && call===discovery,executed:false,
-            detail:loaded?'Definitions loaded. No action ran. Submit the required calls using the available schemas.':'Unknown tool name(s): '+(Array.isArray(names)?names:[names]).join(', ')+'. Names must come from zen_search_capabilities matches - search first, then select exact names. No action ran.'
+            ...(loaded&&call===discovery?{loaded:catalog.loadedNames()}:{}),
+            detail:loaded?'Definitions loaded ('+catalog.loadedNames().length+': '+catalog.loadedNames().join(', ')+'). No action ran. Submit the required calls using the available schemas.':'Unknown tool name(s): '+(Array.isArray(names)?names:[names]).join(', ')+'. Names must come from zen_search_capabilities matches - search first, then select exact names. No action ran.'
           })});
           return {kind:'continue'};
         }
@@ -881,16 +949,31 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             return {kind:'completed',value:'I could not verify the requested target. I stopped before performing this action.'};
           }
         }
-        // Autonomy principle: low-risk reversible local actions (incl.
-        // labeled demo creations) execute without confirmation; only
-        // high-risk/irreversible/external/send/delete confirm.
+        // Permission pipeline (security-policy.ts): tri-state, project
+        // permissions, profile, 2D risk x confirmation matrix, declared
+        // confirmation floor, secret redaction. Autonomy principle is
+        // preserved: low-risk reversible local actions (incl. labeled
+        // demo creations) execute without confirmation; high-risk,
+        // irreversible, external, send, money and delete confirm.
         const demoAutonomous = demoMode && DEMO_AUTONOMOUS_CREATES.has(def.name);
-        if ((def.requiresConfirmation || (demoMode && HIGH_RISK_TOOLS.has(def.name))) && !demoAutonomous) {
+        const decision = evaluateToolPermission({
+          toolName: def.name,
+          requiresConfirmation: def.requiresConfirmation
+            || (demoMode && HIGH_RISK_TOOLS.has(def.name)),
+          args, permissions: opts.permissions, projectId: opts.projectId,
+          profile: opts.securityProfile, toolStates: opts.toolPermissionStates,
+          demoAutonomous,
+        });
+        if (decision.action === 'deny') {
+          recordToolResult(def.name, false, `Permission denied: ${decision.reasons[0] ?? 'denied by policy'}`);
+          return {kind:'completed',value:'That action is not permitted by the current security settings. I stopped before this action and skipped the remaining steps.'};
+        }
+        if (decision.action === 'confirm') {
           const approved = await opts.requestConfirmation({
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             toolName: def.name,
-            summary: summarizeToolCall(def.name, args),
-            details: args,
+            summary: redactSecrets(summarizeToolCall(def.name, decision.redactedArgs)).text,
+            details: decision.redactedArgs,
           });
           opts.signal?.throwIfAborted();
           if (!approved) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {partitionText} from '../../dist/main/document-coverage.js';
 import {parseSemanticPlan,semanticPlan} from '../../dist/main/semantic-planner.js';
 import {wrapBareMath} from '../../dist/main/bare-math.js';
-test('all long text preserved exactly including whitespace and Unicode',()=>{const text=('page text\n中文😀\r\n'+ 'a'.repeat(9000)).repeat(30);const blocks=partitionText(text,1800);assert.equal(blocks.join(''),text);assert.ok(blocks.every(b=>b.length<=1800));});
+test('all long text preserved exactly including whitespace and Unicode',()=>{const text=('page text\n\u4e2d\u6587😀\r\n'+ 'a'.repeat(9000)).repeat(30);const blocks=partitionText(text,1800);assert.equal(blocks.join(''),text);assert.ok(blocks.every(b=>b.length<=1800));});
 test('surrogate pairs not split',()=>{const blocks=partitionText('a😀b😀c😀',2);assert.equal(blocks.join(''),'a😀b😀c😀');assert.ok(blocks.every(b=>!/[\uD800-\uDBFF]$/.test(b)));});
 test('empty and invalid block size',()=>{assert.deepEqual(partitionText(''),[]);assert.throws(()=>partitionText('a',0));});
 test('computer plan schema accepted',()=>assert.equal(parseSemanticPlan('{"kind":"computer","effort":"normal"}').kind,'computer'));

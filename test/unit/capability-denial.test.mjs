@@ -89,5 +89,5 @@ test('judge resource gate: ordinary answers spend no judge inference', () => {
   assert.equal(mayClaimInability('The capital of France is Paris.'), false);
   assert.equal(mayClaimInability('x = -1 (double root), x = 1.'), false);
   assert.equal(mayClaimInability('I cannot draw a realistic cat, limited to charts.'), true);
-  assert.equal(mayClaimInability('抱歉，我无法完成这个任务。'), true);
+  assert.equal(mayClaimInability('\u62b1\u6b49，\u6211\u65e0\u6cd5\u5b8c\u6210\u8fd9\u4e2a\u4efb\u52a1。'), true);
 });

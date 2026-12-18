@@ -9,7 +9,7 @@ const installed=(await res.json()).models.map(x=>x.name);
 const candidates=process.argv.slice(2).length?process.argv.slice(2):['qwen3:1.7b','qwen3:4b','qwen3:8b','qwen2.5:7b','qwen3:14b'].filter(x=>installed.includes(x));
 if(!candidates.length)throw Error('No supported benchmark models are installed');
 const make=(id,role,content)=>({id,role,content,chatId:'test',attachments:[]});
-const history=[make('1','user','Explain neutrino oscillations.'),make('2','assistant','Neutrinos can oscillate between flavors.'),make('3','user','Write a story about a UFO.'),make('4','assistant','Once upon a time, children found a spaceship in a forest.'),make('5','user','Translate this story into Chinese.'),make('6','assistant','从前，孩子们在森林里发现了一艘宇宙飞船。')];
+const history=[make('1','user','Explain neutrino oscillations.'),make('2','assistant','Neutrinos can oscillate between flavors.'),make('3','user','Write a story about a UFO.'),make('4','assistant','Once upon a time, children found a spaceship in a forest.'),make('5','user','Translate this story into Chinese.'),make('6','assistant','\u4ece\u524d，\u5b69\u5b50\u4eec\u5728\u68ee\u6797\u91cc\u53d1\u73b0\u4e86\u4e00\u8258\u5b87\u5b99\u98de\u8239。')];
 const task={kind:'translate',goal:'Translate the spaceship story into Chinese',requestIds:['5'],sourceIds:['message:4'],lastResultId:'6',status:'done'};
 const cases=[
  ['Can you move my mouse?',history,task,'computer','standalone',[]],

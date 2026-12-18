@@ -314,11 +314,11 @@ export function isChartRequest(text: string): boolean {
 const IMAGE_VERBS = /\b(draw|paint|sketch|generate|create|make|want)\b/i;
 const IMAGE_NOUNS = /\b(image|picture|photo|painting|illustration|artwork|logo|poster)\b/i;
 
-/** A repeat picture request (v0.2.35): "draw again" / "再画一张" —
+/** A repeat picture request (v0.2.35): "draw again" (or the Chinese equivalent) —
  *  the user just drew a picture and wants another one like it, with
  *  no new subject named. "draw again" has no picture noun and no
  *  concrete object, so the plain image check misses it — on
- *  2026-12-01 "哎你好，帮我再draw again" fell to Chat instead of
+ *  2026-12-01 a mixed Chinese/English "draw again" fell to Chat instead of
  *  drawing. Only a repeat of the LAST picture prompt counts, so the
  *  caller must pass it; without one there is nothing to repeat. A
  *  bare "again" is NOT enough (it could mean "say that again"). */
@@ -326,7 +326,7 @@ export function isRepeatImageRequest(text: string): boolean {
   const lower = text.toLowerCase();
   if (/\b(draw|paint|sketch)\s+(it\s+)?again\b/i.test(lower)) return true;
   if (/\b(draw|paint|sketch)\s+(another|one more)\b/i.test(lower)) return true;
-  if (/再[画畫]|再来一张|再來一張/.test(text)) return true;
+  if (/\u518d[\u753b\u756b]|\u518d\u6765\u4e00\u5f20|\u518d\u4f86\u4e00\u5f35/.test(text)) return true;
   return false;
 }
 
