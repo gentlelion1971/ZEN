@@ -141,11 +141,15 @@ test('agent: malformed XML tool call retries with correction and keeps completed
     callLine('computer_inventory', 'Demo 2: system.'),
     [xmlError],
     { done: true, message: { content: 'Demo 1 email: 1 account. Demo 2 system: RTX 3060. Demo 3 documents next.' } },
+    // Seeded demo pieces: missing pieces ping-pong before delivery.
+    { done: true, message: { content: 'Demo 1 email: 1 account. Demo 2 system: RTX 3060. Demo 3 documents next.' } },
+    { done: true, message: { content: 'Demo 1 email: 1 account. Demo 2 system: RTX 3060. Demo 3 documents next.' } },
+    { done: true, message: { content: 'Demo 1 email: 1 account. Demo 2 system: RTX 3060. Demo 3 documents next.' } },
   ], bodies);
   const answer = await demoTurn();
   assert.match(answer, /Demo 3 documents next/);
   assert.doesNotMatch(answer, /XML syntax error|<function>/);
-  assert.equal(bodies.length, 4, 'two tool steps, one failure, one corrected retry');
+  assert.equal(bodies.length, 7, 'two tool steps, one failure, one corrected retry, one puzzle alignment ping-pong');
   const retryText = JSON.stringify(bodies[3].messages);
   assert.match(retryText, /malformed XML/);
   assert.match(retryText, /email_list_accounts, computer_inventory/);
