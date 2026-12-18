@@ -877,3 +877,5 @@ Owner demo screenshots: narration numbered itself, failures stopped, browser fla
 Integration CI: Ubuntu build first run failed, Windows build/runtime + Ubuntu runtime green; retriggering to distinguish flake.
 
 English-only repository (owner 2026-12-18): audited all tracked files; 48 files held 1,534 literal CJK characters, almost all functional Chinese-language handling (user-input patterns, i18n replies, fixtures), now written as \uXXXX escapes with English comments, behavior unchanged. Comments/docs translated to English. Pre-ZEN brand removed everywhere (LICENSE copyright, migration identifiers assembled from parts internally for compatibility only); historical legacy README deleted; README rewritten to project/features/modules/structure only, third-party notices stay in THIRD_PARTY_NOTICES.md. Guard test/unit/english-only-repo.test.mjs scans tracked files for literal CJK and the legacy brand. Evidence: build pass; focused unit (translation, chat-export, speech-stream, resident-orchestrator, capability-denial, conversation-context, image, local-turn, english-only guard) 146/146.
+
+CI retrigger: local full unit 1289/1289, GUI 39/39.
