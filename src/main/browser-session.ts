@@ -93,7 +93,7 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
       // browser requests) must stay on the authorized origin. Subframe
       // embeds and passive subresources may load cross-origin so the page
       // can render; they grant the agent no authority there.
-      if(request.isNavigationRequest()&&!request.frame().parentFrame()&&url.origin!==origin)
+      if(request.isNavigationRequest()&&!request.frame().parentFrame()&&url.origin!==(sessions.get(chat)?.origin??origin))
         return route.abort();
       return route.continue();
     });
@@ -566,7 +566,7 @@ export class BrowserSession {
     }
   }
   private revision=0;
-  constructor(readonly chat:string,readonly origin:string,readonly channel:string,
+  constructor(readonly chat:string,public origin:string,readonly channel:string,
     private browser:Browser,readonly context:BrowserContext){
     if(sessions.has(chat))throw Error('A browser session already exists.');
     sessions.set(chat,this);
@@ -706,10 +706,15 @@ export class BrowserSession {
     const session=sessions.get(chat);
     if(!session)return;
     if(session.busy||session.mode!=='idle')throw Error('Resume or stop the current browser session first.');
-    if(session.origin!==origin||session.channel!==channel){
-      if(session.lastSearchPhrase||session.detailOffers.size||session.shoppingConstraints)
-        shoppingCarry.set(chat,{phrase:session.lastSearchPhrase,detailOffers:new Map(session.detailOffers),resultsOffers:session.lastResultsOffers,constraints:session.shoppingConstraints});
-      session.close();return;
+    if(session.channel!==channel){session.close();return;}
+    if(session.origin!==origin){
+      // Same window, new authorized origin (owner 2026-12-18: browser
+      // flashed open/closed every ~2s as search providers rotated).
+      // Retarget in place instead of close+relaunch; authority moves
+      // only to the host-bound origin the caller just validated, and
+      // stale refs/results from the old origin are dropped.
+      session.origin=origin;session.verifiedUrl=undefined;session.verifiedPage=undefined;
+      session.results.clear();session.history.length=0;session.listingReturn=undefined;
     }
     session.references.clear();
     session.beginResults();

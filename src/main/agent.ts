@@ -7,7 +7,7 @@ import {CAPABILITY_DENIAL_GUIDANCE,INABILITY_JUDGE_SYSTEM,inabilityEvidenceProbl
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {assistantResult,assertTurnInvariants,internalInstruction,requestAnchor,specialistTaskArtifact,toModelMessage,toolReceipt,userRequest,type TurnArtifact} from './typed-messages.js';
-import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
+import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,DEMO_PIECES,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
 // Agent turn loop: sends the conversation to Ollama with tools, executes any
 // tool calls (asking the user first when the tool needs confirmation), and
 // loops until the model answers with plain text.
@@ -300,8 +300,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
     catch(error){result={ok:false,error:error instanceof Error?error.message:String(error)};}
     partialResults.push({ name: def.name, ok: result.ok, summary: summarizeResult(def.name,result) });
     artifacts.push(toolReceipt(request,def.name,result.ok,summarizeResult(def.name,result)));
-    if(puzzle.pieces.length){puzzle.recordReceipt(def.name,result.ok,summarizeResult(def.name,result));
-      opts.onProgress?.(puzzle.progressLine());}
+    if(puzzle.pieces.length){const d=result.data as {chartMarkdown?:unknown;filename?:unknown}|undefined;
+      const artifact=typeof d?.chartMarkdown==='string'?d.chartMarkdown
+        :typeof d?.filename==='string'?`file ${d.filename}`:summarizeResult(def.name,result);
+      puzzle.recordReceipt(def.name,result.ok,summarizeResult(def.name,result),result.ok?artifact:undefined);
+      opts.onProgress?.(puzzle.progressBoard());}
     const chartBlock=(result.data as {chartMarkdown?:unknown}|undefined)?.chartMarkdown;
     if(result.ok&&typeof chartBlock==='string'&&chartBlock.includes('```chart')&&!chartBlocks.includes(chartBlock))chartBlocks.push(chartBlock);
     try{
@@ -370,12 +373,16 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let escalatedToSpecialist = false;
   const demoRequestText = opts.currentRequest ??
     [...opts.messages].reverse().find((m) => m.role === 'user')?.content;
+  if (demoMode && isBroadDemoRequest(demoRequestText) && !puzzle.pieces.length) {
+    puzzle.decompose(DEMO_PIECES);
+    opts.onProgress?.(puzzle.progressBoard());
+  }
   if (demoMode) reminder = 'Demo mode: you create the demo task list yourself, then execute each item one by one with a real tool - narration is not a demonstration, and searching/selecting/delegating are preparation, not progress. ' +
     'Prefer read-only checks; low-risk reversible creations (calendar demo event, reminder, task, tracking) run autonomously without asking, host-labeled [ZEN demo] and cleaned up after the turn. ' +
     'A chart/diagram demo must fetch or compute real numbers and emit a rendered ```chart (or ```mermaid) block plus the same numbers as a table; never narrate a chart you did not emit, and label sample data as sample. ' +
     'If a tool fails, try the next alternative in this same turn; if none works, note the skip honestly and continue to the next demo item - one failure never ends the demo. ' +
     'Never send email/messages, delete real data, submit forms, pay, or change settings in a demo. ' +
-    'Finish only when each demo item has a tool receipt (or rendered artifact) or an honest skip note; summarize per item in plain words (counts and names), never raw JSON. '+puzzleGuidance(true);
+    'Finish only when each demo item has a tool receipt (or rendered artifact) or an honest skip note; summarize per item in plain words (counts and names), never raw JSON. The host board below numbers the pieces - do not invent your own Demo numbering, execute piece by piece in board order, and when a piece fails use an alternative route for that same piece before moving on. Board:\n'+puzzle.progressBoard()+'\n'+puzzleGuidance(true);
   const summarizeResult = (name: string, result: ToolResult): string => summarizeToolResultHuman(name, result);
   const partialAnswer = (note: string): string => {
     const sections: string[] = [];
@@ -667,6 +674,23 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onProgress?.('No recorded evidence yet. Asking for a recorded finding or honest coverage before finishing.');
           return {kind:'continue'};
         }
+        // General puzzle invariant (all domains, owner 2026-12-18):
+        // a failed receipt is an incorrect piece, not an ending. A draft
+        // finish that leaves a failure with no later successful
+        // alternative ping-pongs once for another route (alternative
+        // tool/arguments, create tool/agent, delegate, escalate).
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&!demoMode&&
+           partialResults.some(r=>!r.ok)&&
+           !partialResults.slice(partialResults.map(r=>r.ok).lastIndexOf(false)+1).some(r=>r.ok)&&
+           denialCorrections<2&&content.trim()){
+          denialCorrections++;
+          reminder='Puzzle check: a tool failed ('+partialResults.filter(r=>!r.ok).map(r=>r.name).join(', ')+
+            ') and no alternative has succeeded yet. Do not stop at the failure: try another route now '+
+            '(different tool or arguments, zen_create_tool, zen_create_agent, delegate, or escalate with what was tried), '+
+            'then finish with the result artifact or an honest blocked report naming the piece.';
+          opts.onProgress?.('A piece failed with no successful alternative yet. Ping-ponging another route.');
+          return {kind:'continue'};
+        }
         // Puzzle alignment: feedback is not delivery. If pieces are
         // missing/incorrect, ping-pong another round instead of
         // delivering a partial as done; budget ends in honest report.
@@ -676,17 +700,17 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             reminder='Puzzle check before delivery - the pieces do not yet align with the request:\n'+
               puzzle.alignmentFeedback()+'\nContinue now: get/fix those pieces (tool, create-tool, create-agent, delegate, or alternative arguments). '+
               'Do not repeat aligned pieces: '+puzzle.done().map(p=>p.title).join(', ')+'.';
-            opts.onProgress?.(puzzle.progressLine()+' Checking missing/incorrect pieces before delivery.');
+            opts.onProgress?.(puzzle.progressBoard()+'\nChecking missing/incorrect pieces before delivery.');
             return {kind:'continue'};
           }
-          return {kind:'completed',value:stripToolError(content+puzzle.blockedReport())};
+          return {kind:'completed',value:stripToolError(content+puzzle.delivery()+puzzle.blockedReport())};
         }
         if (toolsUnsupported && opts.remote) {
           return {kind:"completed",value:stripToolError(
             `${content}\n\nNote: ${opts.remote.label} does not support tool calling, so I answered without using tools — I could not check email, calendar, or files with this model. Pick a model that supports function calling to use tools.`,
           )};
         }
-        return {kind:"completed",value:stripToolError(browserTaskState&&browserTaskState.stepsUsed>0?content+'\n\n'+browserTaskState.coverageNote():content)};
+        return {kind:"completed",value:stripToolError((browserTaskState&&browserTaskState.stepsUsed>0?content+'\n\n'+browserTaskState.coverageNote():content)+(puzzle.pieces.length&&!content.includes('Puzzle results (')?puzzle.delivery():''))};
       }
 
       // Pre-dispatch stops have no handler receipt. Publish a failed
@@ -715,9 +739,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               if(update.status==='done')puzzle.recordEvidence(update.pieceId,update.evidence);
               else puzzle.markBlocked(update.pieceId,update.evidence);
             }
-            reminder=puzzleGuidance(demoMode)+' Current board: '+puzzle.progressLine()+
+            reminder=puzzleGuidance(demoMode)+' Current board:\n'+puzzle.progressBoard()+
               ' Start with the first missing piece now.';
-            opts.onProgress?.(puzzle.progressLine());
+            opts.onProgress?.(puzzle.progressBoard());
           }else{
             reminder='That puzzle plan was not usable: 1-16 pieces, each with title and observable criterion. Replan once, or act directly with a real tool. No action ran.';
             opts.onProgress?.('Puzzle plan was invalid. Asking for a valid decomposition or direct action.');

@@ -342,12 +342,12 @@ try {
   await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
     setter.call(t,'show me a demo of your skills one by one'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   await clickText('Send', true);
-  const demoOk = await waitFor('demo', async () => /Demo complete:/.test(await bodyText()) && /Demo evidence:/.test(await bodyText()), 90000);
+  const demoOk = await waitFor('demo', async () => /Demo complete:/.test(await bodyText()) && /Demo evidence:/.test(await bodyText()) && /Puzzle results \(\d+\/8 aligned\)/.test(await bodyText()), 90000);
   await sleep(1500); await shot('07b-demo');
   const demoText = await bodyText();
   const demoChart = await ev(`document.querySelectorAll('canvas').length >= 2`);
   check('demo: executed real tools, chart rendered, evidence ledger, no raw JSON dump',
-    demoOk && demoChart && /weather_current: succeeded/.test(demoText) && !/\{"id":|imap\./.test(demoText),
+    demoOk && demoChart && /weather_current: succeeded/.test(demoText) && /Puzzle results/.test(demoText) && /Live weather data/.test(demoText) && !/\{"id":|imap\./.test(demoText),
     demoText.slice(demoText.lastIndexOf('Demo complete')).slice(0, 300).replace(/\n/g, ' '));
   // Typed message model (owner 2026-12-18): the user bubble keeps the
   // verbatim original request; specialist narration never renders as You.

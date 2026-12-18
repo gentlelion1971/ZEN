@@ -148,3 +148,18 @@ export function demoFinishProblem(
     return `tool(s) failed (${failed.join(', ')}) and the draft neither retries an alternative nor notes the skip`;
   return null;
 }
+
+/** Host-seeded demo board (owner 2026-12-18): a one-by-one demo is
+ *  pieces from the start, so numbering, evidence and failure ping-pong
+ *  come from the board even when the model never calls zen_puzzle_plan.
+ *  The model still chooses how to get each piece. */
+export const DEMO_PIECES = [
+  { title: 'Calendar', criterion: 'A labeled demo calendar event is created and listed', route: 'tool' as const, expectedTools: ['calendar_add', 'event_create', 'calendar_list'] },
+  { title: 'Email accounts', criterion: 'Connected email accounts are listed', route: 'tool' as const, expectedTools: ['email_list_accounts', 'email_list_inbox'] },
+  { title: 'Document creation', criterion: 'A sample document file is created', route: 'tool' as const, expectedTools: ['file_create_docx', 'file_create_pdf', 'document_create'] },
+  { title: 'Math and chart', criterion: 'Math is solved and a chart block renders', route: 'tool' as const, expectedTools: ['math_solve', 'math_plot_data', 'math_evaluate'] },
+  { title: 'Image generation', criterion: 'An image is generated or setup state is reported from a real receipt', route: 'tool' as const, expectedTools: ['image_generate'] },
+  { title: 'Live weather data', criterion: 'Current weather is fetched in the background', route: 'tool' as const, expectedTools: ['weather_current'] },
+  { title: 'Web search', criterion: 'Web search results are retrieved', route: 'tool' as const, expectedTools: ['web_search', 'web_lookup'] },
+  { title: 'System status', criterion: 'Disk/RAM status is read from the computer', route: 'tool' as const, expectedTools: ['computer_inventory'] },
+];
