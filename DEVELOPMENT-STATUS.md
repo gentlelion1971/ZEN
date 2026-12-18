@@ -807,3 +807,4 @@ Owner demo screenshots: narration numbered itself, failures stopped, browser fla
 Integration CI: Ubuntu build first run failed, Windows build/runtime + Ubuntu runtime green; retriggering to distinguish flake.
 
 CI fix: browser-shopping-flow test updated to retarget contract (reuse returns same session; old close/relaunch assertion hung Ubuntu unit).
+Full unit locally 1246/1246 after updating XML demo test for seeded-piece ping-pong rounds.
