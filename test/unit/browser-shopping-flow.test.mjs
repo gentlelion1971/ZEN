@@ -92,14 +92,12 @@ test('refine cheaper, compare first three, cross-site carry-over',{timeout:12000
   assert.match(page().url(),/\/search\?/,'back on results');
   assert.equal(browserState(chat).mode,'idle');
 
-  // Same item on another site: reuse() closes A (new origin/authority),
-  // shopping context carries into the new session.
-  assert.equal(BrowserSession.reuse(chat,originB,channel),undefined);
-  const browserB=await chromium.launch(process.env.ZEN_TEST_CHROMIUM
-    ?{headless:true,timeout:15000,executablePath:process.env.ZEN_TEST_CHROMIUM}
-    :{headless:true,timeout:15000,channel});
-  t.after(async()=>browserB.close().catch(()=>{}));
-  session=await createScopedBrowserSession(chat,originB,channel,browserB);
+  // Same item on another site: reuse() retargets the same visible
+  // window to the new authorized origin (no close+relaunch flash);
+  // shopping context carries within the session.
+  const reused=BrowserSession.reuse(chat,originB,channel);
+  assert.ok(reused,'same window retargeted cross-origin');
+  session=reused;
   assert.equal(session.searchPhrase(),'black boys shoes size 7','constraints carried cross-site');
   await navigateVisible(session.context,originB+'/',session.signal,session);
   const foundB=await searchSite(session,session.searchPhrase());
