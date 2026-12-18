@@ -796,3 +796,5 @@ maintenance 73/73; packaged GUI 39/39 incl. graceful window-close quit
 exiting the whole Electron process group. Physical Windows retest:
 install with tray-hidden ZEN, confirm processes gone before staging and
 none resident after completion until shortcut launch.
+
+Integration recheck: build pass, full unit 1245/1245, maintenance 73/73 locally; Ubuntu CI first run failed, retriggered.
