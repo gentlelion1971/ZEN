@@ -279,7 +279,7 @@ async function streamWithLease(opts: ChatStreamOptions, baseUrl: string, keepAli
       // v0.2.37: explicit context window (see DEFAULT_NUM_CTX) — the
       // old code sent no `options` at all, so Ollama used its 2048
       // default and silently truncated long turns.
-      options: { num_ctx: opts.numCtx ?? DEFAULT_NUM_CTX },
+      options: { num_ctx: opts.numCtx ?? numCtxForModel(opts.model) },
     }),
     signal: opts.signal,
   });
@@ -444,6 +444,18 @@ export function mapOllamaChatError(raw: string): { code: number; userMessage: st
  *  a long user text plus the system prompt plus the full history
  *  overflowed it silently and the model lost the instruction. */
 export const DEFAULT_NUM_CTX = 8192;
+
+/** Context window by model size (owner demo, 2026-12-17: long history
+ *  stopped the turn at 8192). qwen3.5:9b-class models (<=10B) get 16384:
+ *  ~6.6 GB weights + KV cache still fits a 12 GB RTX 3060. Larger tags
+ *  (14B+) stay at 8192 where KV cache would crowd VRAM. Unknown tags
+ *  keep the safe default. Compaction (agent-context.ts) still bounds
+ *  every step, so a bigger window is headroom, not a crutch. */
+export function numCtxForModel(model: string): number {
+  const size = /:(\d+(?:\.\d+)?)b\b/i.exec(String(model ?? ''));
+  if (size && Number(size[1]) <= 10) return 16384;
+  return DEFAULT_NUM_CTX;
+}
 
 /** Tokens held back for the model's reply when trimming history
  *  (v0.2.37): the input must leave room for the answer, or the

@@ -2,6 +2,7 @@ import {falseCompletionClaim,toolEffect,type ActionEvidence} from './action-evid
 import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog,puzzlePlanName,searchCapabilitiesName} from './agent-context.js';
 import {parsePuzzlePlan,parsePuzzleUpdates,PuzzleBoard,puzzleGuidance} from './orchestrator-puzzle.js';
+import {SHOPPING_PERSISTENCE_GUIDANCE,shoppingGiveUpProblem} from './shopping-persistence.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,demoFinishProblem,demoLabelArgs,HIGH_RISK_TOOLS,isBroadDemoRequest,isDemoRequest,summarizeToolResultHuman} from './demo-mode.js';
@@ -10,7 +11,7 @@ import {DEMO_AUTONOMOUS_CREATES,DEMO_STEP_BUDGET,demoCleanupFor,demoEvidence,dem
 // loops until the model answers with plain text.
 // All code, comments, log messages and docs in this project are English only.
 
-import { isOllamaXmlToolCallError, ollamaChatStream, parseXmlToolCalls, trimHistoryForContext, type OllamaMessage, type OllamaToolDef } from './ollama.js';
+import { isOllamaXmlToolCallError, numCtxForModel, ollamaChatStream, parseXmlToolCalls, trimHistoryForContext, type OllamaMessage, type OllamaToolDef } from './ollama.js';
 import { openAiChatStream } from './openai-chat.js';
 import { logAgentEvent } from './agent-log.js';
 import type { TraceToolCall } from './chat-trace.js';
@@ -133,6 +134,7 @@ export interface AgentRunOptions {
   refreshTool?:(tool:ToolDefinition)=>ToolDefinition|undefined;
   browserRequest?:string;
   browserRecentUserText?:string;
+  searchProvider?:string;
   allowSiteSearch?:boolean;
   pageReader?:()=>ToolDefinition|undefined;
   currentRequest?: string;
@@ -197,7 +199,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown>): string 
 
 /** Run one agent turn. Returns the final assistant text. */
 export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
-  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserRecentUserText:opts.browserRecentUserText,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)(opts.onProgress??((m:string)=>opts.onThinking?.(m+"\n")))(message);} };
+  const ctx: ToolContext = { requestId:opts.requestId,browserRequest:opts.browserRequest,browserRecentUserText:opts.browserRecentUserText,searchProvider:opts.searchProvider,browserChat:opts.chatId,projectId: opts.projectId, permissions: opts.permissions, createdFiles: [], signal: opts.signal, onProgress: message => {if(!opts.signal?.aborted)(opts.onProgress??((m:string)=>opts.onThinking?.(m+"\n")))(message);} };
   const byName = new Map(opts.tools.map((t) => [t.name, t]));
   const refresh=(tool:ToolDefinition|undefined)=>tool&&(opts.refreshTool?opts.refreshTool(tool):tool);
   const messages:OllamaMessage[]=opts.remote?trimHistoryForContext(opts.messages):[];
@@ -329,11 +331,30 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   // successful fetch always shows its graph (owner NVIDIA chart,
   // 2026-12-17: fetch succeeded, final was partial text, no chart).
   const chartBlocks: string[] = [];
+  // Everything streamed to the user this turn (owner math+graph,
+  // 2026-12-17: output appeared, then an error stop replaced it with
+  // only a conclusion). Errors append an honest status BELOW this
+  // preserved content; completed pieces are never replaced.
+  let streamedText = '';
+  const captureCharts = (text: string): void => {
+    for (const match of text.matchAll(/```(?:chart|mermaid)\n[\s\S]*?```/g))
+      if (!chartBlocks.includes(match[0])) chartBlocks.push(match[0]);
+  };
+  const emitToken = (token: string): void => {
+    if (opts.signal?.aborted) return;
+    streamedText += token;
+    captureCharts(streamedText);
+    opts.onToken(token);
+  };
   let xmlToolCallRetries = 0;
+  // Context compaction level: raised when the provider still rejects a
+  // step for context length; the step retries compacted, never stops.
+  let compactLevel = 0;
   const demoMode = isDemoRequest(opts.currentRequest) ||
     isDemoRequest([...opts.messages].reverse().find((m) => m.role === 'user')?.content);
   const demoCleanups: Array<{ tool: string; args: Record<string, unknown>; label: string }> = [];
   let demoCorrections = 0;
+  let shoppingCorrections = 0;
   const demoRequestText = opts.currentRequest ??
     [...opts.messages].reverse().find((m) => m.role === 'user')?.content;
   if (demoMode) reminder = 'Demo mode: you create the demo task list yourself, then execute each item one by one with a real tool - narration is not a demonstration, and searching/selecting/delegating are preparation, not progress. ' +
@@ -345,7 +366,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const summarizeResult = (name: string, result: ToolResult): string => summarizeToolResultHuman(name, result);
   const partialAnswer = (note: string): string => {
     const sections: string[] = [];
-    if (partialText.length) sections.push(partialText.join('\n\n'));
+    const streamed = streamedText.trim();
+    if (streamed) sections.push(streamed);
+    for (const text of partialText)
+      if (text && !streamed.includes(text)) sections.push(text);
+    captureCharts(sections.join('\n\n'));
+    for (const block of chartBlocks)
+      if (!sections.join('\n\n').includes(block)) sections.push(block);
     if (partialResults.length) {
       sections.push('Completed so far:\n' + partialResults
         .map((entry) => `- ${entry.name}: ${entry.ok ? 'succeeded' : 'failed'} — ${entry.summary}`)
@@ -377,12 +404,13 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
       // invalidate the whole prefix cache on every correction step.
       const input=reminder?[...opts.messages.slice(0,-1),{role:'system' as const,content:reminder},...opts.messages.slice(-1)]:opts.messages;
       reminder=undefined;
-      const context=opts.remote?messages:localStepMessages(input,messages,visible);
-      if(!context){
-        const value='I stopped because this step exceeded the local context window. I could not verify completion.';
-        opts.onToken(value);
-        return {kind:'completed',value};
-      }
+      // Compaction, never a terminal context stop (owner long-history
+      // demo): history/tool results shrink, board state is preserved,
+      // and the model continues this same turn.
+      const context=opts.remote?messages:localStepMessages(input,messages,visible,{
+        numCtx:numCtxForModel(opts.model),
+        boardSummary:puzzle.pieces.length?puzzle.compactSummary():undefined,
+        compactLevel});
       let turn: { content: string; toolCalls: Array<{ function: { name: string; arguments: Record<string, unknown> } }>; toolsUnsupported?: boolean };
       try {
         turn = opts.remote
@@ -392,7 +420,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               model: opts.remote.modelName,
               messages,
               tools,
-              onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
+              onToken: emitToken,
               signal: opts.signal,
             })
           : await ollamaChatStream({
@@ -400,7 +428,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               messages:context,
               tools:visible,
               think: opts.think,
-              onToken: token=>{if(!opts.signal?.aborted)opts.onToken(token);},
+              onToken: emitToken,
               onThinking: token=>{if(!opts.signal?.aborted)opts.onThinking?.(token);},
               signal: opts.signal,
             });
@@ -410,6 +438,16 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if (typeof partial === 'string' && partial.trim()) {
           const cleaned = parseXmlToolCalls(partial).content;
           if (cleaned && !partialText.includes(cleaned)) partialText.push(cleaned);
+        }
+        if (!opts.remote && compactLevel < 2 &&
+            /context (?:length|window)|exceeds the model context/i.test(
+              error instanceof Error ? error.message : String(error))) {
+          compactLevel++;
+          reminder = 'The previous step exceeded the context window and was compacted: ' +
+            'earlier history and tool results are summarized above, completed actions must not be repeated. ' +
+            'Continue the task from the preserved state (puzzle board and latest results).';
+          opts.onProgress?.('Context window exceeded. Compacting history and retrying this step.');
+          return {kind:'continue'};
         }
         if (isOllamaXmlToolCallError(error) && xmlToolCallRetries < 2) {
           xmlToolCallRetries++;
@@ -422,10 +460,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onProgress?.('The model produced a malformed tool call. Retrying with correction feedback.');
           return {kind:'continue'};
         }
-        if (partialResults.length || partialText.length) {
+        if (partialResults.length || partialText.length || streamedText.trim() || chartBlocks.length) {
+          const detail = error instanceof Error ? error.message : String(error);
           return {kind:'completed',value:partialAnswer(isOllamaXmlToolCallError(error)
             ? malformedNote
-            : 'I could not finish the remaining steps. The completed results above are preserved — ask me to continue and I will pick up from there without repeating finished steps.')};
+            : `Status: I could not finish the remaining steps (${detail}). Everything above is preserved as completed — ask me to continue and I will pick up from there without repeating finished steps.`)};
         }
         if (isOllamaXmlToolCallError(error)) {
           return {kind:'completed',value:'The local model produced a malformed tool call and I could not recover it. Please send the request again.'};
@@ -535,6 +574,20 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
               'If a tool failed, try the next alternative (background data tool, another tool, web_search, browser); if none works, note that item skipped and move to the next skill. '+
               'Finish only with per-item evidence or honest skip notes.';
             opts.onProgress?.('Demo finish had no evidence. Continuing execution with the receipt ledger.');
+            return {kind:'continue'};
+          }
+        }
+        // Shopping give-up check (owner Windows 2026-12-17: boy shoes
+        // size 7, DuckDuckGo blocked repeatedly, apology + retailer
+        // list, Done). Blocked piece -> ping-pong alternative route.
+        if(!demoMode&&!opts.remote&&!readingPage&&!toolsUnsupported&&shoppingCorrections<3){
+          const problem=shoppingGiveUpProblem(content,partialResults);
+          if(problem){
+            shoppingCorrections++;
+            forceAction=true;
+            reminder='Not finished: '+problem+'. '+SHOPPING_PERSISTENCE_GUIDANCE+
+              ' Continue now with a real tool call on an untried route; do not repeat the failed provider/query unchanged and do not apologize-and-stop.';
+            opts.onProgress?.('Search blocked and draft gave up. Continuing via another provider or a retailer directly.');
             return {kind:'continue'};
           }
         }
@@ -815,8 +868,14 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let finalText = turnResult === exhaustedValue && (partialResults.length || partialText.length)
     ? partialAnswer('I used the full step budget before finishing every remaining step. The completed results above are preserved — ask me to continue and I will pick up from there.')
     : turnResult;
+  captureCharts(streamedText);
+  // A short conclusion must not replace richer streamed work (math
+  // derivation + graph) that the user already saw.
+  if (streamedText.trim().length > finalText.trim().length + 200 &&
+      !streamedText.includes(finalText.trim().slice(0, 120)))
+    finalText = `${streamedText.trim()}\n\n${finalText.trim()}`;
   for (const block of chartBlocks) {
-    if (!finalText.includes('```chart')) finalText = `${finalText.trim()}\n\n${block}`;
+    if (!finalText.includes(block)) finalText = `${finalText.trim()}\n\n${block}`;
   }
   if (demoMode && partialResults.length && !finalText.includes('Demo evidence:')) {
     finalText += '\n\nDemo evidence:\n' + demoEvidence(partialResults).ledger;

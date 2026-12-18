@@ -1,4 +1,5 @@
 import {boundSearch,publicSearchTarget,searchSite,SEARCH_BINDING_ERROR} from '../browser-search.js';
+import {looksBlocked,parseProviderResults,parseSearchProvider,providerOrder,providerTarget,type SearchProvider} from '../search-providers.js';
 import {parseShoppingConstraints,hasShoppingConstraints} from '../shopping-constraints.js';
 import {browserTask,BROWSER_ITERATION_ERROR} from '../browser-iteration.js';
 // Browser tools: web lookup, web search, form filling/submission, price comparison.
@@ -142,12 +143,12 @@ function parseDuckDuckGoLite(html: string): SearchResult[] {
     }));
 }
 
-async function fetchDuckDuckGoLite(query: string): Promise<string> {
+async function fetchSearchPage(url: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
     const response = await fetch(
-      `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`,
+      url,
       {
         signal: controller.signal,
         headers: {
@@ -158,7 +159,7 @@ async function fetchDuckDuckGoLite(query: string): Promise<string> {
       },
     );
     if (!response.ok) {
-      throw new Error(`DuckDuckGo Lite returned HTTP ${response.status}`);
+      throw new Error(`Search provider returned HTTP ${response.status}`);
     }
     return await response.text();
   } finally {
@@ -297,48 +298,27 @@ export const browserService = {
     }
   },
 
-  /** Search the web via DuckDuckGo Lite (no API key). Returns up to 8 results. */
-  async searchWeb(query: string): Promise<SearchResult[]> {
+  /** Multi-provider background search with rotation on block/empty.
+   *  Google blocks automated fetches, so it runs in the visible
+   *  browser path instead; background rotates Bing/Brave/DDG/Mojeek. */
+  async searchWeb(query: string, preferred?: string): Promise<SearchResult[]> {
     const trimmed = query.trim();
     if (!trimmed) throw new Error('Search query must not be empty.');
-    let html: string;
-    try {
-      html = await fetchDuckDuckGoLite(trimmed);
-    } catch {
-      // Plain fetch failed (blocked or network error); fall through with an
-      // empty page so the Chromium fallback below is attempted.
-      html = '';
-    }
-    let results = parseDuckDuckGoLite(html);
-    if (results.length === 0) {
-      // The plain fetch may have been blocked or returned a challenge page;
-      // retry through Chromium and parse the rendered DOM instead.
-      let browser: Browser | null = null;
+    const tried: string[] = [];
+    for (const provider of providerOrder(parseSearchProvider(preferred), false)) {
+      tried.push(provider);
       try {
-        browser = await launchBrowser();
-        const page = await browser.newPage();
-        await page.goto(
-          `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(trimmed)}`,
-          { timeout: PAGE_TIMEOUT_MS, waitUntil: 'domcontentloaded' },
-        );
-        const renderedHtml = await page.content();
-        results = parseDuckDuckGoLite(renderedHtml);
-      } finally {
-        await browser?.close().catch(() => undefined);
-      }
+        const html = await fetchSearchPage(providerTarget(provider, trimmed));
+        if (looksBlocked(html)) continue;
+        const results = provider === 'duckduckgo'
+          ? parseDuckDuckGoLite(html)
+          : parseProviderResults(provider, html).map(r => ({ ...r, snippet: r.snippet ?? '' }));
+        if (results.length) return results.slice(0, SEARCH_RESULT_LIMIT);
+      } catch { /* blocked/failed provider: rotate, never bypass */ }
     }
-    if (results.length === 0) {
-      // An empty result list used to come back as a success, and the
-      // model then told the user it "couldn't find any information"
-      // (v0.2.23: DuckDuckGo Lite serves its bot-challenge page to
-      // automated fetches, so both attempts can return zero parseable
-      // results). Fail loudly instead: the trace shows web_search
-      // failed with the reason, and the reply carries the exact error.
-      throw new Error(
-        `Web search for "${trimmed}" returned no results. DuckDuckGo may be blocking automated searches right now — try a different query, or try again in a minute.`,
-      );
-    }
-    return results;
+    throw new Error(
+      `Web search for "${trimmed}" returned no results from any provider (tried ${tried.join(', ')}). ` +
+      'Do not give up: open a relevant site or retailer directly in the visible browser with web_lookup and search there.');
   },
 
   /** Open a page and fill the given fields. Does NOT submit the form. */
@@ -454,16 +434,16 @@ export const browserService = {
 
 // Only a user-supplied target or a host-bound public search in local main chat may start a visible session.
 // No personal profile, remote debugging port or model-supplied commands.
-async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string,publicSearch?:string){
+async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:string,publicSearch?:string,provider:SearchProvider='duckduckgo',modelChosen=false){
   if(!ctx.permissions.canRunBrowser||!ctx.permissions.canBrowseWeb||ctx.projectId!==null)throw Error('Browser automation is disabled for this chat.');
   const target=new URL(url);
   if(target.username||target.password)throw Error('Credentials in URLs are not allowed.');
-  if(publicSearch!==undefined && (query!==undefined || publicSearchTarget(publicSearch,request)!==url))
+  if(publicSearch!==undefined && (query!==undefined || providerTarget(provider,boundSearch(publicSearch,request,''))!==url))
     throw Error('The public search destination could not be bound.');
   const specs=systemBrowserSpecs().filter(spec=>spec.channel);
   const eligible=(label?:string)=>{
     try{
-      if(publicSearch!==undefined)validateBrowserChoice(request,label);
+      if(publicSearch!==undefined||modelChosen)validateBrowserChoice(request,label);
       else validateBrowserArguments(request,label,url);
       return true;
     }catch{return false;}
@@ -498,9 +478,10 @@ async function visibleLookup(ctx:ToolContext,url:string,request:string,query?:st
         const html=await page.content();
         active.signal.throwIfAborted();
         if(page.url()!==url||active.context.pages().length!==1)throw Error('The search page changed.');
-        return parseDuckDuckGoLite(html);
+        if(looksBlocked(html))return [];
+        return provider==='duckduckgo'?parseDuckDuckGoLite(html):parseProviderResults(provider,html).map(r=>({...r,snippet:r.snippet??''}));
       });
-      if(!results.length)throw Error('No search results were verified. The provider may be blocking automation.');
+      if(!results.length)throw Error('No search results were verified from '+provider+'. The provider may be blocking automation; rotate to the next provider or open a retailer directly.');
       active.finish();
       return results;
     }
@@ -634,9 +615,18 @@ export const browserTools: ToolDefinition[] = [
           return {ok:false,error:'Site search needs one bound address.'};
         const boundQuery=args.siteQuery===undefined?undefined:boundSearch(args.siteQuery,request!,url,ctx.browserRecentUserText??'');
         const query=boundQuery; // model owns formulation/normalization
+        // Model-chosen public retailer/site (shopping persistence):
+        // when search providers block, the LLM may open a retailer
+        // directly in the visible browser. Host boundary: https
+        // public host only, no credentials, read-only session.
+        const modelChosen=!!request&&ctx.projectId===null&&!!ctx.browserChat&&
+          ctx.permissions.canRunBrowser&&/^https:\/\//i.test(url)&&
+          !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(new URL(url).hostname);
         const data=request && (literals?.length||homepage)
           ? await visibleLookup(ctx,url,request,query)
-          : await browserService.fetchPageText(url);
+          : modelChosen
+            ? await visibleLookup(ctx,url,request!,query,undefined,'duckduckgo',true)
+            : await browserService.fetchPageText(url);
         return { ok: true, data };
       } catch (error) {
         return fail(error);
@@ -662,9 +652,18 @@ export const browserTools: ToolDefinition[] = [
       try {
         const request=ctx.browserRequest;
         const visible=ctx.projectId===null&&!!ctx.browserChat&&!!request&&ctx.permissions.canRunBrowser&&!/https?:\/\//i.test(request);
-        const data=visible
-          ? await visibleLookup(ctx,publicSearchTarget(query,request),request,undefined,query)
-          : await browserService.searchWeb(query);
+        let data;
+        if(visible){
+          const tried:string[]=[];let lastError:unknown;
+          for(const provider of providerOrder(parseSearchProvider(ctx.searchProvider),true)){
+            tried.push(provider);
+            try{data=await visibleLookup(ctx,providerTarget(provider,boundSearch(query,request,'')),request,undefined,query,provider);break;}
+            catch(error){lastError=error;}
+          }
+          if(!data)throw Error('No search results from any provider (tried '+tried.join(', ')+'). '+
+            'Do not give up: open a retailer or relevant site directly with web_lookup and search there. '+
+            (lastError instanceof Error?lastError.message:''));
+        }else data=await browserService.searchWeb(query,ctx.searchProvider);
         return { ok: true, data };
       } catch (error) {
         return fail(error);

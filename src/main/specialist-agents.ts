@@ -79,7 +79,12 @@ export const SPECIALISTS: SpecialistProfile[] = [
       'human: search, then open the most promising candidates one by one (top 5-8, bounded), read each detail page, check size/variant, color, price and availability there, record it only if the detail-page evidence ' +
       'matches, go back and open the next. Never call listing/search results verified. Distinguish detail-verified matches from rejected and listing-only/' +
       'unverified candidates, state search coverage, and never claim the absolute cheapest across ' +
-      'unexamined listings. Research only unless the user explicitly asks to buy; purchase, payment ' +
+      'unexamined listings. A blocked search provider is one incorrect puzzle piece, never the end: ' +
+      'web_search already rotates providers (Google, Bing, DuckDuckGo, Brave); if search still fails, ' +
+      'open retailer sites directly in the visible browser (for example Walmart or Target) with ' +
+      'web_lookup, search there with web_current_page, and verify candidates on detail pages. Never ' +
+      'finish with an apology and a list of stores for the user to visit while an untried route exists. ' +
+      'Research only unless the user explicitly asks to buy; purchase, payment ' +
       'and checkout always need user approval.',
     tools: ['web_search', 'web_lookup', 'web_current_page', 'web_compare_prices',
       'computer_open', 'price_*'],

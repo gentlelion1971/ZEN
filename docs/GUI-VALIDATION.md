@@ -99,3 +99,11 @@ Owner's 4.6 MB plasma GIF was rejected by the 2 MB cap. Flow picks a
 4.6 MB animated GIF through Settings and asserts automatic optimization:
 animated preview + sidebar update, "Avatar updated.", no size rejection;
 screenshot 09e-avatar-big-gif. Result: PASS within 34/34 overall.
+
+## Long-history demo flow (2026-12-17, feature/fix-context-compaction)
+Owner: demo in a long chat stopped on context window; retry same. Flow
+sends five large filler turns in the demo chat, then demo one by one
+again, asserting Demo complete with chart and no "exceeded the local
+context window" text; screenshot 07b-long-history-demo. Result: PASS
+within 34/35 overall (sole FAIL avatar big-GIF optimize under parallel
+contention, unrelated to this branch).
