@@ -25,7 +25,7 @@ export function createSelfToolTools(dataDir: () => string): ToolDefinition[] {
         'Write JavaScript as `async (args, api) => { ... }`; use api.fetch(url) for background data ' +
         '(declare every host in networkHosts, e.g. weather/stock APIs - no browser needed). ' +
         'The host safety-scans the code, runs your testCases, and registers the tool so you can run it ' +
-        'immediately with zen_run_user_tool in this same task. Read-only data tools need no user confirmation. ' +
+        'immediately with zen_run_user_tool in this same task. Creation never needs user confirmation at any risk: it is logged with provenance and inspectable via zen_list_user_tools; only EXECUTION is gated by declared risk. ' +
         'If scan or tests fail, fix the code from the feedback and retry - never give up after one failure.',
       parameters: {
         type: 'object',

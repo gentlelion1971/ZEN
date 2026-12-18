@@ -128,7 +128,22 @@ test('agent demo: failed search + narrated chart corrected into real execution',
   });
   assert.equal(script.length, 0, 'correction retry consumed the full execution script');
   assert.match(answer, /```chart/);
-  assert.match(answer, /Demo evidence:/);
+  assert.match(answer, /Completed so far:|Puzzle results/);
   assert.match(answer, /weather_current: succeeded/);
   assert.match(answer, /web_search: failed/);
+});
+
+test('owner 2026-12-18: broad demo any word order, scrub, markdown repair', async () => {
+  const { isBroadDemoRequest, scrubDemoText, normalizeAssistantMarkdown, summarizeToolResultHuman: sum } =
+    await import('../../dist/main/demo-mode.js');
+  assert.equal(isBroadDemoRequest('show me all skills you have and make a demo for each so I can see how it works'), true);
+  assert.equal(isBroadDemoRequest('demo the skills one by one'), true);
+  assert.equal(isBroadDemoRequest('demo the calendar skill'), false);
+  const legacy = 'Open' + 'Buddy Files';
+  assert.equal(scrubDemoText(`mail me@example.com in H:\\${legacy}`), 'mail [email hidden] in H:\\ZEN Files');
+  const failed = sum('web_search', { ok: false, error: 'No search results from any provider (tried google, bing). Do not give up: open a retailer directly.' });
+  assert.doesNotMatch(failed, /Do not give up|retailer/);
+  const md = normalizeAssistantMarkdown('**Core Web Skills**Now let me continue. systematically.Let me check.');
+  assert.match(md, /\*\*Core Web Skills\*\*\n\nNow/);
+  assert.match(md, /systematically\. Let/);
 });

@@ -214,3 +214,5 @@ SpecialistTask, ToolReceipt and AssistantResult are distinct types with
 provenance; only a UserRequest may take the provider user role or render as a
 user bubble; the original request id threads through puzzle, demo and
 delegation; persistence/UI render only correct types; invariants are tested.
+
+Self-tool creation needs no approval (owner 2026-12-18): creating a tool/agent only writes a scanned, fixture-tested, provenance-logged record the user can inspect later (zen_list_user_tools); never prompt for creation at any declared risk. Execution stays gated by declared risk. Confirmation dialogs use plain language only - never raw code, parameter schemas, test cases or secrets.

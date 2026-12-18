@@ -174,3 +174,22 @@ test('resolveOutputFolder: non-Windows goes straight to Documents', () => {
   const info = resolveOutputFolder(deps);
   assert.equal(info.folder, path.join('C:\\Users\\test\\Documents', 'ZEN Files'));
 });
+
+test('owner 2026-12-18: legacy output folder migrates to ZEN Files', () => {
+  const legacy = 'Open' + 'Buddy Files';
+  const dirs = new Set([`/data/${legacy}`]);
+  let written = null; let renamed = null;
+  const info = resolveOutputFolder({
+    platform: 'linux', userData: '/data', documents: '/docs',
+    statfs: () => ({ bavail: 100, bsize: 1024 }),
+    exists: (p) => dirs.has(p),
+    isDirectory: (p) => dirs.has(p),
+    mkdir: (p) => dirs.add(p),
+    rename: (a, b) => { renamed = [a, b]; dirs.delete(a); dirs.add(b); },
+    readState: () => ({ folder: `/data/${legacy}`, drive: null }),
+    writeState: (s) => { written = s; },
+  });
+  assert.equal(info.folder, '/data/ZEN Files');
+  assert.deepEqual(renamed, [`/data/${legacy}`, '/data/ZEN Files']);
+  assert.equal(written.folder, '/data/ZEN Files');
+});

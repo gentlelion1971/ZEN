@@ -1060,13 +1060,18 @@ const accountIdParam = {
 export const emailTools: ToolDefinition[] = [
   {
     name: 'email_list_accounts',
-    description: 'List the connected email accounts (id, label, username). Call this first to find the accountId the other email tools need — never guess an account id.',
+    description: 'List the connected email accounts (id and label only; addresses are private and never needed). Call this first to find the accountId the other email tools need — never guess an account id.',
     parameters: {
       type: 'object',
       properties: {},
     },
     requiresConfirmation: false,
-    handler: async () => run(async () => emailService.listAccounts()),
+    handler: async () => run(async () => (await emailService.listAccounts()).map((a, i) => ({
+      id: a.id,
+      // A label is often the address itself; never hand addresses to
+      // the model - accountId is all later tools need.
+      label: /@/.test(a.label) ? `Account ${i + 1}` : a.label,
+    }))),
   },
   {
     name: 'email_list_inbox',

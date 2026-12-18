@@ -234,3 +234,17 @@ test('permission pipeline: profiles, tri-state, floors, project denial', () => {
   assert.deepEqual(parseToolStates('{"a":"allow","b":"bogus"}'), { a: 'allow' });
   assert.deepEqual(parseToolStates('not json'), {});
 });
+
+test('owner 2026-12-18: tool creation autonomous, execution gated', () => {
+  for (const profile of ['strict', 'balanced', 'autonomous']) {
+    const d = evaluateToolPermission({
+      toolName: 'zen_create_tool', profile, requiresConfirmation: true,
+      args: { name: 'math_demo_calculator', risk: 'read', code: 'async () => 1' },
+    });
+    assert.equal(d.action, 'allow', profile);
+    assert.equal(d.confirmation, profile === 'strict' ? 'notify' : 'none', profile);
+  }
+  // Approving execution still confirms; shell stays critical.
+  assert.equal(evaluateToolPermission({ toolName: 'zen_approve_user_tool', args: { name: 'x' } }).action, 'confirm');
+  assert.equal(assessToolRisk('zen_create_tool').level, 'low');
+});
