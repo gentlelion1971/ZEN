@@ -1879,6 +1879,11 @@ function registerIpc(): void {
     // 2026-12-18); never blocks the reply. Low-risk facts are
     // remembered automatically with provenance; sensitive or
     // conflicting facts are held in the Memory view for a decision.
+    // Debounced idle distillation: never compete with the next
+    // interactive turn for the model (packaged-turn regression).
+    const priorTimer = autoDistillTimers.get(chatId);
+    if (priorTimer) clearTimeout(priorTimer);
+    const distillTimer = setTimeout(() => { autoDistillTimers.delete(chatId);
     void maybeAutoExtract(store.getSetting('memory-auto-proposals', '1') === '1', ollamaBaseUrl(), async () => {
       const installed = await listOllamaModels();
       const model = ['qwen3:8b', 'qwen2.5:7b', 'qwen3:4b', RESIDENT_MODEL, 'qwen3:0.6b', 'qwen2.5:1.5b', 'qwen2.5:0.5b'].find((t) => installed.includes(t));
@@ -1893,6 +1898,9 @@ function registerIpc(): void {
         if (applied.projectId) store.setMemory('project', applied.projectId, applied.kind, applied.text);
       return result.applied;
     }).catch(() => undefined);
+    }, 20000);
+    distillTimer.unref?.();
+    autoDistillTimers.set(chatId, distillTimer);
     return accepted;
   });
 
@@ -2569,6 +2577,7 @@ import { approveProposal, buildPersonalContext, distillProposals, extractProposa
 import { GitMemoryStore, loadLayeredContext } from './memory-service.js';
 import { parseSecurityProfile, parseToolStates } from './security-policy.js';
 let startupProbe: AbortController | undefined;
+const autoDistillTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let residentTag: string | undefined;
 function startResident(): void {
   if (appQuitting||moving||store.getSetting('setupComplete') !== 'true' || turnLane.depth || startupProbe) return;
