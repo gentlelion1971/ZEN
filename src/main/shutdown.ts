@@ -44,8 +44,9 @@ export async function runShutdownSteps(
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<void>((resolve) => {
+    // No unref: the deadline must fire even when a hung step holds no
+    // event-loop handle (otherwise the drain promise never settles).
     timer = setTimeout(resolve, Math.max(0, deadlineMs));
-    timer.unref?.();
   });
   await Promise.race([Promise.all(running), deadline]);
   if (timer) clearTimeout(timer);

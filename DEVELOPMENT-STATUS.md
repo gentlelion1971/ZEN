@@ -799,3 +799,4 @@ none resident after completion until shortcut launch.
 
 Integration recheck: build pass, full unit 1245/1245, maintenance 73/73 locally; Ubuntu CI first run failed, retriggered.
 Ubuntu CI failed twice at ~2.5 min with Windows/macOS green and local unit 1245/1245; retriggering once more to distinguish flake from CI-specific failure.
+Fix: shutdown deadline timer must not unref; a hung step with no event-loop handle left the drain unsettled (Ubuntu CI unit failure).
