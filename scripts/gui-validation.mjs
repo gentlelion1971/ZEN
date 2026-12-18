@@ -596,6 +596,25 @@ try {
   check('harness completed without exception', false, String(e).slice(0, 300));
 } finally {
   await shot('99-final').catch(() => {});
+  // Graceful quit: the whole Electron process family (main, renderer,
+  // GPU, utility) must exit on its own after a quit signal - no
+  // SIGKILL needed. This is the packaged-app half of the installer
+  // shutdown contract.
+  let gracefulQuit = false;
+  try {
+    const exited = new Promise((resolve) => child.once('exit', () => resolve(true)));
+    // Close the window like a user (tray is off in this profile, so this
+    // is a real quit). Signalling the xvfb-run wrapper would not reach
+    // the Electron main process.
+    await ev('window.close(); true').catch(() => {});
+    gracefulQuit = await Promise.race([exited, sleep(20000).then(() => false)]);
+    if (gracefulQuit) {
+      // No process in the group may survive the main process.
+      await sleep(1000);
+      try { process.kill(-child.pid, 0); gracefulQuit = false; } catch {}
+    }
+  } catch {}
+  check('shutdown: graceful quit exits the whole Electron process family', gracefulQuit);
   try { process.kill(-child.pid, 'SIGKILL'); } catch {}
   mock.close();
   const failed = results.filter((r) => !r.ok);

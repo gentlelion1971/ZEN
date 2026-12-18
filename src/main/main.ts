@@ -1,4 +1,5 @@
 import {ResourceLane,TurnLane} from './turn-lane.js';
+import {runShutdownSteps,describeShutdownReport} from './shutdown.js';
 import {TurnOwners,scopedToolSnapshot,installScopedToolProvider,closeScopedToolProvider} from './agent-lifecycle.js';
 import {sharedResourceRuntime,refreshResourceRuntimeSurvey,type ResourceClass} from './resource-runtime.js';
 import {mcpToolsForProject,mcpStatus,shutdownMcp} from './tools/mcp-runtime.js';
@@ -265,6 +266,9 @@ let appQuitting = false;
  *  is running, so the app can stay in the tray with the window closed.
  *  Null when background running is off. */
 let tray: Tray | null = null;
+/** One notice per session when closing the window only hides to tray, so
+ *  "I stopped ZEN" is never silently "ZEN is still running". */
+let trayHideNoticeShown = false;
 const voiceSidecar = new VoiceSidecar();
 const pendingConfirmations = new Map<string, (approved: boolean) => void>();
 const turnLane:TurnLane=new TurnLane((chat,position)=>sendToRenderer('chat:position',chat,position,turnLane.requestId(chat)));
@@ -1474,6 +1478,13 @@ function createWindow(): void {
     if (!appQuitting && store.getSetting('tray-enabled', 'false') === 'true') {
       e.preventDefault();
       mainWindow?.hide();
+      if (!trayHideNoticeShown) {
+        trayHideNoticeShown = true;
+        if (Notification.isSupported()) new Notification({
+          title: 'ZEN is still running',
+          body: 'Closing the window hides ZEN to the system tray so scheduled jobs keep running. Use Quit ZEN in the tray menu to stop it completely.',
+        }).show();
+      }
     }
   });
 }
@@ -1840,7 +1851,7 @@ function registerIpc(): void {
   ipcMain.handle('chat:create', (_e, title: string, projectId: string | null) => store.createChat(title, projectId));
   ipcMain.handle('chat:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chat:archive', (_e, id: string, archived: boolean) => store.archiveChat(id, archived));
-  ipcMain.handle('chat:delete', (_e, id: string) => {turnLane.cancel(id);abortControllers.get(id)?.abort();closeBrowsers(id);return store.deleteChat(id);});
+  ipcMain.handle('chat:delete', (_e, id: string) => {turnLane.cancel(id);abortControllers.get(id)?.abort();void closeBrowsers(id);return store.deleteChat(id);});
   onBrowserState((chat,state)=>sendToRenderer('browser:state',chat,state));
   ipcMain.handle('browser:state',(_e,chat:string)=>browserState(chat));
   ipcMain.handle('browser:control',(_e,chat:string,id:string,command:string)=>{
@@ -1856,7 +1867,7 @@ function registerIpc(): void {
     typeof id==='string'&&typeof paused==='boolean'&&turnLane.setPaused(chat,id,paused));
   ipcMain.handle('chat:stop', (_e, chatId: string) => {
     turnLane.cancel(chatId);
-    closeBrowsers(chatId);
+    void closeBrowsers(chatId);
     abortControllers.get(chatId)?.abort();
   });
   ipcMain.handle('chat:send', async (_e, chatId: string, text: string, attachments: NewAttachmentInput[] = [],captureId?:string,submissionId?:string) => {
@@ -2309,7 +2320,7 @@ function registerIpc(): void {
       const port = Number(store.getSetting('remotePort', String(DEFAULT_REMOTE_PORT))) || DEFAULT_REMOTE_PORT;
       return startRemoteServer(port, (chatId, text) => handleChatSend(chatId, text, 'remote'));
     }
-    stopRemoteServer();
+    await stopRemoteServer();
     return getRemoteStatus();
   });
 
@@ -4572,17 +4583,29 @@ app.on('before-quit', (event) => {
   scheduler?.stop();
   for(const resolve of pendingConfirmations.values())resolve(false);
   pendingConfirmations.clear();
-  closeBrowsers();
   if(maintenanceTimer)clearInterval(maintenanceTimer);
   destroyTray();
-  stopRemoteServer();
+  // Bounded named drain: every owned subsystem (browser processes,
+  // sidecars, MCP, scheduler, remote server, channels, leases, OCR) is
+  // awaited by name, but a hung adapter can never keep the Electron
+  // process family alive after Quit. Ollama is user-owned and is never
+  // a shutdown step.
   quittingDrain=(async()=>{
-    const results=await Promise.allSettled([closeScopedToolProvider(),sharedResourceRuntime().shutdown(),
-      mailboxLane.shutdown(),scheduler?.shutdown(),wechatAdapter.stop(),terminateOcr(),
-      Promise.resolve().then(()=>voiceSidecar.stop()),Promise.resolve().then(()=>imageSidecar.stop()),...chatSettlements]);
-    if(results.some(result=>result.status==='rejected'))logSetup('Shutdown reported incomplete adapter cleanup.');
-    // No lease is intentionally released before its callback settles. Provider
-    // child-exit and hardware quiescence still require physical verification.
+    const report=await runShutdownSteps([
+      {name:'browser',run:()=>closeBrowsers()},
+      {name:'remote-server',run:()=>stopRemoteServer()},
+      {name:'mcp-tools',run:()=>closeScopedToolProvider()},
+      {name:'resource-runtime',run:()=>sharedResourceRuntime().shutdown()},
+      {name:'mailbox-lane',run:()=>mailboxLane.shutdown()},
+      {name:'scheduler',run:()=>scheduler?.shutdown()},
+      {name:'wechat-channel',run:()=>wechatAdapter.stop()},
+      {name:'ocr-worker',run:()=>terminateOcr()},
+      {name:'voice-sidecar',run:()=>voiceSidecar.stop()},
+      {name:'image-sidecar',run:()=>imageSidecar.stop()},
+      ...[...chatSettlements].map((settlement,index)=>({name:'chat-settlement-'+index,run:()=>settlement})),
+    ]);
+    logSetup(describeShutdownReport(report));
+    try{store.closeDb();}catch{/* already closed */}
     quitDrained=true;app.quit();
   })();
 });

@@ -430,12 +430,17 @@ export function startRemoteServer(port: number, onRemoteSend: SendHandler): Prom
   });
 }
 
-export function stopRemoteServer(): void {
-  if (server) {
-    server.close();
-    server = null;
-    sendHandler = null;
-  }
+export function stopRemoteServer(): Promise<void> {
+  const current = server;
+  server = null;
+  sendHandler = null;
+  if (!current) return Promise.resolve();
+  // server.close() alone waits for keep-alive phone connections forever;
+  // drop them and resolve only when the listener is really gone.
+  return new Promise((resolve) => {
+    current.close(() => resolve());
+    current.closeAllConnections?.();
+  });
 }
 
 export function getRemoteStatus(): RemoteStatus {

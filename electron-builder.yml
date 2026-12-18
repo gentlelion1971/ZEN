@@ -95,7 +95,9 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: ZEN
-  runAfterFinish: true
+  # Never auto-launch: installation must not leave a resident Electron
+  # process family before the user launches ZEN themselves.
+  runAfterFinish: false
   deleteAppDataOnUninstall: false
   # NOTE: building the NSIS installer requires Windows (or Wine on Linux).
   # On Linux, only the unpacked dir target can be built; the .exe installer

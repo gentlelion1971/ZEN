@@ -51,8 +51,12 @@ export function browserControl(chat:string,id:string,command:string){
     savedContexts.delete(chat);publish(chat,browserState(chat));return active;}
   else if(command==='pause'||command==='manual'||command==='resume')session.control(command);
 }
-export function closeBrowsers(chat?:string){
-  for(const session of sessions.values())if(chat===undefined||session.chat===chat)session.close();
+export async function closeBrowsers(chat?:string):Promise<void>{
+  // Await the real browser-process close: fire-and-forget left Chromium
+  // helpers alive past app quit (and past installer shutdown checks).
+  await Promise.all([...sessions.values()]
+    .filter(session=>chat===undefined||session.chat===chat)
+    .map(session=>session.close()));
 }
 
 // Shared by production and disposable fixtures.
@@ -613,8 +617,10 @@ export class BrowserSession {
     }
     publish(this.chat,browserState(this.chat));
   }
-  close(){
-    if(this.signal.aborted)return;
+  private closing?:Promise<void>;
+  close():Promise<void>{
+    if(this.closing)return this.closing;
+    if(this.signal.aborted)return Promise.resolve();
     sessions.delete(this.chat);
     if(this.verifiedUrl)savedContexts.set(this.chat,{origin:this.origin,url:this.verifiedUrl,
       channel:this.channel,constraints:this.shoppingConstraints});
@@ -622,7 +628,8 @@ export class BrowserSession {
     clearTimeout(this.timer);clearTimeout(this.warningTimer);
     this.wake();
     publish(this.chat,browserState(this.chat));
-    void this.browser.close().catch(()=>{});
+    this.closing=this.browser.close().catch(()=>{});
+    return this.closing;
   }
   control(command:'pause'|'manual'|'resume'){
     if(this.signal.aborted)return;
