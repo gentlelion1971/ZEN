@@ -1,10 +1,12 @@
 import {CHAT_REPLY_RESERVE_TOKENS,DEFAULT_NUM_CTX,estimateTokens,
   type OllamaMessage,type OllamaToolDef} from './ollama.js';
 import {delegationToolDef,resolveDelegation,type Delegation,type SpecialistProfile} from './specialist-agents.js';
+import {puzzlePlanName} from './orchestrator-puzzle.js';
 
 const schemaCost=(tools:OllamaToolDef[])=>estimateTokens(JSON.stringify(tools))+tools.length*12;
 export const discoverName='zen_select_tools';
 export const searchCapabilitiesName='zen_search_capabilities';
+export {puzzlePlanName};
 
 // The caller supplies the permission-filtered list. A discovery step cannot
 // grant permissions, submit arguments or run an action in the same batch.
@@ -29,10 +31,20 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
   const delegation=delegationToolDef([...byName.keys()],extraAgents);
   const search:OllamaToolDef={type:'function',function:{
     name:searchCapabilitiesName,
-    description:'Search the permitted capability registry (tools, MCP, skills, system capabilities) by need, e.g. "disk usage ram chart". Matches auto-load; call the best one next. No match returns acquisition guidance (create the tool/agent yourself, or propose install with approval). Never give up after one search: reformulate, try alternatives.',
+    description:'Search permitted capabilities by need, e.g. "disk usage ram chart". Matches auto-load; call the best next. No match: acquisition guidance (create tool/agent yourself). Never give up after one search.',
     parameters:{type:'object',required:['query'],additionalProperties:false,properties:{query:{type:'string',maxLength:200}}}
   }};
-  let tools=lazy?[search,discovery,delegation]:[...allowed,delegation];
+  // PM orchestrator puzzle board (owner design 2026-12-17): the model
+  // decomposes multi-part work into pieces with criteria and routes;
+  // the host keeps piece state from receipts and checks alignment
+  // before delivery. Planning only - no side effect in this step.
+  const puzzle:OllamaToolDef={type:'function',function:{
+    name:puzzlePlanName,
+    description:'PM puzzle: decompose multi-part work into pieces {title,criterion,route,expectedTools} or update {pieceId,status,evidence}. Deliver only when aligned.',
+    parameters:{type:'object',additionalProperties:false,properties:{
+      pieces:{type:'array',items:{type:'object'}},
+      updates:{type:'array',items:{type:'object'}}}}}};
+  let tools=lazy?[puzzle,search,discovery,delegation]:[...allowed,puzzle,delegation];
   return {
     lazy,
     current:()=>tools,
@@ -57,17 +69,17 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
       // Keep prior definitions when the bounded window has room. Present
       // actions first so the next inference need not rediscover the same tool.
       for(const tool of tools){
-        if(tool===discovery||tool===search||tool===delegation||selected.includes(tool)||selected.length>=3)continue;
-        if(schemaCost([...selected,tool,search,discovery,delegation])<=1800)selected.push(tool);
+        if(tool===discovery||tool===search||tool===delegation||tool===puzzle||selected.includes(tool)||selected.length>=3)continue;
+        if(schemaCost([...selected,tool,puzzle,search,discovery,delegation])<=1800)selected.push(tool);
       }
-      tools=[...selected,search,discovery,delegation];
+      tools=[...selected,puzzle,search,discovery,delegation];
       return true;
     },
     delegate(args:Record<string,unknown>):Delegation|undefined{
       const resolved=resolveDelegation(args,[...byName.keys()],extraAgents);
       if(!resolved)return undefined;
       const subset=resolved.toolNames.map(n=>byName.get(n)!).filter(Boolean);
-      tools=[...subset,search,discovery,delegation];
+      tools=[...subset,puzzle,search,discovery,delegation];
       return resolved;
     }
   };

@@ -27,6 +27,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- Mock Ollama (model boundary only) ----
 const chatRequests = [];
 let financeRequests = 0;
+let demoStep = 0;
+let tryAllStep = 0;
+let demoCalendarStep = 0;
 const mock = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
@@ -66,7 +69,7 @@ const mock = http.createServer((req, res) => {
       } catch {}
       let content; let toolCalls;
       const toolResult = msgs.filter(m=>m.role==='tool').slice(-1)[0];
-      if (!parsed.format && !/try all of them/i.test(text) && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
+      if (!parsed.format && !/try all of them|demo of your skills/i.test(text) && toolResult && /temperature|°F|finance|summary/i.test(toolResult.content||'') && !/matching capabilities|loaded/i.test(toolResult.content||'')) {
         content = /chart/i.test(toolResult.content)
           ? 'NVDA trend from background data:\n\n```chart\n{"type":"line","title":"NVDA close","labels":["2026-06","2026-09","2026-12"],"datasets":[{"label":"NVDA close ($)","data":[100,110,121]}]}\n```\n\n| Date | Close |\n|---|---|\n| 2026-12 | $121 |'
           : 'Weather in Merion Station, PA 19066: ' + (String(toolResult.content).match(/"temperatureF":([0-9.]+)/)?.[1] ?? '?') + '°F right now (background data, no browser).';
@@ -83,18 +86,21 @@ const mock = http.createServer((req, res) => {
       } else if (/root of|x\^3/i.test(text)) {
         content = 'x^3+x^2-x-1 = (x-1)(x+1)^2, so the roots are x = 1 and x = -1 (multiplicity 2).';
       } else if (!parsed.format && /create a demo Calendar/i.test(text)) {
-        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
         const names = (parsed.tools||[]).map(t=>t.function?.name);
         const when = new Date(Date.now()+86400000).toISOString();
-        if (/remindAt|reminder/i.test(toolResults) && /startAt|calendar/i.test(toolResults))
-          content = 'Created a demo calendar event and a demo reminder with calendar_add/reminder_add (labeled, cleaned up after the turn). No document was created.';
-        else if (names.includes('calendar_add') && !/startAt/.test(toolResults)) {
-          toolCalls = [{ function: { name: 'calendar_add', arguments: { title: 'demo event', startAt: when } } }]; content = '';
-        } else if (names.includes('reminder_add')) {
-          toolCalls = [{ function: { name: 'reminder_add', arguments: { title: 'demo reminder', remindAt: when } } }]; content = '';
-        } else if (names.includes('zen_search_capabilities')) {
+        const later = new Date(Date.now()+90000000).toISOString();
+        const step = demoCalendarStep++;
+        if (step === 0 && names.includes('zen_search_capabilities')) {
           toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'create calendar event and reminder' } } }]; content = '';
-        } else content = 'Calendar tools unavailable in mock.';
+        } else if (step <= 1 && (names.includes('event_create') || names.includes('calendar_add'))) {
+          toolCalls = [{ function: { name: names.includes('event_create') ? 'event_create' : 'calendar_add', arguments: { title: 'demo event', startAt: when, endAt: later } } }]; content = '';
+        } else if (step <= 2 && (names.includes('reminder_create') || names.includes('reminder_add'))) {
+          toolCalls = [{ function: { name: names.includes('reminder_create') ? 'reminder_create' : 'reminder_add', arguments: { title: 'demo reminder', remindAt: when } } }]; content = '';
+        } else if (names.includes('zen_select_tools')) {
+          toolCalls = [{ function: { name: 'zen_select_tools', arguments: { names: ['event_create', 'reminder_create'] } } }]; content = '';
+        } else {
+          content = 'Created a demo calendar event and a demo reminder (labeled, cleaned up after the turn). No document was created.';
+        }
       } else if (!parsed.format && /status of my disks/i.test(text)) {
         const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
         const names = (parsed.tools||[]).map(t=>t.function?.name);
@@ -108,8 +114,11 @@ const mock = http.createServer((req, res) => {
       } else if (!parsed.format && /try all of them one by one/i.test(text)) {
         const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
         const names = (parsed.tools||[]).map(t=>t.function?.name);
-        if (/temperatureF/.test(toolResults))
-          content = 'Demo one by one: weather checked in the background, current time checked, calendar/reminder and finance capabilities are next in the same demo. No gate failure.';
+        if (/temperatureF/.test(toolResults) && tryAllStep === 0 && names.includes('info_current_time')) {
+          tryAllStep++;
+          toolCalls = [{ function: { name: 'info_current_time', arguments: {} } }]; content = 'Next demo item: current time.';
+        } else if (/temperatureF/.test(toolResults))
+          content = 'Demo one by one: weather and current time checked in the background with real tools; remaining calendar/reminder and finance items skipped in this check. No gate failure.';
         else if (names.includes('weather_current')) {
           const retry = /error|failed/i.test(toolResults);
           toolCalls = [{ function: { name: 'weather_current', arguments: { place: retry ? 'Merion Station, PA' : '19066' } } }]; content = '';
@@ -117,8 +126,55 @@ const mock = http.createServer((req, res) => {
         } else if (names.includes('zen_search_capabilities')) {
           toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'current weather and time background data' } } }]; content = '';
         } else content = 'Demo tools unavailable in mock.';
+      } else if (/demo of your skills one by one/i.test(text)) {
+        // Owner screenshot 2026-12-17 evening: delegate drawing, web_search
+        // fails, model narrates a chart that never renders, state Done.
+        // The host must correct that finish and the demo must execute real
+        // tools, render the chart, and continue past the failure.
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        const step = demoStep++;
+        if (step === 0 && names.includes('zen_delegate_specialist')) {
+          toolCalls = [{ function: { name: 'zen_delegate_specialist', arguments: { specialist: 'drawing', goal: 'demo skills one by one: chart, weather, time, math' } } }]; content = '';
+        } else if (step <= 1 && names.includes('web_search')) {
+          toolCalls = [{ function: { name: 'web_search', arguments: { query: 'monthly sales sample data' } } }]; content = 'Demo 1: drawing.';
+        } else if (step === 2) {
+          content = 'Perfect! Now I am in drawing specialist mode. Let me create a bar chart showing monthly sales data: January 500, February 600, March 750, April 650, May $800.';
+        } else if (step === 3 && names.includes('weather_current')) {
+          toolCalls = [{ function: { name: 'weather_current', arguments: { place: '19066' } } }]; content = 'Next demo item: weather in the background.';
+        } else if (step === 4 && names.includes('info_current_time')) {
+          toolCalls = [{ function: { name: 'info_current_time', arguments: {} } }]; content = 'Next demo item: current time.';
+        } else if (step === 5 && names.includes('math_solve')) {
+          toolCalls = [{ function: { name: 'math_solve', arguments: { equation: 'x^2-1=0' } } }]; content = 'Next demo item: math.';
+        } else {
+          content = 'Demo complete: weather, current time and math checked with real tools; any failed item was skipped honestly and the demo continued.\n\n```chart\n{"type":"bar","title":"Monthly sales (sample data)","labels":["Jan","Feb","Mar","Apr","May"],"datasets":[{"label":"sample","data":[500,600,750,650,800]}]}\n```\n\n| Month | Sample sales |\n|---|---|\n| Jan | 500 |\n| Feb | 600 |\n| Mar | 750 |\n| Apr | 650 |\n| May | 800 |';
+        }
       } else if (/demo/i.test(text)) {
-        content = 'Demo: email (1 account connected), calendar (demo event created, labeled, then cleaned up), reminders (demo reminder created and completed). No confirmation was needed for these low-risk reversible steps, and no raw JSON is shown.';
+        // PM puzzle demo: decompose into pieces, get each with a real
+        // tool receipt, deliver only when the board aligns.
+        const toolResults = msgs.filter(m=>m.role==='tool').map(m=>m.content).join(' ');
+        const called = msgs.flatMap(m=>(m.tool_calls||[]).map(c=>c.function?.name));
+        const names = (parsed.tools||[]).map(t=>t.function?.name);
+        const when = new Date(Date.now()+86400000).toISOString();
+        if (called.includes('email_list_accounts') && called.includes('calendar_add') && called.includes('reminder_add'))
+          content = 'Demo puzzle 3/3 aligned: email accounts checked, calendar demo event created (labeled, cleaned up), reminder demo created and completed. No confirmation was needed for these low-risk reversible steps, and no raw JSON is shown.';
+        else if (!called.includes('zen_puzzle_plan') && names.includes('zen_puzzle_plan')) {
+          toolCalls = [{ function: { name: 'zen_puzzle_plan', arguments: { pieces: [
+            { id: 'email', title: 'Email demo', criterion: 'connected accounts reported', route: 'tool', expectedTools: ['email_list_accounts'] },
+            { id: 'calendar', title: 'Calendar demo', criterion: 'demo event created and cleaned up', route: 'tool', expectedTools: ['calendar_add'] },
+            { id: 'reminders', title: 'Reminder demo', criterion: 'demo reminder created and completed', route: 'tool', expectedTools: ['reminder_add'] },
+          ] } } }]; content = '';
+        } else if (!called.includes('calendar_add') && names.includes('calendar_add')) {
+          toolCalls = [{ function: { name: 'calendar_add', arguments: { title: 'demo event', startAt: when } } }]; content = '';
+        } else if (!called.includes('reminder_add') && names.includes('reminder_add')) {
+          toolCalls = [{ function: { name: 'reminder_add', arguments: { title: 'demo reminder', remindAt: when } } }]; content = '';
+        } else if (!called.includes('email_list_accounts') && names.includes('email_list_accounts')) {
+          toolCalls = [{ function: { name: 'email_list_accounts', arguments: {} } }]; content = '';
+        } else if (called.includes('zen_search_capabilities') && names.includes('zen_select_tools')) {
+          const missing = ['calendar_add','reminder_add','email_list_accounts'].filter(n=>!called.includes(n) && !names.includes(n));
+          toolCalls = [{ function: { name: 'zen_select_tools', arguments: { names: missing.slice(0,3) } } }]; content = '';
+        } else if (names.includes('zen_search_capabilities')) {
+          toolCalls = [{ function: { name: 'zen_search_capabilities', arguments: { query: 'email accounts calendar event reminder' } } }]; content = '';
+        } else content = 'Demo tools unavailable in mock.';
       } else if (/write a function/i.test(text)) {
         content = 'Coding specialist:\n\n```js\nfunction add(a, b) { return a + b; }\n```\n\nTested: add(2, 3) === 5.';
       } else if (/create an algebra tutor agent/i.test(text)) {
@@ -258,10 +314,21 @@ try {
   await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
     setter.call(t,'show me a demo of your skills one by one'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   await clickText('Send', true);
-  const demoOk = await waitFor('demo', async () => /Demo: email/.test(await bodyText()), 60000);
-  await shot('07b-demo');
+  const demoOk = await waitFor('demo', async () => /Demo complete:/.test(await bodyText()) && /Demo evidence:/.test(await bodyText()), 90000);
+  await sleep(1500); await shot('07b-demo');
   const demoText = await bodyText();
-  check('demo: readable summary, no raw JSON dump', demoOk && !/\{"id":|imap\./.test(demoText));
+  const demoChart = await ev(`document.querySelectorAll('canvas').length >= 2`);
+  check('demo: executed real tools, chart rendered, evidence ledger, no raw JSON dump',
+    demoOk && demoChart && /weather_current: succeeded/.test(demoText) && !/\{"id":|imap\./.test(demoText),
+    demoText.slice(demoText.lastIndexOf('Demo complete')).slice(0, 300).replace(/\n/g, ' '));
+  // PM orchestrator puzzle demo: decompose, ping-pong, deliver aligned.
+  await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+    setter.call(t,'run a demo of email, calendar and reminders'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+  await clickText('Send', true);
+  const puzzleOk = await waitFor('puzzle-demo', async () => /puzzle 3\/3 aligned/.test(await bodyText()), 90000);
+  await sleep(1000); await shot('07b-puzzle-demo');
+  check('demo: PM puzzle pieces aligned before delivery, no raw JSON dump',
+    puzzleOk && !/\{"id":|imap\./.test(await bodyText()));
   // Owner evening screenshots (Direct Loop default): exact phrases must
   // finish via LLM-owned tools, never deterministic-gate Failed.
   for (const [label, prompt, expect] of [
@@ -323,13 +390,38 @@ try {
   await shot('07b-create-agent');
   check('self-created agent: algebra tutor specialist created via GUI chat', agentOk, (await bodyText()).slice(-300).replace(/\n/g, ' '));
 
-  // Document export of chat
+  // Autoscroll (owner 2026-12-17): scroll up unpins + Latest button;
+  // sending and selecting a chat land on the last message.
+  const scrollState = () => ev(`(() => { const l=document.querySelector('.messages'); if(!l) return null;
+    return { top:l.scrollTop, distance:l.scrollHeight-l.scrollTop-l.clientHeight, height:l.scrollHeight, client:l.clientHeight,
+      latest:Boolean([...document.querySelectorAll('button')].some(b=>/Latest/.test(b.innerText))) }; })()`);
+  await ev(`(() => { const l=document.querySelector('.messages'); l.scrollTop=0; l.dispatchEvent(new Event('scroll')); return true; })()`);
+  await sleep(700); await shot('07f-scroll-up');
+  const upState = await scrollState();
+  check('autoscroll: scrolling up unpins and shows Latest button', Boolean(upState && upState.distance > 120 && upState.latest), JSON.stringify(upState));
   await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
-    setter.call(t,'export this chat as PDF'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+    setter.call(t,'hello again scroll test'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   await clickText('Send', true);
-  const exportOk = await waitFor('export', async () => /\.pdf|created|exported/i.test(await bodyText()), 60000);
+  const sendScrollOk = await waitFor('send-scroll', async () => { const st=await scrollState(); return Boolean(st && st.distance < 120); }, 30000);
+  await waitFor('scroll-reply', async () => /mock model/i.test(await bodyText()), 60000); await sleep(1000);
+  const sendState = await scrollState();
+  await shot('07g-scroll-send');
+  check('autoscroll: sending a request lands on the last message', sendScrollOk && Boolean(sendState && sendState.distance < 120), JSON.stringify(sendState));
+  await clickText('+ New chat', true); await sleep(1000);
+  await ev(`(() => { const rows=[...document.querySelectorAll('.sidebar .chat-row .nav-item')];
+    const el=rows.find(e=>/hello zen gui test/i.test(e.title||e.innerText||'')) || rows[1] || rows[0];
+    if(el){el.click(); return true;} return false; })()`);
+  const selectScrollOk = await waitFor('select-scroll', async () => { const st=await scrollState(); return Boolean(st && st.height > st.client && st.distance < 120); }, 30000);
+  await sleep(800); await shot('07h-scroll-select');
+  check('autoscroll: selecting a chat lands on the last message', selectScrollOk, JSON.stringify(await scrollState()));
+
+  // Document export of chat: ambiguous phrasing exports CURRENT chat only
+  await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+    setter.call(t,'save all chat in the channel to a pdf file'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+  await clickText('Send', true);
+  const exportOk = await waitFor('export', async () => /Exported the current conversation/i.test(await bodyText()), 60000);
   await shot('08-export');
-  check('document export: PDF result shown', exportOk, (await bodyText()).slice(-300).replace(/\n/g, ' '));
+  check('document export: ambiguous request exports current chat only', exportOk, (await bodyText()).slice(-300).replace(/\n/g, ' '));
 
   // Views: tasks, memory, settings (sidebar icon buttons by title, fallback text)
   for (const [name, label] of [['tasks', 'Tasks & watches'], ['memory', 'Memory'], ['settings', 'Settings']]) {
@@ -367,6 +459,27 @@ try {
   await shot('09c-soul-editor');
   check('soul editor: edit + save + reload persists', Boolean(soulEdited) && dirtyShown && soulSaved && soulPersisted, `edited=${soulEdited} dirty=${dirtyShown} saved=${soulSaved} persisted=${soulPersisted}`);
   await clickText('Settings', true); await sleep(1000);
+  // Animated GIF avatar: pick a real 2-frame GIF through the Settings
+  // file input; preview + sidebar must show it as an animated <img>
+  // (canvas would freeze it) with an "Avatar updated" confirmation.
+  const gifPicked = await ev(`(() => {
+    const input = document.querySelector('input[type=file][accept*=gif]');
+    if (!input) return 'no gif-accepting input';
+    const b64 = 'R0lGODlhQABAAIEAAP8A/wAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAQABAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAAh+QQBFAABACwAAAAAQABAAIEA//8AAAAAAAAAAAAIaQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izagUQEAA7';
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], 'plasma.gif', { type: 'image/gif' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'picked';
+  })()`);
+  const gifOk = await waitFor('avatar-gif', async () => ev(`(() => {
+    const imgs = [...document.querySelectorAll('img[data-animated-avatar="gif"]')];
+    return imgs.length >= 2 && imgs.every((i) => i.src.startsWith('data:image/gif;base64,') && i.naturalWidth > 0);
+  })()`), 10000);
+  const gifMsg = /Avatar updated/.test(await bodyText());
+  await shot('09d-avatar-gif');
+  check('avatar gif: animated GIF accepted, preview + sidebar update immediately', gifPicked === 'picked' && gifOk && gifMsg, `picked=${gifPicked} img=${gifOk} msg=${gifMsg}`);
   // Phone access toggle in settings
   text = await bodyText();
   if (/Phone access/i.test(text)) {

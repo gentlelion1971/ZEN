@@ -545,8 +545,11 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
       const url = await window.agent.avatar.set({ base64: base64 ?? '', mimeType });
       setAvatarUrl(url);
       onAvatarChanged(url);
+      setAvatarMsg('Avatar updated.');
     } catch (e) {
-      setAvatarMsg(e instanceof Error ? e.message : String(e));
+      // Strip the IPC wrapper so the user sees the plain reason.
+      const raw = e instanceof Error ? e.message : String(e);
+      setAvatarMsg(raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
     } finally {
       if (avatarInputRef.current) avatarInputRef.current.value = '';
     }
@@ -787,7 +790,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
             <input
               ref={avatarInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               style={{ display: 'none' }}
               onChange={(e) => void pickAvatar(e.target.files?.[0])}
             />
@@ -797,7 +800,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
           <p className="muted" style={{ margin: '6px 0 0' }}>
             {avatarUrl
               ? 'Custom picture. Remove it to go back to the built-in robot.'
-              : 'Built-in default (teal robot). Pick a PNG, JPG or WebP picture under 2 MB to use your own.'}
+              : 'Built-in default (teal robot). Pick a PNG, JPG, WebP or animated GIF picture under 2 MB to use your own.'}
           </p>
           {avatarMsg && <p className="muted">{avatarMsg}</p>}
         </div>

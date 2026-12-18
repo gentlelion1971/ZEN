@@ -129,3 +129,20 @@ scorers) only if all of these hold, measured on the packaged app:
 
 Until a spike passes all five, the in-kernel hierarchy in
 `src/main/hierarchical-agents.ts` is the implementation.
+
+
+## PM orchestrator puzzle loop (owner design 2026-12-17 evening)
+
+The PM does not forward sub-results to the user. It decomposes the request
+into puzzle pieces (`zen_puzzle_plan`: title, observable criterion, route
+tool / create-tool / create-agent / delegate / answer, expected tools),
+gets each piece, checks feedback for missing or incorrect pieces against
+the original request, and ping-pongs (max 3 alignment rounds, step budget
+unchanged) until every piece aligns - only then does it assemble and
+deliver. Piece state is host-derived from tool receipts
+(`src/main/orchestrator-puzzle.ts`): action pieces close only on a
+successful receipt, answer pieces on cited evidence, failures mark a piece
+incorrect for an alternative retry. Tiered verification applies per piece.
+Budget exhaustion delivers an honest blocked report naming open pieces.
+Progress is one coalesced line in the right panel. Demo one-by-one runs as
+pieces, one skill per piece.

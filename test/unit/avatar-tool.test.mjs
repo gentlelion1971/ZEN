@@ -90,3 +90,16 @@ test('resolveAvatarSource: only attached images under chat-attachments resolve',
   assert.equal(resolveAvatarSource(DATA_DIR, '/etc/passwd'), null);
   assert.equal(resolveAvatarSource(DATA_DIR, path.join(DATA_DIR, 'chat-attachments/msg-5/nope.jpg')), null);
 });
+
+test('avatar_set: an animated GIF sent in chat becomes the avatar', async () => {
+  clearAvatar();
+  const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const pic = writeAttachment('chat-attachments/msg-6/plasma.gif', gif);
+  const seen = [];
+  const [tool] = createAvatarTools((url) => seen.push(url));
+  const result = await tool.handler({ imagePath: pic }, CTX);
+  assert.equal(result.ok, true);
+  assert.equal(getAvatarDataUrl(), `data:image/gif;base64,${gif}`);
+  assert.deepEqual(seen, [`data:image/gif;base64,${gif}`]);
+  clearAvatar();
+});

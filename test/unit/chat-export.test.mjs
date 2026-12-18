@@ -55,8 +55,20 @@ test('parse: all chats history to pdf is an all-scope pdf export', () => {
     { scope: 'current', formats: ['pdf', 'docx'] });
   assert.deepEqual(parseChatExportRequest('把全部聊天记录导出成 PDF'),
     { scope: 'all', formats: ['pdf'] });
-  assert.deepEqual(parseChatExportRequest('export my chat history'),
+  assert.deepEqual(parseChatExportRequest('export every conversation to pdf'),
     { scope: 'all', formats: ['pdf'] });
+});
+
+test('parse: ambiguous history phrasing defaults to current chat only', () => {
+  for (const text of [
+    'export my chat history',
+    'save all chat in the channel to a pdf file',
+    'create a pdf file for the chat history we have so far',
+    'export the chat history to pdf',
+    '把聊天记录导出成 PDF',
+  ]) {
+    assert.deepEqual(parseChatExportRequest(text), { scope: 'current', formats: ['pdf'] }, text);
+  }
 });
 
 test('parse: summaries and unrelated requests are not exports', () => {

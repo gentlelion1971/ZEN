@@ -19,6 +19,7 @@ import {
   computeFaceWarp,
   countTokenSyllables,
   deriveAvatarActivity,
+  isAnimatedAvatar,
   isPhotoAvatar,
   mouthOpenFromRms,
   mouthOpenFromToken,
@@ -302,4 +303,11 @@ test('avatar-tokens: smoothing attacks faster than it releases', () => {
   assert.ok(attack > 0.5, `attack=${attack}`);
   assert.ok(release > 0.5 && release < 1, `release=${release}`);
   assert.ok(attack > 1 - release, 'opening gains more per frame than closing loses');
+});
+
+test('avatar-state: animated GIF avatars are detected for <img> rendering', () => {
+  assert.equal(isAnimatedAvatar('data:image/gif;base64,R0lGODlh'), true);
+  assert.equal(isAnimatedAvatar('data:image/png;base64,AAA'), false);
+  assert.equal(isAnimatedAvatar(null), false);
+  assert.equal(isAnimatedAvatar(''), false);
 });
