@@ -3,6 +3,7 @@ import {peekBrowserTask} from './browser-iteration.js';
 import {discoverName,localStepMessages,localToolCatalog,puzzlePlanName,searchCapabilitiesName} from './agent-context.js';
 import {parsePuzzlePlan,parsePuzzleUpdates,PuzzleBoard,puzzleGuidance} from './orchestrator-puzzle.js';
 import {SHOPPING_PERSISTENCE_GUIDANCE,shoppingGiveUpProblem} from './shopping-persistence.js';
+import {CAPABILITY_DENIAL_GUIDANCE,INABILITY_JUDGE_SYSTEM,inabilityEvidenceProblem,inabilityJudgePrompt,mayClaimInability,parseInabilityJudgment} from './capability-denial.js';
 import {delegateName,recordSpecialistReceipt,specialistTaskSummary,type SpecialistProfile,type SpecialistTask} from './specialist-agents.js';
 import {runTurn} from './vendor/deepseek/turn.js';
 import {assistantResult,assertTurnInvariants,internalInstruction,requestAnchor,specialistTaskArtifact,toModelMessage,toolReceipt,userRequest,type TurnArtifact} from './typed-messages.js';
@@ -362,6 +363,11 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   const demoCleanups: Array<{ tool: string; args: Record<string, unknown>; label: string }> = [];
   let demoCorrections = 0;
   let shoppingCorrections = 0;
+  let denialCorrections = 0;
+  // Inability-claim evidence receipts (general invariant, all domains):
+  // capability search ran / specialist escalation happened this turn.
+  let searchedCapabilities = false;
+  let escalatedToSpecialist = false;
   const demoRequestText = opts.currentRequest ??
     [...opts.messages].reverse().find((m) => m.role === 'user')?.content;
   if (demoMode) reminder = 'Demo mode: you create the demo task list yourself, then execute each item one by one with a real tool - narration is not a demonstration, and searching/selecting/delegating are preparation, not progress. ' +
@@ -610,6 +616,40 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
             return {kind:'continue'};
           }
         }
+        // Inability-claim invariant (owner 2026-12-18: "can you draw a
+        // cat" -> "limited to charts", tools 0, while image_generate
+        // exists; search/use/create before "cannot" was already the
+        // design but the direct-answer finish bypassed it). General,
+        // all domains: tiered verification - host vocabulary gate decides
+        // only whether to spend a judge inference; the model itself judges
+        // whether the draft claims inability (structured self-check);
+        // the host accepts such a claim only with evidence - a
+        // capability-search receipt AND an attempted/alternative/
+        // created/escalated route. Otherwise ping-pong correction.
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&denialCorrections<2&&
+           !partialResults.some(r=>r.ok)&&content.trim()&&mayClaimInability(content)){
+          const evidence={searchedCapabilities,receipts:partialResults,
+            createdCapability:partialResults.some(r=>r.name==='zen_create_tool'||r.name==='zen_create_agent'),
+            escalated:escalatedToSpecialist};
+          // Evidence already complete: no judge call needed.
+          if(inabilityEvidenceProblem({inabilityClaim:true,safetyRefusal:false},evidence)){
+            let judgment=null;
+            try{
+              const judged=await ollamaChatStream({model:opts.model,think:false,
+                messages:[{role:'system',content:INABILITY_JUDGE_SYSTEM},
+                  {role:'user',content:inabilityJudgePrompt(opts.currentRequest??'',content)}],
+                onToken:()=>undefined,signal:opts.signal});
+              judgment=parseInabilityJudgment(judged.content);
+            }catch{opts.signal?.throwIfAborted();/* checker failure never blocks the answer */}
+            const problem=judgment?inabilityEvidenceProblem(judgment,evidence):null;
+            if(problem){
+              denialCorrections++;
+              reminder='Not finished: '+problem+'. '+CAPABILITY_DENIAL_GUIDANCE;
+              opts.onProgress?.('Inability claimed without search/use/create evidence. Checking the registry and acting instead.');
+              return {kind:'continue'};
+            }
+          }
+        }
         // Model-driven browser iteration: a finish after browsing with no
         // recorded finding gets one correction to record evidence or state
         // exhausted coverage. The host then appends factual coverage, so a
@@ -697,6 +737,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           if(delegations>3||noActionStreak>=2)forceAction=true;
           const resolved=catalog.delegate(delegationCall.function.arguments??{});
           if(resolved){
+            escalatedToSpecialist=true;
             specialistTask=resolved.task;
             artifacts.push(specialistTaskArtifact(request,resolved.profile.id,resolved.task.goal,resolved.prompt));
             reminder=resolved.prompt;
@@ -718,6 +759,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(capabilitySearch){
           discoverySteps++;
           noActionStreak++;
+          searchedCapabilities=true;
           const result=catalog.searchCapabilities(capabilitySearch.function.arguments?.query);
           // Load the top matches immediately so the next step can call
           // a real tool instead of spending another step selecting.

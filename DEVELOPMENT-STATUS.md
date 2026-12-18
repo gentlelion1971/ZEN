@@ -724,3 +724,44 @@ not a user message" PASS; sole FAIL 4.6 MB GIF auto-optimize timeout in this
 clone (gifenc/omggif missing from stale node_modules, dist warning) - rerun
 serially at integration after dependency install. Real Windows/qwen retest:
 demo one by one, user bubble must stay the verbatim request.
+
+## Draw-cat regression: inability-claim invariant (2026-12-18, feature/fix-image-capability)
+Owner Windows: "can you draw a cat" -> "cannot draw a realistic cat,
+limited to charts", tools 0, while image_generate (local Stable
+Diffusion) exists. Audit of why search/use/create was bypassed: the
+direct-answer path accepted a zero-tool text finish; the lazy catalog
+had not loaded image_generate; the drawing specialist description led
+with charts; finish guards covered only demo/shopping/false-completion.
+General invariant (no cat patch, no keyword rules): the model itself
+judges whether a draft claims inability (structured self-check,
+src/main/capability-denial.ts); the host accepts such a claim only
+with a capability-search receipt AND an attempted/alternative/
+created/escalated route, otherwise ping-pong correction (bounded 2)
+in every domain. Registry retrieval synonyms + name-weighted ranking
+surface image_generate for draw/paint/create-image phrasings; drawing
+specialist leads with pictures/image_generate; image tool description
+names photo/illustration/artwork. Honest setup/download-approval
+reporting only from a real tool receipt. GUI: draw-cat flow (mock
+denial -> judge -> registry search -> image_generate -> picture shown;
+ZEN_IMAGE_GENERATION_MOCK seam, no SD model in VM). Root cause found in GUI loop: createImageTools was never instantiated
+in ALL_TOOLS and planner-kind filters narrowed the pool - both removed
+(pool = permission-filtered registry only; all create*Tools factories
+audited instantiated). Evidence (Linux fixture, mock model/image seam,
+not Windows acceptance): build + dist:linux pass; focused unit 96/96
+(capability-denial multi-domain invariant + judge parse, capability
+search, specialist, image, agent, prompt budget); packaged GUI 36 PASS
+incl. draw-cat denial->judge->search->image_generate->picture shown
+(screenshot 07b-draw-cat); sole FAIL avatar 4.6MB GIF optimize in this
+clone (gifenc/omggif packaging warning, pre-existing, untouched).
+Real Windows/qwen retest: "can you draw a cat".
+
+Integration onto develop 1c2d50a (typed message model): cherry-pick
+ca2682a, only DEVELOPMENT-STATUS.md conflict (union). Full unit first
+run exposed judge inference on every zero-tool answer (9 call-count
+failures, ordinary chat 1->2 calls); fixed tiered verification -
+mayClaimInability vocabulary gate decides only WHEN to spend the LLM
+judge inference, judge still owns semantics. Focused
+agent-loop-mode+capability-denial+request-override 27/27.
+Integrated candidate verified serially: build pass, full unit
+1242/1242, packaged GUI 38/38 (draw-cat denial corrected to
+image_generate, typed user bubble intact, 4.6MB GIF auto-optimize).

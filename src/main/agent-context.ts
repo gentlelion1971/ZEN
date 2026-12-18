@@ -51,10 +51,26 @@ export function localToolCatalog(allowed:OllamaToolDef[],extraAgents:SpecialistP
     // Model-formulated query over the permitted registry pool. Ranking is
     // retrieval only; the model decides which capability to load and call.
     searchCapabilities(query:unknown){
-      const terms=String(query??'').toLowerCase().match(/[a-z0-9]+/g)??[];
+      // Synonym expansion (retrieval only; the model still decides):
+      // "draw a cat" / "paint a picture" must surface image_generate
+      // even though the subject word appears in no description, and
+      // similar verb/noun gaps for other capability families.
+      const SYNONYMS:Record<string,string[]>={
+        draw:['image','picture','generate'],paint:['image','picture','generate'],
+        sketch:['image','picture','generate'],illustrate:['image','picture','generate'],
+        picture:['image','generate'],photo:['image','generate'],image:['picture','generate'],
+        artwork:['image','picture'],portrait:['image','picture'],
+        schedule:['reminder','calendar','job'],remind:['reminder','calendar'],
+        mail:['email','inbox'],inbox:['email'],
+      };
+      const raw=String(query??'').toLowerCase().match(/[a-z0-9]+/g)??[];
+      const terms=[...new Set(raw.flatMap(t=>[t,...(SYNONYMS[t]??[])]))];
       const scored=allowed.map(t=>{
-        const hay=`${t.function.name.replace(/_/g,' ')} ${t.function.description??''}`.toLowerCase();
-        const score=terms.reduce((n,term)=>n+(hay.includes(term)?1:0),0);
+        const nameWords=t.function.name.replace(/_/g,' ').toLowerCase();
+        const hay=`${nameWords} ${t.function.description??''}`.toLowerCase();
+        // Name hits outweigh description hits so image_generate beats
+        // tools that merely mention images (show/read/avatar).
+        const score=terms.reduce((n,term)=>n+(nameWords.includes(term)?3:hay.includes(term)?1:0),0);
         return {name:t.function.name,description:t.function.description??'',score};
       }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,8);
       if(scored.length)return {ok:true,matches:scored.map(({name,description})=>({name,description:description.length>180?description.slice(0,177)+'…':description})),
