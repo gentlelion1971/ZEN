@@ -211,6 +211,18 @@ export class PuzzleBoard {
       'Ask me to continue and I will pick up exactly those pieces.';
   }
 
+  /** Compact board state for context compaction: one bounded line per
+   *  piece, so alignment state survives history/tool-result trimming. */
+  compactSummary(): string {
+    if (!this.pieces.length) return '';
+    const lines = this.pieces.map((p) => {
+      const ev = p.evidence.at(-1)?.replace(/\s+/g, ' ').slice(0, 120);
+      return `- [${p.status}] ${p.title}${ev ? ` — ${ev}` : p.note ? ` — ${p.note.slice(0, 120)}` : ''}`;
+    });
+    return `Puzzle board (${this.done().length}/${this.pieces.length} aligned, ` +
+      `ping-pong rounds ${this.pingPongRounds}):\n${lines.join('\n')}`;
+  }
+
   snapshot() {
     return {
       pieces: this.pieces.map((p) => ({id: p.id, title: p.title, status: p.status,

@@ -4065,6 +4065,7 @@ async function executeChatSend(
       browserRequest:process.platform==='win32' && source==='local' && !remote && !chat.projectId &&
         (kind==='web'||kind==='computer'||directLoop) ? text : undefined,
       browserRecentUserText:recentUserText,
+      searchProvider:store.getSetting('search-provider','auto'),
       // History-recall turns stay answer-only. A follow-up chat turn keeps
       // the permission-filtered catalog: the lazy catalog initially offers
       // only search/select/delegate, so the model can still discover and
@@ -4278,6 +4279,21 @@ async function executeChatSend(
         emitTrace(runningTraces.get(chatId) as TurnTrace);
       }
       finishTrace('done', undefined, 'model',caption);
+      sendToRenderer('agent:done', chatId);
+      return;
+    }
+    // Preserve streamed/completed work (owner math+graph, 2026-12-17:
+    // derivation and chart appeared, then an error stop replaced them
+    // with only a conclusion). Append honest status below; never let
+    // an error message substitute for completed pieces.
+    const deterministicChart = priceChartMarkdown ?? mathChartMarkdown;
+    if (streamed.trim() || deterministicChart) {
+      let preserved = streamed.trim();
+      if (deterministicChart && !preserved.includes('```chart'))
+        preserved = `${stripChartBlocks(preserved)}${deterministicChart}`;
+      const finalText = `${preserved}\n\nStatus: ${message} Everything above is preserved as completed — ask me to continue and I will pick up from there.`;
+      sendToRenderer('agent:token', chatId, `\n\nStatus: ${message} Everything above is preserved as completed.`);
+      finishTrace('error', traceError, 'model', finalText);
       sendToRenderer('agent:done', chatId);
       return;
     }

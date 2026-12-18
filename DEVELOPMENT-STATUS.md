@@ -666,3 +666,41 @@ Owner Windows screenshot: "demo the skill you have one by one" delegated to draw
 ## Avatar auto-resize — 2026-12-17 night (branch feature/fix-avatar-autoresize, base develop ca90fd2)
 Owner defect: 4.6 MB plasma GIF rejected by the 2 MB avatar cap. Fix: upload cap raised to 25 MB with clear message; large pictures are optimized automatically in the background (src/main/avatar-optimize.ts) so no manual shrinking. Animated GIFs keep animation via mature MIT libraries omggif (decode/composite) + gifenc (quantize/encode): frame sampling, resize, palette quantization until stored file <=2 MB. Static pictures resized via @napi-rs/canvas. setAvatar is async; Settings/avatar_set/agent guidance updated.
 Evidence (Linux, mock model): build + dist:linux pass; avatar/avatar-tool/agent unit 30/30 incl. 4.6 MB GIF auto-optimized with frames kept; real 3.4 MB 512x512 40-frame GIF optimized to 1.47 MB 256x256 40 frames in 2.8s; packaged GUI validation 34/34 incl. new 4.6 MB GIF flow (picked through Settings, Avatar updated, no size rejection, screenshot 09e visually inspected). Not pushed; main untouched. Physical Windows retest: Settings -> Change picture -> 4.6 MB plasma GIF.
+
+## Shopping persistence + multi-provider search — 2026-12-17 night (base develop ca90fd2)
+- Owner Windows: boy shoes size 7, DuckDuckGo blocked repeatedly, apology + retailer list, Done. Root: single search provider and model could not open a retailer the user did not name.
+- Fix: multi-provider search rotation (visible Google/Bing/DuckDuckGo/Brave, background Bing/Brave/DuckDuckGo/Mojeek; blocked provider skipped, never CAPTCHA bypass), Settings provider choice, model-chosen public retailer direct in visible browser (https public host, read-only), shopping give-up guard sends apology finishes back to ping-pong untried routes, specialist guidance.
+- Evidence (Linux fixture, mock): build pass; shopping-persistence + specialist + shopping-oneshot 21/21. GUI harness adds Settings provider check; packaged GUI rerun at integration. Real Windows/qwen retest pending pull.
+## Context compaction + partial preservation (2026-12-17 night, feature/fix-context-compaction)
+Base develop cd56c8f. Owner long-history demo stopped with "exceeded the
+local context window" (retry hit the same wall); math+graph output was
+replaced by an error conclusion. Fix: localStepMessages compacts in tiers
+(tool-result truncation keeping verdicts, narration/argument truncation,
+older step groups + dropped history into a bounded extractive summary,
+recent window newest-first, variable system/request middle-truncation) and
+never returns null; puzzle board compactSummary is preserved through every
+tier; provider context errors retry the step at higher compaction (max 2)
+instead of stopping. numCtxForModel: <=10B tags (qwen3.5:9b) get 16384,
+14B+/unknown stay 8192. Streamed text/charts are captured host-side; any
+error appends honest status below preserved work (agent loop and main
+catch), never replaces completed pieces. Evidence (Linux fixture, mock
+model): build pass; focused unit 45/45 (context-compaction new 5 +
+ollama-xml + puzzle + translation + demo). Packaged GUI 34/35: new
+long-history demo flow PASS (screenshot 07b-long-history-demo, chart
+rendered, no context stop); sole FAIL avatar big-GIF optimize in packaged
+app under parallel-lane RAM contention (gifenc/omggif dependency warning
+in dist log) - not touched by this branch, rerun serially at integration.
+CPU small-model suite not rerun (VM contention). Real Windows/qwen retest:
+long chat demo one by one, math+graph then continue.
+
+## Integration checkpoint — shopping persistence + context compaction (2026-12-17 night)
+Owner approved integration. Merged shopping multi-provider candidate ed05a99 and
+context compaction 8ccfa39 onto develop cd56c8f (only DEVELOPMENT-STATUS.md
+conflict, union). Evidence (Linux fixture, mock model, not Windows acceptance):
+build pass; full unit 1233/1233 (bundled Chromium, better-sqlite3 rebuilt for
+local Node ABI); packaged GUI validation serial clean 36/36 incl. long-history
+demo context compaction, Settings web search provider choice, 4.6 MB GIF
+auto-optimize, demo/puzzle, autoscroll, current-chat export, SOUL editor,
+phone remote, no renderer console errors. Real Windows/qwen retest pending:
+boy-shoes shopping (provider rotation / direct retailer), long-history demo,
+math+graph preservation.

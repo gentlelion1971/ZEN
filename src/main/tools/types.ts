@@ -65,6 +65,8 @@ export interface ToolContext {
   /** Recent same-chat user text, host-supplied, for multi-turn search binding. */
   browserRecentUserText?:string;
   browserChat?:string;
+  /** Preferred web-search provider from Settings ('auto' rotates). */
+  searchProvider?:string;
   /** Active project id, or null for the main chat. */
   projectId: string | null;
   /** Permissions resolved for the active project (or main chat). */

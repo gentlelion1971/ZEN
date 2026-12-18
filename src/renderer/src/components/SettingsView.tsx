@@ -40,6 +40,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
   const [ollama, setOllama] = useState<{ available: boolean; models: string[] } | null>(null);
   const [modelEntries, setModelEntries] = useState<ModelEntry[]>([]);
   const [frontDesk,setFrontDesk]=useState('automatic');
+  const [searchProvider,setSearchProvider]=useState('auto');
   const [selectedModelId, setSelectedModelId] = useState('');
   const [remotePresets, setRemotePresets] = useState<RemotePreset[]>([]);
   const [newLocalTag, setNewLocalTag] = useState('');
@@ -190,6 +191,7 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
 
   const load = async () => {
     setFrontDesk(await safe(()=>window.agent.settings.get('orchestrator-model','automatic'),'automatic'));
+    setSearchProvider(await safe(()=>window.agent.settings.get('search-provider','auto'),'auto'));
     setTheme(parseTheme(await safe(() => window.agent.settings.get('theme', 'dark'), 'dark')));
     setAvatarUrl(await safe(() => window.agent.avatar.get(), null));
     setOllama(await safe(() => window.agent.settings.ollamaStatus(), null));
@@ -841,6 +843,20 @@ export default function SettingsView({ onAvatarChanged, onModelChanged, thinking
               <option key={tag} value={tag}>{tag}</option>)}
           </select>
           <p className="muted">Handles direct answers and planning. Changing this leaves your chat model and Result Validator settings unchanged.</p>
+          <label htmlFor="search-provider">Web search provider</label>
+          <select id="search-provider" value={searchProvider} onChange={async e=>{
+            const choice=e.currentTarget.value;
+            await window.agent.settings.set('search-provider',choice);
+            setSearchProvider(choice);
+          }}>
+            <option value="auto">Automatic — rotate Google, Bing, DuckDuckGo, Brave on block</option>
+            <option value="google">Google first</option>
+            <option value="bing">Bing first</option>
+            <option value="duckduckgo">DuckDuckGo first</option>
+            <option value="brave">Brave first</option>
+            <option value="mojeek">Mojeek first</option>
+          </select>
+          <p className="muted">A blocked provider is skipped, never bypassed; shopping then opens retailer sites directly.</p>
         </div>
         <div className="field">
           <label htmlFor="verifier-switch">Result Validator (experimental)</label>

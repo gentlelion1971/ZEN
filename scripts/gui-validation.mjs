@@ -329,6 +329,25 @@ try {
   await sleep(1000); await shot('07b-puzzle-demo');
   check('demo: PM puzzle pieces aligned before delivery, no raw JSON dump',
     puzzleOk && !/\{"id":|imap\./.test(await bodyText()));
+  // Long-history demo (owner 2026-12-17 evening): many large turns in
+  // this chat, then demo again - context must compact, never stop with
+  // "exceeded the local context window".
+  for (let i = 0; i < 5; i++) {
+    const filler = `filler context note ${i} ` + 'background detail '.repeat(350);
+    await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+      setter.call(t,${JSON.stringify(filler)}); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+    await clickText('Send', true);
+    await waitFor('filler-' + i, async () => /mock model/i.test(await bodyText()), 60000);
+    await sleep(800);
+  }
+  await ev(`(() => { const t=document.querySelector('textarea'); const setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;
+    setter.call(t,'show me a demo of your skills one by one'); t.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
+  await clickText('Send', true);
+  const longDemoOk = await waitFor('long-history-demo', async () =>
+    /Demo complete:/.test((await bodyText()).slice(-4000)), 90000);
+  await sleep(1000); await shot('07b-long-history-demo');
+  check('long-history demo: context compacts, no context-window stop',
+    longDemoOk && !/exceeded the local context window/.test(await bodyText()));
   // Owner evening screenshots (Direct Loop default): exact phrases must
   // finish via LLM-owned tools, never deterministic-gate Failed.
   for (const [label, prompt, expect] of [
@@ -459,6 +478,8 @@ try {
   await shot('09c-soul-editor');
   check('soul editor: edit + save + reload persists', Boolean(soulEdited) && dirtyShown && soulSaved && soulPersisted, `edited=${soulEdited} dirty=${dirtyShown} saved=${soulSaved} persisted=${soulPersisted}`);
   await clickText('Settings', true); await sleep(1000);
+  const providerSelect = await ev(`Boolean(document.querySelector('#search-provider'))`);
+  check('settings: web search provider choice (Google/Bing/DDG/Brave rotation)', Boolean(providerSelect));
   // Animated GIF avatar: pick a real 2-frame GIF through the Settings
   // file input; preview + sidebar must show it as an animated <img>
   // (canvas would freeze it) with an "Avatar updated" confirmation.
