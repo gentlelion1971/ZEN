@@ -168,6 +168,16 @@ function ChatRow({
 }
 
 export default function Sidebar({ view, onNavigate, selectedChatId, selectedProjectId, onOpenChat, avatarUrl, avatarActivity, mouthLevelRef, modelLabel, modelRemote }: Props) {
+  const [displayName, setDisplayName] = useState('ZEN');
+  useEffect(() => {
+    const profile = (window.agent as unknown as { profile?: {
+      status(): Promise<{ displayName: string }>;
+      onChanged(h: (v: { displayName: string }) => void): () => void;
+    } }).profile;
+    if (!profile) return;
+    void profile.status().then(v => setDisplayName(v.displayName || 'ZEN'), () => undefined);
+    return profile.onChanged(v => setDisplayName(v.displayName || 'ZEN'));
+  }, []);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [newProjectName, setNewProjectName] = useState('');
@@ -300,7 +310,7 @@ export default function Sidebar({ view, onNavigate, selectedChatId, selectedProj
           smile — is actually visible; click it to see it large. */}
         <Avatar imageUrl={avatarUrl} size={64} activity={avatarActivity} mouthLevelRef={mouthLevelRef} />
         <div className="brand-text">
-          <h1>ZEN</h1>
+          <h1>{displayName}</h1>
         </div>
       </div>
       {modelLabel && (

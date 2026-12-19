@@ -19,6 +19,7 @@ import { logAgentEvent } from './agent-log.js';
 import type { TraceToolCall } from './chat-trace.js';
 import type { ConfirmationRequest, CreatedFile, ProjectPermissions, ToolContext, ToolDefinition, ToolResult } from './tools/types.js';
 import type { MemoryRow, ProjectRow } from './store.js';
+import { displayName } from './profile.js';
 
 const MAX_TOOL_ITERATIONS = 12;
 
@@ -57,6 +58,9 @@ export function buildSystemPrompt(
   outputFolder?: string,
 ): string {
   const lines: string[] = [FRONTDESK_STATIC_PROMPT];
+  const nickname = displayName();
+  if (nickname !== 'ZEN') lines.push(
+    `The user renamed you: your display name is "${nickname}". Introduce and refer to yourself as ${nickname}, not ZEN.`);
   if (modelLabel) {
     lines.push(
       `The underlying model answering this chat is ${modelLabel}. If the user asks what model you are, answer with that tag.`,

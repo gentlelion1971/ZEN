@@ -371,6 +371,12 @@ export interface WeChatStatusResponse {
 
 type LocalMcpStatus={state:'off'|'connecting'|'ready'|'closing'|'failed';projectId:string|null;tools:string[]};
 const api = {
+  profile:{
+    status:():Promise<unknown>=>ipcRenderer.invoke('profile:status'),
+    setName:(name:string):Promise<unknown>=>ipcRenderer.invoke('profile:set-name',name),
+    setAgentEmail:(config:unknown):Promise<unknown>=>ipcRenderer.invoke('profile:set-agent-email',config),
+    onChanged:(handler:(value:{displayName:string})=>void)=>{const h=(_e:unknown,v:{displayName:string})=>handler(v);ipcRenderer.on('profile:changed',h as never);return ()=>ipcRenderer.removeListener('profile:changed',h as never);},
+  },
   plaid:{
     status:():Promise<unknown>=>ipcRenderer.invoke('plaid:status'),
     saveKeys:(clientId:string,secret:string,env:string):Promise<unknown>=>ipcRenderer.invoke('plaid:save-keys',clientId,secret,env),

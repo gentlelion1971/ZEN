@@ -718,7 +718,7 @@ export const VERIFIER_TIMEOUT_MS = 30000;
 export function buildVerifierPrompt(input: {
   requestText: string;
   answerText: string;
-  channel: 'local' | 'remote' | 'wechat';
+  channel: 'local' | 'remote' | 'wechat' | 'email';
   replyLanguage: string;
 }): string {
   const channelNote =

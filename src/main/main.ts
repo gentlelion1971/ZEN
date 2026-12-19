@@ -238,6 +238,7 @@ import {
 } from './tools/microsoft-oauth.js';
 import { browserTools,currentPageTool,reopenSavedBrowser } from './tools/browser.js';
 import { financeTools } from './tools/finance.js';
+import {profileStatus,setDisplayName,agentEmailConfig,setAgentEmailConfig,displayName} from './profile.js';
 import {plaidStatus,savePlaidKeys,plaidLinkToken,plaidExchange,plaidDisconnect,plaidTools} from './tools/plaid.js';
 import {connectorStatuses,connectConnector,disconnectConnector,setConnectorMode,defaultPermissionMode,setDefaultPermissionMode,refreshConnectorTools,connectorTools,type PermissionMode} from './tools/connectors.js';
 import { filesTools, setPdfRenderer } from './tools/files.js';
@@ -1156,6 +1157,47 @@ const routeWeChatMessage = createChannelRouter({
   log: (line) => logSetup(line),
 });
 
+// Agent email inbox (owner 2026-12-18): email sent to the assigned
+// account from an allowlisted sender is a request. It becomes a
+// chat turn and the answer is emailed back. Strangers are ignored:
+// the allowlist is the owner, so nobody else can task the agent.
+let agentEmailBusy=false;
+async function pollAgentEmail(){
+  const config=agentEmailConfig();
+  if(!config.enabled||!config.accountId||agentEmailBusy)return;
+  agentEmailBusy=true;
+  try{
+    const unread=await emailService.listUnread(config.accountId,20);
+    const processed=new Set(JSON.parse(store.getSetting('profile:agent-email-processed','[]')) as string[]);
+    for(const summary of unread.reverse()){
+      const key=`${config.accountId}:${summary.uid}`;
+      if(processed.has(key))continue;
+      processed.add(key);
+      store.setSetting('profile:agent-email-processed',JSON.stringify([...processed].slice(-500)));
+      const sender=(summary.from.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0]??'').toLowerCase();
+      if(!sender||!config.allowlist.includes(sender))continue;
+      const message=await emailService.getMessage(config.accountId,summary.uid);
+      const chatKey=`profile:agent-email-chat:${sender}`;
+      let chatId=store.getSetting(chatKey,'');
+      if(!chatId||!store.listChats(undefined,true).some(c=>c.id===chatId)){
+        const chat=store.createChat(`Email — ${sender}`,null);
+        chatId=chat.id;store.setSetting(chatKey,chatId);
+      }
+      const request=[message.subject,message.body].filter(Boolean).join('\n\n').slice(0,8000);
+      await handleChatSend(chatId,request,'email');
+      const latest=store.listMessages(chatId,1);
+      const reply=latest.length&&latest[0].role==='assistant'?latest[0].content.trim():'';
+      if(reply)await emailService.sendMessage(config.accountId,{
+        to:sender,subject:`Re: ${message.subject||'your request'}`,
+        body:`${reply}\n\n— ${displayName()}`});
+      sendToRenderer('chats:changed',chatId);
+    }
+  }catch(error){logSetup(`Agent email poll failed: ${error instanceof Error?error.message:String(error)}`);}
+  finally{agentEmailBusy=false;}
+}
+setInterval(()=>{void pollAgentEmail();},60000);
+setTimeout(()=>{void pollAgentEmail();},15000);
+
 wechatAdapter.onMessage((msg) => {
   void routeWeChatMessage(msg);
 });
@@ -1724,6 +1766,45 @@ function registerIpc(): void {
   ipcMain.handle('plaid:link-token',()=>plaidLinkToken());
   ipcMain.handle('plaid:exchange',(_e,publicToken:string,institution:string)=>plaidExchange(publicToken,institution));
   ipcMain.handle('plaid:disconnect',()=>plaidDisconnect());
+  ipcMain.handle('profile:status',()=>({...profileStatus(),
+    accounts:emailService.listAccounts()}));
+  ipcMain.handle('profile:set-name',(_e,name:string)=>{
+    const saved=setDisplayName(name);
+    sendToRenderer('profile:changed',{displayName:saved});
+    return {...profileStatus(),accounts:emailService.listAccounts()};
+  });
+  ipcMain.handle('profile:set-agent-email',async(_e,config:{enabled:boolean;accountId:string;allowlist:string[]})=>{
+    // Assigning a mailbox must prove it is connected first (owner
+    // 2026-12-18): a live IMAP read, or the assignment is refused
+    // and nothing is enabled against a dead inbox.
+    if(config.accountId){
+      const account=emailService.listAccounts().find(a=>a.id===config.accountId);
+      if(!account)throw Error('That mailbox is not connected. Connect it in Email settings first.');
+      try{await emailService.listUnread(config.accountId,1);}
+      catch(error){throw Error(`Mailbox ${account.username} is not reachable: ${error instanceof Error?error.message:String(error)}`);}
+    }
+    if(config.enabled&&!config.accountId)throw Error('Choose a connected mailbox before enabling agent email.');
+    if(config.enabled&&!config.allowlist.length)throw Error('Add at least one allowlisted sender (your own address) before enabling agent email.');
+    // Typo guard (owner 2026-12-18): the mailbox itself can only be
+    // picked from connected accounts (never free-typed), and on
+    // enabling, each allowlisted sender gets a confirmation email
+    // from the agent mailbox - if it never arrives, the address
+    // was mistyped and requests would never be received.
+    for(const address of config.allowlist)
+      if(!/^[\w.+-]+@[\w-]+\.[\w.]+$/.test(address.trim()))
+        throw Error(`Allowlisted sender "${address}" is not a valid email address.`);
+    const wasEnabled=agentEmailConfig().enabled;
+    setAgentEmailConfig(config);
+    if(config.enabled&&!wasEnabled){
+      for(const address of config.allowlist){
+        await emailService.sendMessage(config.accountId,{to:address,
+          subject:`${displayName()} agent email is connected`,
+          body:`This mailbox now belongs to ${displayName()}. Email sent here from ${address} becomes a request, and the answer comes back by email. If you did not expect this message, check the allowlist in Settings > Assistant profile.`});
+      }
+    }
+    if(config.enabled)void pollAgentEmail();
+    return {...profileStatus(),accounts:emailService.listAccounts(),mailboxVerified:!!config.accountId};
+  });
   ipcMain.handle('app:version', () => app.getVersion());
   // Start with Windows (v0.2.28): scheduled jobs only run while the app
   // runs, so the morning scan needs the app to start at login.
@@ -2654,7 +2735,7 @@ function handleChatSend(...args:Parameters<typeof handleChatSendInner>):Promise<
 async function handleChatSendInner(
   chatId: string,
   text: string,
-  source: 'local' | 'remote' | 'wechat' = 'local',
+  source: 'local' | 'remote' | 'wechat' | 'email' = 'local',
   attachmentInputs: NewAttachmentInput[] = [],
   captureId?:string,
   onCommitted?:(id:string)=>void,
@@ -2745,7 +2826,7 @@ async function handleChatSendInner(
   }
 }
 async function executeChatSend(
-  chatId:string,text:string,source:'local'|'remote'|'wechat',
+  chatId:string,text:string,source:'local'|'remote'|'wechat'|'email',
   userMessage:store.MessageRow,attachmentCount:number,controller:AbortController,captureId?:string,
 ):Promise<void>{
   const turnStartedAt=Date.now();
