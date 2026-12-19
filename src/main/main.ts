@@ -5,7 +5,7 @@ import {sharedResourceRuntime,refreshResourceRuntimeSurvey,type ResourceClass} f
 import {mcpToolsForProject,mcpStatus,shutdownMcp} from './tools/mcp-runtime.js';
 import {createMcpSettingsHandlers,MCP_SETTINGS_CHANNELS} from './tools/mcp-settings.js';
 import type {IpcMainInvokeEvent} from 'electron';
-import {browserState,browserSessionOpen,browserControl,closeBrowsers,onBrowserState,touchBrowser} from './browser-session.js';
+import {browserState,browserSessionOpen,browserControl,closeBrowsers,onBrowserState,touchBrowser,resumeBrowserForNewTurn} from './browser-session.js';
 import {isBrowserContinuationWithAttachment,siteSearchRequest} from './shopping-constraints.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
@@ -2867,6 +2867,7 @@ async function executeChatSend(
   const lastUser = [...priorMessages].reverse().find(m => m.role === 'user');
   const savedAttachments=userMessage.attachments;
   touchBrowser(chatId); // any chat message resets the browser idle timer
+  if(resumeBrowserForNewTurn(chatId))logSetup('Browser session resumed by new user instruction.');
   logSetup(`Turn started (${userMessage.id}); version ${app.getVersion()}`);
   if(captureId && source==='local'){
     try {

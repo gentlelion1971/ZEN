@@ -45,6 +45,18 @@ export function takeSavedBrowserContext(chat:string){
   const saved=savedContexts.get(chat);savedContexts.delete(chat);return saved;
 }
 export function touchBrowser(chat:string){sessions.get(chat)?.touch();}
+/** A new user message supersedes an idle manual pause: the user is
+ *  instructing ZEN again, so the session returns to idle and the
+ *  next browser tool may reuse it. A busy (mid-task) pause is left
+ *  alone - that pause guards an in-flight action. Returns true when
+ *  a session was resumed. */
+export function resumeBrowserForNewTurn(chat:string):boolean{
+  const session=sessions.get(chat);
+  if(!session||session.isBusy)return false;
+  if(session.mode!=='manual'&&session.mode!=='paused')return false;
+  session.control('resume');
+  return true;
+}
 const sessions=new Map<string,BrowserSession>();
 // When the user moves the same shopping task to another named site, the
 // old session closes (new origin, new authority) but the shopping context
