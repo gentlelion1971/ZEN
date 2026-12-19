@@ -1,5 +1,19 @@
 # ZEN development checkpoint
 
+## Assistant profile: display name + agent email - 2026-12-18 (feature/profile-name-agent-email)
+
+Owner: rename ZEN to a nickname; assign it an email so sending
+email is sending a request (like Muse). Display name in Settings
+> Assistant profile, shown in sidebar and self-introduction.
+Agent email: mailbox picked only from connected accounts (never
+free-typed, typo-proof), assignment proves live IMAP connectivity
+before saving, allowlisted senders only (strangers ignored),
+confirmation email to each allowlisted sender on enabling so a
+mistyped sender address is caught, 60s poll, request becomes a
+chat turn, answer emailed back signed with the display name.
+Evidence (fixture): typecheck pass, prompt-budget + english-only
+7/7. Physical rename + email round-trip retest pending.
+
 ## Plaid bank connector - 2026-12-18 (feature/plaid-bank-connector)
 
 TurboTax pattern: user logs into bank inside Plaid Link, ZEN
