@@ -1,5 +1,40 @@
 # ZEN development checkpoint
 
+## Compound translate+draw + stale browser banner — 2026-12-18 (fix/translate-draw-compound-receipts, base develop 38899fe)
+
+Owner test: pasted long article ending "translate the above text into
+chinese and draw pictures to describe the story" was misrouted to
+web/site-search, drew a tree from an older request, never translated,
+appended "No successful call for: site search", and still reported
+Done; the "Browser closed after inactivity" banner then stayed
+forever with no dismiss. Root causes and fixes: (1) translation edge
+regex required the language at end of line, so the compound clause
+bound nothing - trailing clauses now bind when the edge itself says
+translate; (2) siteSearchRequest hijacked long supplied source using
+shopping history - text over 1200 chars is source material, never a
+site search; (3) single planner kind cannot hold two deliverables -
+new host compound path binds both pieces from the current message
+only, translates first with the resident model (translate_chunk
+receipts), derives the picture prompt only from the current source
+before the draw offloads the chat model, and ends Done only with
+both receipts, otherwise an honest blocked report; (4) gate-note /
+puzzle-blocked turns now finish blocked, never Done, answer text
+preserved; (5) trace: consecutive duplicate model events collapse,
+panel counts distinct models, finished turns carry no progress line,
+snippet shows the edge instruction for source+instruction messages;
+(6) saved browser reopen context expires after 10 minutes (actively
+published, banner leaves on its own), banner gains Dismiss, wording
+says browsing not shopping, and routing guards use browserSessionOpen
+so a saved closed context no longer counts as an open browser.
+Evidence (Linux VM, fixture level only): typecheck pass; build:main
+pass; new compound-translate-draw 10/10; focused
+compound+shopping-oneshot+chat-trace 35/35; translation 20/20;
+adjacent browser/semantic/puzzle/image 92/95, 3 failures are
+Playwright Chrome not installed in this VM (environmental, same class
+as the 12 known). Not yet verified on the physical Windows/GPU
+device: owner retest of the exact screenshot scenario is the
+acceptance gate. Not committed or pushed.
+
 ## Owner screenshot fixes — 2026-12-18 (feature/owner-screenshot-fixes, base develop 8414bd8)
 
 Self-tool creation autonomous at any declared risk (logged + inspectable

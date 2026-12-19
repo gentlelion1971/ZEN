@@ -3,7 +3,7 @@
 // downloaded, and the files created, in order with timestamps.
 // All code, comments, log messages and docs in this project are English only.
 import { useState } from 'react';
-import { formatDurationMs, noToolReason, type TurnTrace } from '../../../main/chat-trace.js';
+import { formatDurationMs, noToolReason, traceModelCount, type TurnTrace } from '../../../main/chat-trace.js';
 
 interface TracePanelProps {
   trace: TurnTrace | null;
@@ -106,7 +106,7 @@ export default function TracePanel({ trace, onClose }: TracePanelProps) {
             <span className="trace-model">{trace.plan.model}</span>
           </div>
 
-          {trace.progress && (
+          {trace.outcome === 'running' && trace.progress && (
             <section className="trace-section">
               <h3>Progress</h3>
               <p className="trace-thinking" role="status">{trace.progress}</p>
@@ -126,7 +126,7 @@ export default function TracePanel({ trace, onClose }: TracePanelProps) {
           )}
 
           <section className="trace-section">
-            <h3>Models ({modelsRecorded ? models.length : '—'})</h3>
+            <h3>Models ({modelsRecorded ? traceModelCount(trace) : '—'})</h3>
             {!modelsRecorded ? (
               <p className="trace-note">Model activity was not recorded for this turn (older version).</p>
             ) : models.length === 0 ? (

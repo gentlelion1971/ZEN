@@ -15,8 +15,32 @@ type Mode='running'|'paused'|'manual'|'idle';
 // context, warns first, and any interaction or chat message resets it.
 let idleCloseMs=5*60_000;
 export function setBrowserIdleCloseMsForTest(ms:number){idleCloseMs=ms;}
-export interface SavedBrowserContext{origin:string;url:string;channel:string;constraints?:ShoppingConstraints}
+export interface SavedBrowserContext{origin:string;url:string;channel:string;constraints?:ShoppingConstraints;savedAt?:number}
 const savedContexts=new Map<string,SavedBrowserContext>();
+// The reopen offer is a courtesy, not a permanent banner (owner
+// 2026-12-18: "Browser closed after inactivity..." stayed forever,
+// with no dismiss). Saved context expires; after that the chat has
+// no browser state at all and no stale context can influence routing.
+export const SAVED_BROWSER_TTL_MS=10*60_000;
+let savedBrowserTtlMs=SAVED_BROWSER_TTL_MS;
+export function setSavedBrowserTtlMsForTest(ms:number){savedBrowserTtlMs=ms;}
+export function rememberSavedBrowserContext(chat:string,saved:SavedBrowserContext){
+  const entry={...saved,savedAt:saved.savedAt??Date.now()};
+  savedContexts.set(chat,entry);
+  // Expire actively so the reopen banner leaves on its own, even if
+  // nobody interacts with the chat again.
+  const timer=setTimeout(()=>{
+    if(savedContexts.get(chat)===entry){
+      savedContexts.delete(chat);shoppingCarry.delete(chat);
+      publish(chat,browserState(chat));
+    }
+  },savedBrowserTtlMs);
+  timer.unref?.();
+}
+/** True only when a browser window is actually open for this chat.
+ *  A saved reopen context is NOT an open browser and must never
+ *  satisfy "browser already open" routing guards. */
+export function browserSessionOpen(chat:string){return sessions.has(chat);}
 export function takeSavedBrowserContext(chat:string){
   const saved=savedContexts.get(chat);savedContexts.delete(chat);return saved;
 }
@@ -29,12 +53,15 @@ const sessions=new Map<string,BrowserSession>();
 const shoppingCarry=new Map<string,{phrase:string;detailOffers:Map<string,{offers:Record<string,unknown>[];phrase:string}>;resultsOffers:Record<string,unknown>[];constraints?:ShoppingConstraints}>();
 let publish:(chat:string,state:ReturnType<typeof browserState>)=>void=()=>{};
 export function onBrowserState(callback:typeof publish){publish=callback;}
-export function browserState(chat:string){
+export function browserState(chat:string,now=Date.now()){
   const session=sessions.get(chat);
   if(session)return {id:session.id,mode:session.mode as string,origin:session.origin,
     closesAt:session.closesAt,closingSoon:session.closingSoon,
     hasTaskContext:!!session.shoppingConstraints,reopenUrl:undefined as string|undefined};
   const saved=savedContexts.get(chat);
+  if(saved&&(saved.savedAt===undefined||now-saved.savedAt>savedBrowserTtlMs)){
+    savedContexts.delete(chat);shoppingCarry.delete(chat);return null;
+  }
   return saved?{id:'reopen',mode:'closed',origin:saved.origin,closesAt:undefined as number|undefined,
     closingSoon:false,hasTaskContext:!!saved.constraints,reopenUrl:saved.url}:null;
 }
@@ -622,7 +649,7 @@ export class BrowserSession {
     if(this.closing)return this.closing;
     if(this.signal.aborted)return Promise.resolve();
     sessions.delete(this.chat);
-    if(this.verifiedUrl)savedContexts.set(this.chat,{origin:this.origin,url:this.verifiedUrl,
+    if(this.verifiedUrl)rememberSavedBrowserContext(this.chat,{origin:this.origin,url:this.verifiedUrl,
       channel:this.channel,constraints:this.shoppingConstraints});
     this.controller.abort();
     clearTimeout(this.timer);clearTimeout(this.warningTimer);

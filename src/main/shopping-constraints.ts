@@ -185,6 +185,14 @@ export interface SiteSearchRequest {
   query: string;
 }
 export function siteSearchRequest(text: string, recentUserTexts: string[] = []): SiteSearchRequest | undefined {
+  // A long message is supplied source material plus a short edge
+  // instruction (owner 2026-12-18: a pasted article ending "translate
+  // the above text into chinese and draw pictures" was converted to a
+  // site search because the article/history contained shopping verbs
+  // and constraints). Verbs inside source material are content, not a
+  // shopping request; a genuine site-search ask or follow-up is short.
+  // Same 1200-char bound the browser-decision path already uses.
+  if (text.length > 1200) return;
   const t = text.toLowerCase();
   if (/\b(do not|don't|never|stop)\b[^.]*\b(shop|search|buy|find)\b/.test(t)) return;
   if (/\b(what|how)\b[^.]*\b(can you|do you)\b/.test(t) && !/\b(shop|search|find|buy)\b/.test(t)) return;

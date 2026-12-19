@@ -150,7 +150,19 @@ export function stripContextBlocks(content: string): string {
 
 /** Short one-line question snippet for the outline. */
 export function questionSnippet(content: string, maxChars = QUESTION_MAX_CHARS): string {
-  const text = stripContextBlocks(content).replace(/\s+/g, ' ').trim();
+  const stripped = stripContextBlocks(content);
+  // Supplied source material plus a short edge instruction: the
+  // instruction is the question, not the article's first line (owner
+  // 2026-12-18 trace title showed article text for a translate+draw
+  // request). Prefer a short final line when the message is long.
+  if (stripped.length > maxChars * 4) {
+    const lastLine = stripped.slice(stripped.lastIndexOf('\n') + 1).replace(/\s+/g, ' ').trim();
+    if (lastLine && lastLine.length <= 160) {
+      return lastLine.length <= maxChars ? lastLine
+        : lastLine.slice(0, maxChars - 1).trimEnd() + '…';
+    }
+  }
+  const text = stripped.replace(/\s+/g, ' ').trim();
   if (!text) return '(empty question)';
   if (text.length <= maxChars) return text;
   return text.slice(0, maxChars - 1).trimEnd() + '…';
@@ -187,7 +199,22 @@ export function traceAddTool(trace: TurnTrace, tool: TraceToolCall): TurnTrace {
 /** Append one model lifecycle event (v0.2.35). A trace loaded from
  *  disk before v0.2.35 has no models array — treat it as empty. */
 export function traceAddModel(trace: TurnTrace, event: TraceModelEvent): TurnTrace {
-  return { ...trace, models: [...(trace.models ?? []), event] };
+  const models = trace.models ?? [];
+  // Collapse consecutive duplicate lifecycle events for the same
+  // model (owner 2026-12-18: qwen3.5:9b listed twice as Loaded at
+  // the same second, inflating MODELS (4)). The latest detail wins;
+  // a later state change (offloaded/reloaded) is a new event.
+  const last = models.at(-1);
+  if (last && last.name === event.name && last.kind === event.kind) {
+    return { ...trace, models: [...models.slice(0, -1), event] };
+  }
+  return { ...trace, models: [...models, event] };
+}
+
+/** Distinct models named in a trace's lifecycle events - the panel
+ *  heading counts models, not events. */
+export function traceModelCount(trace: TurnTrace): number {
+  return new Set((trace.models ?? []).map((m) => m.name)).size;
 }
 
 /** Record which code path produced the turn's answer (v0.2.35). */
@@ -264,7 +291,10 @@ export function traceFinish(
   endedAt = Date.now(),
   taskState?: TaskState,
 ): TurnTrace {
-  return { ...trace, outcome, error, endedAt,
+  // A finished turn has no live progress: clearing it keeps the
+  // panel from showing "Checking remaining steps..." beside Done
+  // (owner 2026-12-18).
+  return { ...trace, outcome, error, endedAt, progress: undefined,
     taskState: taskState ?? deriveTaskState({ outcome, toolErrors: trace.tools.map(t => t.error) }) };
 }
 

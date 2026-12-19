@@ -1,0 +1,118 @@
+// Regression tests for the owner 2026-12-18 compound request:
+// a pasted long article ending "translate the above text into
+// chinese and draw pictures to describe the story" was misrouted to
+// web/site-search (shopping history hijack), drew a tree from an
+// older request, never translated, and still reported Done.
+// All code, comments, log messages and docs in this project are
+// English only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  compoundTranslateDrawRequest,
+  translationArguments,
+  translationEdges,
+} from '../../dist/main/translation.js';
+import { siteSearchRequest } from '../../dist/main/shopping-constraints.js';
+import {
+  browserControl,
+  browserSessionOpen,
+  browserState,
+  rememberSavedBrowserContext,
+  setSavedBrowserTtlMsForTest,
+} from '../../dist/main/browser-session.js';
+import {
+  newTurnTrace,
+  questionSnippet,
+  traceAddModel,
+  traceFinish,
+  traceModelCount,
+  traceSetProgress,
+} from '../../dist/main/chat-trace.js';
+
+const ARTICLE = [
+  'Jean Bertrand reported a spherical object with a transparent upper',
+  'section and two human-like occupants inside, hovering at low altitude',
+  'near Carcassonne before rising and rapidly departing. Contemporary',
+  'newspaper accounts describe the craft and the witnesses in detail,',
+  'while later retellings added details that the original reports do',
+  'not establish. Researchers still debate the prank explanation, the',
+  'helicopter explanation, and the reliability of the statement that',
+  'was attributed to the witness decades after the alleged event.',
+].join('\n');
+const COMPOUND = ARTICLE + '\ntranslate the above text into chinese and draw pictures to describe the story';
+const SHOPPING_HISTORY = ['can you shop a pair of boy shoes size 7 black under $50 on walmart.com'];
+
+test('compound: edge instruction binds language despite the draw clause', () => {
+  assert.equal(translationEdges(COMPOUND).language, 'Chinese');
+  assert.equal(translationArguments(COMPOUND).language, 'Chinese');
+});
+
+test('compound: translate+draw request binds both pieces and the source', () => {
+  const compound = compoundTranslateDrawRequest(COMPOUND);
+  assert.ok(compound);
+  assert.equal(compound.language, 'Chinese');
+  assert.equal(compound.sourceText, ARTICLE);
+  assert.match(compound.instruction, /draw pictures/);
+});
+
+test('compound: plain translation and plain drawing are not captured', () => {
+  assert.equal(compoundTranslateDrawRequest(ARTICLE + '\ntranslate the above text into chinese'), undefined);
+  assert.equal(compoundTranslateDrawRequest(ARTICLE + '\ndraw pictures to describe the story'), undefined);
+  assert.equal(compoundTranslateDrawRequest('translate this into chinese and draw a picture'), undefined);
+});
+
+test('compound: article prose naming a language does not bind a target', () => {
+  const prose = ARTICLE + '\nThe report was later rendered into chinese and discussed at length by researchers.';
+  assert.equal(translationEdges(prose).language, undefined);
+});
+
+test('site search: long supplied source is never hijacked by shopping history', () => {
+  assert.equal(siteSearchRequest(COMPOUND, SHOPPING_HISTORY), undefined);
+  // The genuine short follow-up still resolves as a site search.
+  assert.ok(siteSearchRequest('please search the product for me', SHOPPING_HISTORY));
+});
+
+test('trace: duplicate model events collapse and count is distinct models', () => {
+  const plan = { kind: 'translate', thinking: false, model: 'qwen3.5:9b', reason: 'test' };
+  let trace = newTurnTrace('u1', 'c1', COMPOUND, plan, 1000);
+  trace = traceAddModel(trace, { kind: 'loaded', name: 'qwen3.5:9b', detail: 'already resident', ts: 1100 });
+  trace = traceAddModel(trace, { kind: 'loaded', name: 'qwen3.5:9b', detail: 'GPU memory share 88%', ts: 1100 });
+  trace = traceAddModel(trace, { kind: 'offloaded', name: 'qwen3.5:9b', detail: 'freed VRAM', ts: 1200 });
+  trace = traceAddModel(trace, { kind: 'loaded', name: 'Stable Diffusion 1.5', detail: 'drawing', ts: 1200 });
+  assert.equal(trace.models.length, 3);
+  assert.equal(traceModelCount(trace), 2);
+});
+
+test('trace: finished turn carries no live progress line', () => {
+  const plan = { kind: 'web', thinking: false, model: 'qwen3.5:9b', reason: 'test' };
+  let trace = newTurnTrace('u1', 'c1', 'search', plan, 1000);
+  trace = traceSetProgress(trace, 'Checking remaining steps against verified tool results.');
+  trace = traceFinish(trace, 'done', undefined, 2000);
+  assert.equal(trace.progress, undefined);
+});
+
+test('trace: snippet for source+instruction shows the instruction', () => {
+  assert.match(questionSnippet(COMPOUND), /^translate the above text into chinese/);
+});
+
+test('browser: saved reopen context expires and is not an open session', () => {
+  setSavedBrowserTtlMsForTest(60_000);
+  rememberSavedBrowserContext('chat-expire', {
+    origin: 'https://www.walmart.com', url: 'https://www.walmart.com/',
+    channel: 'chrome', savedAt: 1_000,
+  });
+  assert.equal(browserState('chat-expire', 30_000).mode, 'closed');
+  assert.equal(browserSessionOpen('chat-expire'), false);
+  // Past the TTL the banner state is gone entirely, not forever.
+  assert.equal(browserState('chat-expire', 1_000 + 60_001), null);
+});
+
+test('browser: dismiss clears the saved reopen context', () => {
+  rememberSavedBrowserContext('chat-dismiss', {
+    origin: 'https://www.walmart.com', url: 'https://www.walmart.com/',
+    channel: 'chrome',
+  });
+  assert.equal(browserState('chat-dismiss').mode, 'closed');
+  browserControl('chat-dismiss', 'reopen', 'stop');
+  assert.equal(browserState('chat-dismiss'), null);
+});

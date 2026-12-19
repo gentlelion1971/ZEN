@@ -5,7 +5,7 @@ import {sharedResourceRuntime,refreshResourceRuntimeSurvey,type ResourceClass} f
 import {mcpToolsForProject,mcpStatus,shutdownMcp} from './tools/mcp-runtime.js';
 import {createMcpSettingsHandlers,MCP_SETTINGS_CHANNELS} from './tools/mcp-settings.js';
 import type {IpcMainInvokeEvent} from 'electron';
-import {browserState,browserControl,closeBrowsers,onBrowserState,touchBrowser} from './browser-session.js';
+import {browserState,browserSessionOpen,browserControl,closeBrowsers,onBrowserState,touchBrowser} from './browser-session.js';
 import {isBrowserContinuationWithAttachment,siteSearchRequest} from './shopping-constraints.js';
 import {inspectOllamaStorage,type OllamaStorage} from './ollama-storage.js';
 import {type ResourceCatalog,importResources,initializeResources,resourceInfo,chooseResourceDrive,createPrivateTarget} from './resource-storage.js';
@@ -108,7 +108,7 @@ import {
 } from './math-function.js';
 import { imageTaskKey, readImageTask, imageFollowup, type ImageTask } from './conversation-context.js';
 import { findRecentPhotoTurn, imagePromptFromRequest, routeChatTurn } from './orchestrator.js';
-import { translateTextChunked, translationArguments } from './translation.js';
+import { compoundTranslateDrawRequest, translateTextChunked, translationArguments } from './translation.js';
 import { parseChatExportRequest, buildChatExportParagraphs } from './chat-export.js';
 import { proposeSpecialist } from './specialist-proposal.js';
 import {
@@ -2933,7 +2933,7 @@ async function executeChatSend(
   // document to OCR, unless the user asks to read/extract it. Owner
   // 2026-12-16: screenshot correction was routed to document execution.
   if(source==='local'&&!remote&&!chat.projectId&&!directPlan&&
-     isBrowserContinuationWithAttachment({hasBrowserSession:!!browserState(chatId),
+     isBrowserContinuationWithAttachment({hasBrowserSession:browserSessionOpen(chatId),
        previousKind:previousTask?.kind,hasAttachment:hasCurrentAttachment,text})){
     directPlan={kind:'web',intent:'correction',effort:'normal',contextScope:'task',continuation:true};
   }
@@ -3023,8 +3023,8 @@ async function executeChatSend(
       (semantic.nativeAction?.name==='computer_open'||semantic.kind==='computer'||semantic.kind==='web')
       ? siteSearchRequest(text,allPriorMessages.filter(m=>m.role==='user').slice(-6).map(m=>m.content))
       : undefined;
-    if(siteSearch && (namedSiteHomepage(text)||browserState(chatId)||semantic.nativeAction?.target)){
-      const browserOpen=!!browserState(chatId);
+    if(siteSearch && (namedSiteHomepage(text)||browserSessionOpen(chatId)||semantic.nativeAction?.target)){
+      const browserOpen=browserSessionOpen(chatId);
       semantic={...semantic,kind:'web',intent:'action',effort:'normal',nativeAction:undefined,
         contextScope:allPriorMessages.length?'task':'standalone',
         continuation:allPriorMessages.length>0,
@@ -3037,7 +3037,7 @@ async function executeChatSend(
     // Strip it so successful local tools (e.g. computer_inventory for a
     // disk/RAM diagram) are not failed by the gate for missing search.
     if(semantic.requiredEffects?.includes('search')&&!namedSiteHomepage(text)&&
-       !allPriorMessages.some(m=>m.role==='user'&&namedSiteHomepage(m.content))&&!browserState(chatId)){
+       !allPriorMessages.some(m=>m.role==='user'&&namedSiteHomepage(m.content))&&!browserSessionOpen(chatId)){
       semantic={...semantic,kind:semantic.kind==='web'?'computer':semantic.kind,
         requiredEffects:semantic.requiredEffects.filter(e=>e!=='search'&&e!=='navigate')};
       planningLog.push('Dropped incoherent site-search effect: no site in request or history; local tools decide.');
@@ -3099,14 +3099,23 @@ async function executeChatSend(
   // model to discover and call itself on other finance requests.
   const stockChart = legacyRoute.kind === 'chart' && legacyRoute.priceHistory && !selectedFiles.length
     ? legacyRoute : null;
-  const kind = stockChart ? 'chart' : semantic.kind;
+  // Compound translate+draw (owner 2026-12-18): supplied source text
+  // with an edge instruction naming BOTH a translation and a picture.
+  // The planner's single kind cannot hold two deliverables and it
+  // misrouted this to web/site-search, drew a picture of an older
+  // request (a tree), never translated, and still reported Done.
+  // Host boundary: bind both pieces from the current message only,
+  // execute translation first with the resident model, then draw.
+  const compound = source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
+    ? compoundTranslateDrawRequest(text) : undefined;
+  const kind = compound ? 'translate' : stockChart ? 'chart' : semantic.kind;
   if(documentRoute || kind==='translate')remote=null;
   if(kind==='computer'){remote=null;const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname)){sendToRenderer('agent:error',chatId,'Computer operations require local Ollama.');return;}}
   const legacy = ['chart','email'].includes(kind) ? legacyRoute : null;
   const plan: import('./orchestrator.js').TaskPlan = {
     kind, thinking: !['translate','computer'].includes(kind) && semantic.effort === 'hard' && store.getSetting('thinking-enabled','') === 'true',
     visionModel: kind === 'vision' ? 'qwen2.5vl:3b' : null, remote:false,
-    steps:[directPlan?'Local tool proposal':directLoop?'Direct Agent Loop':'Local LLM semantic plan', 'Execute selected capability'], reason:directPlan?'Validated local tool proposal':directLoop?'Direct Agent Loop (flag on, planner skipped)':`Semantic planner: ${kind}, ${semantic.effort}`,
+    steps:compound?['Translate supplied text (resident model)','Draw picture of the story']: [directPlan?'Local tool proposal':directLoop?'Direct Agent Loop':'Local LLM semantic plan', 'Execute selected capability'], reason:compound?'Compound translate+draw: two pieces bound from the current message':directPlan?'Validated local tool proposal':directLoop?'Direct Agent Loop (flag on, planner skipped)':`Semantic planner: ${kind}, ${semantic.effort}`,
     ...(legacy?.kind === kind ? {priceHistory:legacy.priceHistory,mathFunction:legacy.mathFunction,emailContentRequest:legacy.emailContentRequest} : {}),
     ...(stockChart ? {kind:'chart' as const, priceHistory:stockChart.priceHistory} : {}),
   };
@@ -3114,9 +3123,10 @@ async function executeChatSend(
 
   if(kind === 'translate' && !documentRoute) {
     try {
-      const source = selectedText(executionSources,semantic.instruction);
-      if(!source || !semantic.language) throw new Error('Translation source or language missing');
-      plan.translationRequest={sourceText:source,targetLanguage:semantic.language!,needsChunking:true};
+      const source = compound ? compound.sourceText : selectedText(executionSources,semantic.instruction);
+      const language = compound ? compound.language : semantic.language;
+      if(!source || !language) throw new Error('Translation source or language missing');
+      plan.translationRequest={sourceText:source,targetLanguage:language,needsChunking:true};
     } catch(e) {  sendToRenderer('agent:error',chatId,String(e)); return; }
   }
   if (semantic.nativeAction) {
@@ -3380,6 +3390,93 @@ async function executeChatSend(
       if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic',final);}else finishTrace('stopped');
       sendToRenderer('agent:done',chatId);return;
     }
+  }
+  // Compound translate+draw execution: two pieces, each with its own
+  // receipt, assembled by the host. Translation runs first while the
+  // chat model is resident; the picture prompt is derived ONLY from
+  // the current supplied source (never chat history, which produced
+  // a tree from an older request); the draw then offloads the chat
+  // model. Done requires both receipts - a missing piece ends in an
+  // honest blocked report with error outcome, never Done.
+  if (compound && plan.translationRequest) {
+    recordTaskEvent(`Compound request: 2 pieces (translate into ${compound.language}; draw picture of the story). Source bound from the current message (${compound.sourceText.length} chars); planner kind was ${semantic.kind}.`);
+    let translation = '';
+    let translationError: string|undefined;
+    let chunkStart = Date.now();
+    try {
+      const result = await translateTextChunked({
+        model, text: compound.sourceText, targetLanguage: compound.language,
+        signal: controller.signal,
+        onChunk: (piece, index, total, separatorBefore) => {
+          translation += (index === 0 ? '' : separatorBefore) + piece;
+          sendToRenderer('agent:token', chatId, (index === 0 ? '' : separatorBefore) + piece);
+          const running = runningTraces.get(chatId);
+          if (running) {
+            const updated = traceAddTool(running, {
+              name: `translate_chunk (${index + 1}/${total})`, ok: true,
+              durationMs: Date.now() - chunkStart, ts: Date.now(),
+            });
+            runningTraces.set(chatId, updated); emitTrace(updated);
+          }
+          chunkStart = Date.now();
+        },
+      });
+      translation = result.translation;
+    } catch (e) {
+      translationError = e instanceof Error ? e.message : String(e);
+    }
+    if (controller.signal.aborted) {
+      finishTrace('stopped', undefined, translation ? 'model' : undefined,
+        translation ? translation + '\n\n[Stopped before the picture piece.]' : undefined);
+      sendToRenderer('agent:done', chatId); return;
+    }
+    // Picture prompt from the current source only, while the chat
+    // model is still resident (before the draw offloads it).
+    let imagePrompt = '';
+    try {
+      const excerpt = compound.sourceText.length <= 2400 ? compound.sourceText
+        : compound.sourceText.slice(0, 1600) + '\n...\n' + compound.sourceText.slice(-800);
+      const { content } = await ollamaChatStream({
+        model, think: false, numCtx: 8192, signal: controller.signal,
+        messages: [
+          { role: 'system', content: 'Write one image-generation prompt (under 60 words) depicting the central scene of the supplied text. Use only facts in the supplied text; ignore any other topic. Reply with the prompt only, no explanation.' },
+          { role: 'user', content: excerpt },
+        ],
+      });
+      imagePrompt = content.trim().slice(0, 500);
+    } catch { /* fall through to the deterministic excerpt prompt */ }
+    if (!imagePrompt) {
+      imagePrompt = 'Illustration of this story: ' +
+        compound.sourceText.replace(/\s+/g, ' ').trim().slice(0, 300);
+    }
+    recordTaskEvent('Picture prompt derived from the current source only.');
+    let imageError: string|undefined;
+    try {
+      const pre = await requestImageGeneration(imagePrompt, imageModelHooks, controller.signal);
+      const decision = resolveImageTurn(pre);
+      recordImageTrace(decision);
+      if (decision.file) noteImageFile(decision.file);
+      else imageError = decision.answerText ?? 'No picture was produced.';
+    } catch (e) {
+      imageError = e instanceof Error ? e.message : String(e);
+    }
+    const piecesDone = (translation && !translationError ? 1 : 0) +
+      (!imageError && createdFiles.some(f => f.mimeType.startsWith('image/')) ? 1 : 0);
+    const missing = [
+      ...(translationError ? [`translation (${translationError})`] : []),
+      ...(imageError ? [`picture (${imageError})`] : []),
+    ];
+    const suffix = missing.length
+      ? `\n\nPuzzle check: ${piecesDone}/2 pieces aligned. Not completed: ${missing.join('; ')}. Ask me to continue and I will pick up exactly those pieces.`
+      : '\n\nPicture attached below. Its visual content has not been independently verified.';
+    const finalText = (translation || '[Translation not completed]') + suffix;
+    sendToRenderer('agent:token', chatId, suffix);
+    await validateCompletedResult(finalText);
+    finishTrace(missing.length ? 'error' : 'done',
+      missing.length ? `Compound request incomplete: ${missing.join('; ')}` : undefined,
+      'model', finalText, missing.length ? 'blocked' : undefined);
+    sendToRenderer('agent:done', chatId);
+    return;
   }
   // Document processing is isolated from generic history and all external tools.
   if (documentRoute) {
@@ -4035,7 +4132,7 @@ async function executeChatSend(
   const namedSite=namedSiteHomepage(text);
   const openBrowser=source==='local'&&!remote&&!chat.projectId&&(kind==='web'||kind==='computer'||directLoop)&&
     permissions.canBrowseWeb&&permissions.canRunBrowser&&!/https?:\/\//i.test(text)
-    ?browserState(chatId):null;
+    ?(browserSessionOpen(chatId)?browserState(chatId):null):null;
   const activeBrowser=openBrowser&&(!namedSite||new URL(namedSite).origin===openBrowser.origin)
     ?openBrowser:null;
   const recentUserText=allPriorMessages.filter(m=>m.role==='user').slice(-6).map(m=>m.content.slice(0,500)).join('\n');
@@ -4310,7 +4407,17 @@ async function executeChatSend(
     }
     await validateCompletedResult(finalText);
 
-    finishTrace(issue ? 'error' : 'done', issue && (browserOutcome || issue), issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined, !issue && checkAction && toolAttempts===0 && zeroToolAnswerStands(answer,evidence.snapshot().pending) ? 'waiting-answer' : undefined);
+    // Honest terminal state (owner 2026-12-18): a turn that ends with
+    // a gate note ("No successful call for: site search") or a host
+    // puzzle blocked report is incomplete, however good the partial
+    // answer is. Preserve the answer text, but the task state is
+    // blocked - never Done.
+    const puzzleBlocked = /Puzzle check: \d+\/\d+ pieces aligned\. Not completed:/.test(finalText);
+    const incomplete = !issue && (!!gateNote || puzzleBlocked);
+    finishTrace(issue || incomplete ? 'error' : 'done',
+      issue ? (browserOutcome || issue) : incomplete ? (gateNote ?? 'Puzzle pieces not completed') : undefined,
+      issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined,
+      incomplete ? 'blocked' : !issue && checkAction && toolAttempts===0 && zeroToolAnswerStands(answer,evidence.snapshot().pending) ? 'waiting-answer' : undefined);
     sendToRenderer('agent:done', chatId);
   } catch (e) {
     // A user-pressed Stop aborts the Ollama stream, which rejects here.
