@@ -886,6 +886,26 @@ async function requestImageGeneration(prompt: string, hooks:ImageDrawModelHooks,
     if (notReady.engineOnlyBlocker) {
       return { ok: false, setupFailed: true, error: notReady.message };
     }
+    // Readiness race (owner retest 2026-12-18): setup was finishing
+    // in the background and SD loaded seconds after the tool failed
+    // with "almost ready - ask me again". A tool whose capability is
+    // nearly ready waits inside the call (bounded), instead of
+    // failing the piece and making the user re-ask. Only near-ready
+    // states wait; a fresh multi-GB download still returns at once.
+    const nearReady = (live.progress ?? 0) >= 0.9 || missingImageModelFiles().length <= 2;
+    if (nearReady) {
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline && !signal.aborted) {
+        await new Promise((r) => setTimeout(r, 3000));
+        ensureImageModelPreprocessorMirror();
+        await imageManager.recheck();
+        if (imageModelReady() && imagePackagesOk === true) {
+          return requestImageGeneration(prompt, hooks, signal);
+        }
+        if ((imageSetupState as string) === 'failed') break;
+      }
+      signal.throwIfAborted();
+    }
     return {
       ok: false,
       settingUp: true,

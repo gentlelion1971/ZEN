@@ -33,6 +33,15 @@ export interface ToolDefLike {
  *  capability can be created instead of claimed impossible. Order is
  *  priority order when the core schema budget trims the set. */
 export const CORE_TOOL_NAMES: readonly string[] = [
+  // Bound-subject tools first: when long supplied text is bound as a
+  // source artifact, its read/translate tools must be visible for
+  // the LLM to associate pieces with them (owner retest 2026-12-18:
+  // model read chunks, never saw zen_translate_source, invented a
+  // PDF deliverable instead). Small schemas, present only when the
+  // pool carries them.
+  'zen_source_info',
+  'zen_source_read',
+  'zen_translate_source',
   'web_search',
   'file_read',
   'computer_inventory',
