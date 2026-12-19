@@ -238,6 +238,7 @@ import {
 } from './tools/microsoft-oauth.js';
 import { browserTools,currentPageTool,reopenSavedBrowser } from './tools/browser.js';
 import { financeTools } from './tools/finance.js';
+import {plaidStatus,savePlaidKeys,plaidLinkToken,plaidExchange,plaidDisconnect,plaidTools} from './tools/plaid.js';
 import {connectorStatuses,connectConnector,disconnectConnector,setConnectorMode,defaultPermissionMode,setDefaultPermissionMode,refreshConnectorTools,connectorTools,type PermissionMode} from './tools/connectors.js';
 import { filesTools, setPdfRenderer } from './tools/files.js';
 import {
@@ -1049,6 +1050,7 @@ const ALL_TOOLS: ToolDefinition[] = [
   ...calendarTools,
   ...browserTools,
   ...financeTools,
+  ...plaidTools,
   ...filesTools,
   ...legacyComputerTools,
   ...guiTools,
@@ -1717,6 +1719,11 @@ function registerIpc(): void {
     setDefaultPermissionMode(mode);
     return {connectors:connectorStatuses(),defaultMode:defaultPermissionMode()};
   });
+  ipcMain.handle('plaid:status',()=>plaidStatus());
+  ipcMain.handle('plaid:save-keys',(_e,clientId:string,secret:string,env:string)=>savePlaidKeys(clientId,secret,env));
+  ipcMain.handle('plaid:link-token',()=>plaidLinkToken());
+  ipcMain.handle('plaid:exchange',(_e,publicToken:string,institution:string)=>plaidExchange(publicToken,institution));
+  ipcMain.handle('plaid:disconnect',()=>plaidDisconnect());
   ipcMain.handle('app:version', () => app.getVersion());
   // Start with Windows (v0.2.28): scheduled jobs only run while the app
   // runs, so the morning scan needs the app to start at login.

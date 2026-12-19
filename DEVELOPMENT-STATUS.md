@@ -1,5 +1,20 @@
 # ZEN development checkpoint
 
+## Plaid bank connector - 2026-12-18 (feature/plaid-bank-connector)
+
+TurboTax pattern: user logs into bank inside Plaid Link, ZEN
+stores only the access token (OS-encrypted). User supplies own
+Plaid developer client_id/secret (BYO keys keeps local-first:
+bank -> Plaid -> device). Tools finances_accounts /
+finances_transactions / finances_liabilities, read-only,
+confirmation follows Finances permission mode. Settings Finances
+row gains keys form + Connect bank with Plaid. Hosted-keys
+alternative (ZEN-operated Plaid account + backend) would remove
+BYO registration but routes data through a ZEN server and adds
+Plaid production compliance/cost - owner decision pending.
+Evidence (fixture): typecheck pass. Physical sandbox/production
+connect retest pending.
+
 ## Connectors catalog and permission modes - 2026-12-18 (feature/connectors-catalog-mcp)
 
 Owner: agentic platforms offer many connectors; take them all in.
