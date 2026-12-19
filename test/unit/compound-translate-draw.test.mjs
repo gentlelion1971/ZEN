@@ -164,3 +164,48 @@ test('source artifact: coverage receipts prove which chunks are done', async () 
   const bad = await read.handler({ chunk_index: 999 }, ctx);
   assert.equal(bad.ok, false);
 });
+
+import {
+  extractImagePrompt,
+  inspectPuzzle,
+  isPromptOnlyAnswer,
+  puzzlePieces,
+} from '../../dist/main/puzzle-completion.js';
+
+test('puzzle: compound instruction names translation and picture pieces', () => {
+  assert.deepEqual(
+    puzzlePieces('translate the above text into chinese and draw pictures to describe the story'),
+    { translation: true, picture: true },
+  );
+  assert.deepEqual(puzzlePieces('summarize this article'), { translation: false, picture: false });
+});
+
+test('puzzle: prompt-only answer leaves the picture piece missing', () => {
+  const answer = [
+    'Scene: a reporter interviews the witness.',
+    'AI prompt (Prompt): Artistic representation of a UFO event, floating sphere, French 1950s aesthetic.',
+    'Suggestion: copy the above English prompt and send it to an AI image tool.',
+  ].join('\n');
+  assert.equal(isPromptOnlyAnswer(answer), true);
+  const inspection = inspectPuzzle({
+    instruction: 'translate the above text into chinese and draw pictures to describe the story',
+    translationDone: true,
+    pictureDone: false,
+    answerText: answer,
+  });
+  assert.deepEqual(inspection.aligned, ['translation']);
+  assert.deepEqual(inspection.missing, ['picture']);
+  assert.equal(inspection.promptOnly, true);
+  assert.match(extractImagePrompt(answer), /^Artistic representation of a UFO event/);
+});
+
+test('puzzle: both receipts align every piece', () => {
+  const inspection = inspectPuzzle({
+    instruction: 'translate the above text into chinese and draw pictures to describe the story',
+    translationDone: true,
+    pictureDone: true,
+    answerText: 'Translation done. Picture attached below.',
+  });
+  assert.deepEqual(inspection.missing, []);
+  assert.equal(inspection.promptOnly, false);
+});

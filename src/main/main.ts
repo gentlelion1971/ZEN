@@ -224,6 +224,7 @@ import { createAvatarTools } from './tools/avatar.js';
 import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
 import { createSourceTools } from './tools/source.js';
 import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub } from './source-artifact.js';
+import { extractImagePrompt, inspectPuzzle } from './puzzle-completion.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
 import {
@@ -3103,7 +3104,15 @@ async function executeChatSend(
   if(selectedSkill) planningLog.push(`Skill selected: ${selectedSkill.name} v${selectedSkill.version}`);
   const selectedFiles = executionSources.flatMap(e=>e.attachment?[e.attachment]:[]);
   const selectedTextEntries = executionSources.filter(e=>e.type==='text');
-  const documentRoute = ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
+  // Compound translate+draw is detected BEFORE the document route:
+  // owner 2026-12-18 retest showed the document route swallowing the
+  // compound request (process_document chunks, drawing prompts in the
+  // answer, no picture, state Done) because translationRequest was
+  // gated on !documentRoute. A two-piece puzzle is never a document
+  // turn; the orchestrator executes and inspects both pieces.
+  const compound = source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
+    ? compoundTranslateDrawRequest(text) : undefined;
+  const documentRoute = !compound && ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
   // Legacy helpers are used only to extract parameters after semantic authorization.
   const legacyRoute = routeChatTurn({text:semantic.instruction || text});
   // Coherence boundary: an explicit stock-price chart request is a chart
@@ -3121,8 +3130,6 @@ async function executeChatSend(
   // request (a tree), never translated, and still reported Done.
   // Host boundary: bind both pieces from the current message only,
   // execute translation first with the resident model, then draw.
-  const compound = source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
-    ? compoundTranslateDrawRequest(text) : undefined;
   const kind = compound ? 'translate' : stockChart ? 'chart' : semantic.kind;
   if(documentRoute || kind==='translate')remote=null;
   if(kind==='computer'){remote=null;const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname)){sendToRenderer('agent:error',chatId,'Computer operations require local Ollama.');return;}}
@@ -3136,7 +3143,7 @@ async function executeChatSend(
   };
   const follow = kind === 'image' && imageTask ? imageFollowup(text,imageTask,lastUser?.id === imageTask.lastUserId) : null;
 
-  if(kind === 'translate' && !documentRoute) {
+  if(kind === 'translate' && (compound || !documentRoute)) {
     try {
       const source = compound ? compound.sourceText : selectedText(executionSources,semantic.instruction);
       const language = compound ? compound.language : semantic.language;
@@ -3355,6 +3362,41 @@ async function executeChatSend(
       const updated = traceAddFile(running, { name: file.filename, path: file.path, ts: Date.now() });
       runningTraces.set(chatId, updated);
       emitTrace(updated);
+    }
+  };
+  // Puzzle completion ping-pong (owner 2026-12-18): inspect the
+  // pieces against the original request before any finish. If the
+  // request named a picture and no image file receipt exists - the
+  // model returned drawing prompts instead of drawing - the
+  // orchestrator picks up the drawing tool itself, using the scene
+  // prompt the model already composed when present, and only then
+  // may the turn finish. Returns an error string when the picture
+  // piece still cannot be completed (blocked, never Done).
+  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || text.slice(-240);
+  const completeMissingPicturePiece = async (answerText: string): Promise<string|undefined> => {
+    const pictureDone = createdFiles.some(f => f.mimeType.startsWith('image/'));
+    const inspection = inspectPuzzle({
+      instruction: puzzleInstruction,
+      translationDone: true,
+      pictureDone,
+      answerText,
+    });
+    if (!inspection.missing.includes('picture')) return undefined;
+    recordTaskEvent(`Puzzle inspection: pieces aligned [${inspection.aligned.join(', ') || 'none'}], missing [picture]${inspection.promptOnly ? ' (answer handed the user a drawing prompt instead of drawing)' : ''}. Ping-pong: drawing tool takes the missing piece.`);
+    const prompt = extractImagePrompt(answerText) ??
+      ('Illustration of this story: ' + (sourceArtifact?.sourceText ?? text).replace(/\s+/g, ' ').trim().slice(0, 300));
+    try {
+      const pre = await requestImageGeneration(prompt, imageModelHooks, controller.signal);
+      const decision = resolveImageTurn(pre);
+      recordImageTrace(decision);
+      if (decision.file) {
+        noteImageFile(decision.file);
+        recordTaskEvent('Puzzle inspection: picture piece aligned (image file receipt).');
+        return undefined;
+      }
+      return decision.answerText ?? 'No picture was produced.';
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
     }
   };
   for(const detail of planningLog) recordTaskEvent(detail);
@@ -3616,8 +3658,17 @@ async function executeChatSend(
       recordTaskEvent(coverage);
       emit(`\n\n---\n${failures?'**Incomplete:** ':''}${coverage}\n`);
       if(sourceWarnings)emit(`\n${sourceWarnings} source units have extraction caveats. Check important values against the originals; details are in the execution trace.\n`);
+      // Puzzle inspection before finish: a picture piece named in
+      // the request must have an image receipt, not just prompts in
+      // the processed text. Ping-pong to the drawing tool, or block.
+      const pictureError = failures ? undefined : await completeMissingPicturePiece(final);
+      if (pictureError) {
+        emit(`\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.\n`);
+      } else if (createdFiles.some(f => f.mimeType.startsWith('image/'))) {
+        emit('\n\nPicture attached below. Its visual content has not been independently verified.\n');
+      }
       await validateCompletedResult(final,{documentCoverage:{completed,total,failures}});
-      finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model',final);sendToRenderer('agent:done',chatId);
+      finishTrace(failures||pictureError?'error':'done',failures?'Some document units failed':pictureError,'model',final,pictureError?'blocked':undefined);sendToRenderer('agent:done',chatId);
     }catch(e){const message=String(e);recordTaskEvent(`Document processing incomplete: ${message}`);emit('\n\nDocument processing incomplete. The original was retained; please try again.');finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
     return;
   }
@@ -4424,6 +4475,16 @@ async function executeChatSend(
       streamed = finalText;
       sendToRenderer('agent:token', chatId, deterministicChartMarkdown);
     }
+    // Puzzle inspection ping-pong: a named picture piece with no
+    // image receipt is completed by the drawing tool now, or the
+    // turn ends blocked naming it - never Done with prompts only.
+    const pictureError = !issue && !browserOutcome && !controller.signal.aborted
+      ? await completeMissingPicturePiece(finalText) : undefined;
+    if (pictureError) {
+      const note = `\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.`;
+      finalText = finalText.trim() + note;
+      sendToRenderer('agent:token', chatId, note);
+    }
     await validateCompletedResult(finalText);
 
     // Honest terminal state (owner 2026-12-18): a turn that ends with
@@ -4432,9 +4493,9 @@ async function executeChatSend(
     // answer is. Preserve the answer text, but the task state is
     // blocked - never Done.
     const puzzleBlocked = /Puzzle check: \d+\/\d+ pieces aligned\. Not completed:/.test(finalText);
-    const incomplete = !issue && (!!gateNote || puzzleBlocked);
+    const incomplete = !issue && (!!gateNote || puzzleBlocked || !!pictureError);
     finishTrace(issue || incomplete ? 'error' : 'done',
-      issue ? (browserOutcome || issue) : incomplete ? (gateNote ?? 'Puzzle pieces not completed') : undefined,
+      issue ? (browserOutcome || issue) : incomplete ? (pictureError ?? gateNote ?? 'Puzzle pieces not completed') : undefined,
       issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined,
       incomplete ? 'blocked' : !issue && checkAction && toolAttempts===0 && zeroToolAnswerStands(answer,evidence.snapshot().pending) ? 'waiting-answer' : undefined);
     sendToRenderer('agent:done', chatId);

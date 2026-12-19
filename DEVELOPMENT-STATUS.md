@@ -1,5 +1,25 @@
 # ZEN development checkpoint
 
+## Puzzle completion ping-pong - 2026-12-18 (fix/puzzle-completion-pingpong)
+
+Owner physical retest of merged develop: translation happened via
+read_document/process_document chunks, but the answer contained
+drawing prompts and a suggestion to copy them into an image tool -
+no picture, state Done. Root cause: the document route swallowed
+the compound request because plan.translationRequest was gated on
+!documentRoute, so the compound puzzle path never ran. Fixes:
+compound detection now precedes and excludes the document route;
+new src/main/puzzle-completion.ts receipt-based inspection names
+the pieces (translation/picture) and the missing ones; before any
+finish on the document and agent-loop paths, a missing picture
+piece ping-pongs to the drawing tool (using the scene prompt the
+model already composed) or ends blocked naming the piece - never
+Done with prompts only. AGENTS.md records the inspection rule and
+the owner principle that the orchestrator is the most valuable
+part of the product. Evidence (fixture, Linux VM): typecheck pass;
+focused compound/puzzle/english-only/shopping/trace/translation/
+semantic/puzzle-board 92/92. Physical retest pending.
+
 ## Compound translate+draw + stale browser banner — 2026-12-18 (fix/translate-draw-compound-receipts, base develop 38899fe)
 
 Owner test: pasted long article ending "translate the above text into
