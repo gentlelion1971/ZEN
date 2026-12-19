@@ -34,12 +34,12 @@ function writeFile(dir, rel, content) {
 /** Minimal fake fetch Response: a web ReadableStream body, a
  *  content-length header, and (for the stall test) a body that errors
  *  when the passed AbortSignal aborts — the way a real fetch behaves. */
-function fakeResponse({ status = 200, contentLength = 0, chunks = [], signal = null, onRequest = null, neverClose = false }) {
+function fakeResponse({ status = 200, contentLength = 0, chunks = [], signal = null, onRequest = null, neverClose = false, contentEncoding = null }) {
   if (onRequest) onRequest();
   return {
     ok: status >= 200 && status < 300,
     status,
-    headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(contentLength) : null) },
+    headers: { get: (name) => name.toLowerCase() === 'content-length' ? String(contentLength) : name.toLowerCase() === 'content-encoding' ? contentEncoding : null },
     body: new ReadableStream({
       start(c) {
         if (signal) {
@@ -329,4 +329,17 @@ test('ensureImageModelPreprocessorMirror: subfolder-only mirrors to the root (v0
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+test('downloadImageModelFile: gzip content-length never rejects a complete small file', async () => {
+  const dir = makeTempDir();
+  const body = '{"a":1}'.repeat(100); // decompressed bytes fetch yields
+  let calls = 0;
+  const fetchImpl = async () => { calls++; return fakeResponse({ contentLength: 50, contentEncoding: 'gzip', chunks: [body] }); };
+  await downloadImageModelFile('model_index.json', dir, () => {}, fetchImpl);
+  assert.equal(fs.readFileSync(path.join(dir, 'model_index.json'), 'utf8'), body);
+  // Second run: recorded actual size proves completeness, no re-download.
+  await downloadImageModelFile('model_index.json', dir, () => {}, fetchImpl);
+  assert.equal(calls, 1);
 });

@@ -134,39 +134,6 @@ export function translationEdges(request:string):{language?:string;instruction?:
   return {language};
 }
 
-/** A compound edge request: supplied source text plus an edge
- *  instruction asking for BOTH a translation and a picture of the
- *  story (owner 2026-12-18). The semantic planner's single kind
- *  cannot represent two deliverables, so the host binds both pieces
- *  deterministically at the execution boundary: translation first
- *  with the resident chat model, then the picture (which offloads
- *  that model). Returns undefined unless the source is substantial
- *  supplied material and the edge instruction names both pieces, so
- *  ordinary chat that merely mentions translating/drawing is never
- *  captured. Pure, unit-tested. */
-export interface CompoundTranslateDraw {
-  language: string;
-  instruction: string;
-  sourceText: string;
-}
-export function compoundTranslateDrawRequest(request:string):CompoundTranslateDraw|undefined{
-  const text=request.trim();
-  if(text.length<400)return undefined;
-  const edges=translationEdges(text);
-  if(!edges.language||!edges.instruction)return undefined;
-  const instruction=edges.instruction.trim();
-  if(!/\btranslate\b|\u7ffb\u8bd1/iu.test(instruction))return undefined;
-  const wantsPicture=/\b(?:draw|paint|illustrate|generate|create|make)\b[^.\n]{0,40}\b(?:picture|pictures|image|images|illustration|illustrations|drawing|drawings)\b|\b(?:picture|image|illustration)s?\b[^.\n]{0,20}\b(?:describe|depict|show)\b|\u753b[^。\n]{0,12}(?:\u56fe|\u5716)/iu.test(instruction);
-  if(!wantsPicture)return undefined;
-  const sourceText=(text.startsWith(instruction)
-    ? text.slice(instruction.length)
-    : text.endsWith(instruction)
-      ? text.slice(0,-instruction.length)
-      : '').trim();
-  if(sourceText.length<200)return undefined;
-  return {language:edges.language,instruction,sourceText};
-}
-
 /** The instruction part of a translate request, in English or
  *  Chinese. Matches the instruction wherever it sits — first line
  *  ("Translate the following text into Chinese:"), last line

@@ -108,7 +108,7 @@ import {
 } from './math-function.js';
 import { imageTaskKey, readImageTask, imageFollowup, type ImageTask } from './conversation-context.js';
 import { findRecentPhotoTurn, imagePromptFromRequest, routeChatTurn } from './orchestrator.js';
-import { compoundTranslateDrawRequest, translateTextChunked, translationArguments } from './translation.js';
+import { translateTextChunked, translationArguments } from './translation.js';
 import { parseChatExportRequest, buildChatExportParagraphs } from './chat-export.js';
 import { proposeSpecialist } from './specialist-proposal.js';
 import {
@@ -224,7 +224,6 @@ import { createAvatarTools } from './tools/avatar.js';
 import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
 import { createSourceTools } from './tools/source.js';
 import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub, latestSourceArtifact } from './source-artifact.js';
-import { extractImagePrompt, inspectPuzzle } from './puzzle-completion.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
 import {
@@ -2939,29 +2938,21 @@ async function executeChatSend(
   // and host chunk execution with coverage receipts.
   const sourceArtifact = source==='local' && !chat.projectId && !hasCurrentAttachment
     ? bindSourceArtifact(chatId,text) : undefined;
-  const planningText = sourceArtifact ? sourceStub(sourceArtifact) : text;
-  if(sourceArtifact)logSetup(`Source artifact bound: ${sourceArtifact.id} (${sourceArtifact.chars} chars, ${sourceArtifact.chunks.length} chunks)`);
-  // Compound puzzle pieces are bound BEFORE any planner call (owner
-  // retest 2026-12-18: instruction at the end of a long text died in
-  // the semantic planner with HTTP 400 context overflow, so the
-  // puzzle never started). When both pieces are already bound from
-  // the current message, the planner has nothing to decide: skip it
-  // and let the orchestrator execute/inspect the pieces. Instruction
-  // position (start or end edge) must not matter.
-  // Continuation correction (owner retest 2026-12-18): "I mean
-  // translate the english story I paste you" after a failed turn
-  // must rebind the SAME source artifact and pieces. Without this
-  // the direct loop lost the source, web-searched the story topic,
-  // opened the browser, and summarized instead of translating.
+  // Generic source continuity (owner 2026-12-18, no shortcuts):
+  // a follow-up referencing supplied material rebinds the SAME
+  // source artifact stub, whatever the task is. The LLM loop then
+  // decomposes the request into pieces and picks tools itself; no
+  // host code names piece kinds or executes a request shape.
   const priorArtifact = !sourceArtifact && source==='local' && !chat.projectId && !hasCurrentAttachment
     ? latestSourceArtifact(chatId) : undefined;
-  const continuationCompound = priorArtifact && !remote &&
-    /\b(above|paste|pasted|story|previous|that text|i mean)\b/i.test(text)
-    ? compoundTranslateDrawRequest(priorArtifact.instruction + '\n' + priorArtifact.sourceText)
-    : undefined;
-  const compoundEarly = sourceArtifact && !remote
-    ? compoundTranslateDrawRequest(text) : continuationCompound;
-  if(compoundEarly)logSetup('Compound puzzle bound before planner: translation + picture pieces; planner skipped.');
+  const continuationArtifact = priorArtifact && !remote &&
+    /\b(above|paste|pasted|story|previous|that text|i mean|continue)\b/i.test(text)
+    ? priorArtifact : undefined;
+  const boundArtifact = sourceArtifact ?? continuationArtifact;
+  const planningText = sourceArtifact ? sourceStub(sourceArtifact)
+    : continuationArtifact ? text + '\n\n' + sourceStub(continuationArtifact) : text;
+  if(sourceArtifact)logSetup(`Source artifact bound: ${sourceArtifact.id} (${sourceArtifact.chars} chars, ${sourceArtifact.chunks.length} chunks)`);
+  if(continuationArtifact)logSetup(`Source artifact rebound for continuation: ${continuationArtifact.id}`);
   if(source==='local'&&!hasCurrentAttachment&&!directPlan){
     directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
   }
@@ -3018,7 +3009,7 @@ async function executeChatSend(
       resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) && !hasCurrentAttachment &&
       planningText.length<=6000 && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true' &&
       agentLoopDirectEnabled(process.env,store.getSetting(AGENT_LOOP_SETTING,''));
-    if(!compoundEarly && !directPlan && !directWillOwn && (canRecover || directText) && candidates.length && !remote &&
+    if(!boundArtifact && !directPlan && !directWillOwn && (canRecover || directText) && candidates.length && !remote &&
        store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
       directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,planningText,registry,translationArguments(text),controller.signal);
       controller.signal.throwIfAborted();
@@ -3039,14 +3030,20 @@ async function executeChatSend(
       resultValidatorOn:store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true',
       textLength:planningText.length,
     },skillModel,registry,previousTask,undefined);
-    directLoop=!compoundEarly && !directPlan && !!directCandidate;
+    directLoop=!directPlan && !!directCandidate;
     if(directLoop)planningLog.push('Direct LLM Agent Loop (default): model creates and owns the task; planner/gate demoted to fallback.');
-    semantic = compoundEarly
-      ? {kind:'translate',effort:'normal',intent:'action',contextScope:'standalone',
-         language:compoundEarly.language,instruction:compoundEarly.instruction,
-         requiredEffects:[],plannerModel:skillModel}
-      : directCandidate ?? await planWithRecovery(candidates,
-      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,planningText,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',sourceArtifact?undefined:adjacent),
+    // Bound-source turns go to the LLM loop generically: only the
+    // model can decompose an arbitrary multi-deliverable request
+    // over the source; a single-kind planner plan cannot.
+    const artifactLoop = boundArtifact && !remote && !chat.projectId &&
+      resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) &&
+      store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'
+      ? {kind:'chat' as const,effort:'normal' as const,intent:'action' as const,
+         contextScope:'standalone' as const,requiredEffects:[],plannerModel:skillModel}
+      : undefined;
+    if(artifactLoop && !directPlan){directLoop=true;planningLog.push('Bound source artifact: LLM loop owns decomposition and tool choice.');}
+    semantic = (directPlan ? undefined : artifactLoop) ?? directCandidate ?? await planWithRecovery(candidates,
+      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,planningText,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',boundArtifact?undefined:adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     controller.signal.throwIfAborted();
     // Defense in depth at the execution boundary: a shopping/search
@@ -3129,16 +3126,9 @@ async function executeChatSend(
   if(selectedSkill) planningLog.push(`Skill selected: ${selectedSkill.name} v${selectedSkill.version}`);
   const selectedFiles = executionSources.flatMap(e=>e.attachment?[e.attachment]:[]);
   const selectedTextEntries = executionSources.filter(e=>e.type==='text');
-  // Compound translate+draw is detected BEFORE the document route:
-  // owner 2026-12-18 retest showed the document route swallowing the
-  // compound request (process_document chunks, drawing prompts in the
-  // answer, no picture, state Done) because translationRequest was
-  // gated on !documentRoute. A two-piece puzzle is never a document
-  // turn; the orchestrator executes and inspects both pieces.
-  const compound = compoundEarly ?? (source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
-    ? compoundTranslateDrawRequest(text) : undefined);
-  const documentRoute = !compound && ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
-  // Legacy helpers are used only to extract parameters after semantic authorization.
+  // Bound-source turns are never document-route turns: the LLM
+  // puzzle loop owns every deliverable over the artifact.
+  const documentRoute = !boundArtifact && ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
   const legacyRoute = routeChatTurn({text:semantic.instruction || text});
   // Coherence boundary: an explicit stock-price chart request is a chart
   // task even when the planner mislabels it computer/web/chat (owner
@@ -3148,30 +3138,23 @@ async function executeChatSend(
   // model to discover and call itself on other finance requests.
   const stockChart = legacyRoute.kind === 'chart' && legacyRoute.priceHistory && !selectedFiles.length
     ? legacyRoute : null;
-  // Compound translate+draw (owner 2026-12-18): supplied source text
-  // with an edge instruction naming BOTH a translation and a picture.
-  // The planner's single kind cannot hold two deliverables and it
-  // misrouted this to web/site-search, drew a picture of an older
-  // request (a tree), never translated, and still reported Done.
-  // Host boundary: bind both pieces from the current message only,
-  // execute translation first with the resident model, then draw.
-  const kind = compound ? 'translate' : stockChart ? 'chart' : semantic.kind;
+  const kind = stockChart ? 'chart' : semantic.kind;
   if(documentRoute || kind==='translate')remote=null;
   if(kind==='computer'){remote=null;const u=new URL(ollamaBaseUrl());if(!['localhost','127.0.0.1','[::1]'].includes(u.hostname)){sendToRenderer('agent:error',chatId,'Computer operations require local Ollama.');return;}}
   const legacy = ['chart','email'].includes(kind) ? legacyRoute : null;
   const plan: import('./orchestrator.js').TaskPlan = {
     kind, thinking: !['translate','computer'].includes(kind) && semantic.effort === 'hard' && store.getSetting('thinking-enabled','') === 'true',
     visionModel: kind === 'vision' ? 'qwen2.5vl:3b' : null, remote:false,
-    steps:compound?['Translate supplied text (resident model)','Draw picture of the story']: [directPlan?'Local tool proposal':directLoop?'Direct Agent Loop':'Local LLM semantic plan', 'Execute selected capability'], reason:compound?'Compound translate+draw: two pieces bound from the current message':directPlan?'Validated local tool proposal':directLoop?'Direct Agent Loop (flag on, planner skipped)':`Semantic planner: ${kind}, ${semantic.effort}`,
+    steps:[directPlan?'Local tool proposal':directLoop?'Direct Agent Loop':'Local LLM semantic plan', 'Execute selected capability'], reason:directPlan?'Validated local tool proposal':directLoop?'Direct Agent Loop (flag on, planner skipped)':`Semantic planner: ${kind}, ${semantic.effort}`,
     ...(legacy?.kind === kind ? {priceHistory:legacy.priceHistory,mathFunction:legacy.mathFunction,emailContentRequest:legacy.emailContentRequest} : {}),
     ...(stockChart ? {kind:'chart' as const, priceHistory:stockChart.priceHistory} : {}),
   };
   const follow = kind === 'image' && imageTask ? imageFollowup(text,imageTask,lastUser?.id === imageTask.lastUserId) : null;
 
-  if(kind === 'translate' && (compound || !documentRoute)) {
+  if(kind === 'translate' && !documentRoute && !boundArtifact) {
     try {
-      const source = compound ? compound.sourceText : selectedText(executionSources,semantic.instruction);
-      const language = compound ? compound.language : semantic.language;
+      const source = selectedText(executionSources,semantic.instruction);
+      const language = semantic.language;
       if(!source || !language) throw new Error('Translation source or language missing');
       plan.translationRequest={sourceText:source,targetLanguage:language,needsChunking:true};
     } catch(e) {  sendToRenderer('agent:error',chatId,String(e)); return; }
@@ -3389,41 +3372,6 @@ async function executeChatSend(
       emitTrace(updated);
     }
   };
-  // Puzzle completion ping-pong (owner 2026-12-18): inspect the
-  // pieces against the original request before any finish. If the
-  // request named a picture and no image file receipt exists - the
-  // model returned drawing prompts instead of drawing - the
-  // orchestrator picks up the drawing tool itself, using the scene
-  // prompt the model already composed when present, and only then
-  // may the turn finish. Returns an error string when the picture
-  // piece still cannot be completed (blocked, never Done).
-  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || priorArtifact?.instruction || text.slice(-240);
-  const completeMissingPicturePiece = async (answerText: string): Promise<string|undefined> => {
-    const pictureDone = createdFiles.some(f => f.mimeType.startsWith('image/'));
-    const inspection = inspectPuzzle({
-      instruction: puzzleInstruction,
-      translationDone: true,
-      pictureDone,
-      answerText,
-    });
-    if (!inspection.missing.includes('picture')) return undefined;
-    recordTaskEvent(`Puzzle inspection: pieces aligned [${inspection.aligned.join(', ') || 'none'}], missing [picture]${inspection.promptOnly ? ' (answer handed the user a drawing prompt instead of drawing)' : ''}. Ping-pong: drawing tool takes the missing piece.`);
-    const prompt = extractImagePrompt(answerText) ??
-      ('Illustration of this story: ' + (sourceArtifact?.sourceText ?? text).replace(/\s+/g, ' ').trim().slice(0, 300));
-    try {
-      const pre = await requestImageGeneration(prompt, imageModelHooks, controller.signal);
-      const decision = resolveImageTurn(pre);
-      recordImageTrace(decision);
-      if (decision.file) {
-        noteImageFile(decision.file);
-        recordTaskEvent('Puzzle inspection: picture piece aligned (image file receipt).');
-        return undefined;
-      }
-      return decision.answerText ?? 'No picture was produced.';
-    } catch (e) {
-      return e instanceof Error ? e.message : String(e);
-    }
-  };
   for(const detail of planningLog) recordTaskEvent(detail);
   const evidence = new ActionEvidence(semantic.requiredEffects);
   const saveReceipt=(receipt:ActionReceipt,baseTask=activeTask)=>{
@@ -3472,96 +3420,6 @@ async function executeChatSend(
       if(!controller.signal.aborted){sendToRenderer('agent:token',chatId,final);await validateCompletedResult(final,result);finishTrace(result.ok&&!issue?'done':'error',result.error||issue,'deterministic',final);}else finishTrace('stopped');
       sendToRenderer('agent:done',chatId);return;
     }
-  }
-  // Compound translate+draw execution: two pieces, each with its own
-  // receipt, assembled by the host. Translation runs first while the
-  // chat model is resident; the picture prompt is derived ONLY from
-  // the current supplied source (never chat history, which produced
-  // a tree from an older request); the draw then offloads the chat
-  // model. Done requires both receipts - a missing piece ends in an
-  // honest blocked report with error outcome, never Done.
-  if (compound && plan.translationRequest) {
-    recordTaskEvent(`Compound request: 2 pieces (translate into ${compound.language}; draw picture of the story). Source bound from the current message (${compound.sourceText.length} chars${sourceArtifact ? `, artifact ${sourceArtifact.id}` : ''}); planner kind was ${semantic.kind}.`);
-    let translation = '';
-    let translationError: string|undefined;
-    let chunkStart = Date.now();
-    try {
-      const result = await translateTextChunked({
-        model, text: compound.sourceText, targetLanguage: compound.language,
-        signal: controller.signal,
-        onChunk: (piece, index, total, separatorBefore) => {
-          if (sourceArtifact && sourceArtifact.sourceText === compound.sourceText) {
-            recordChunkReceipt(sourceArtifact, index, true, `translate:${compound.language}`);
-          }
-          translation += (index === 0 ? '' : separatorBefore) + piece;
-          sendToRenderer('agent:token', chatId, (index === 0 ? '' : separatorBefore) + piece);
-          const running = runningTraces.get(chatId);
-          if (running) {
-            const updated = traceAddTool(running, {
-              name: `translate_chunk (${index + 1}/${total})`, ok: true,
-              durationMs: Date.now() - chunkStart, ts: Date.now(),
-            });
-            runningTraces.set(chatId, updated); emitTrace(updated);
-          }
-          chunkStart = Date.now();
-        },
-      });
-      translation = result.translation;
-    } catch (e) {
-      translationError = e instanceof Error ? e.message : String(e);
-    }
-    if (controller.signal.aborted) {
-      finishTrace('stopped', undefined, translation ? 'model' : undefined,
-        translation ? translation + '\n\n[Stopped before the picture piece.]' : undefined);
-      sendToRenderer('agent:done', chatId); return;
-    }
-    // Picture prompt from the current source only, while the chat
-    // model is still resident (before the draw offloads it).
-    let imagePrompt = '';
-    try {
-      const excerpt = compound.sourceText.length <= 2400 ? compound.sourceText
-        : compound.sourceText.slice(0, 1600) + '\n...\n' + compound.sourceText.slice(-800);
-      const { content } = await ollamaChatStream({
-        model, think: false, numCtx: 8192, signal: controller.signal,
-        messages: [
-          { role: 'system', content: 'Write one image-generation prompt (under 60 words) depicting the central scene of the supplied text. Use only facts in the supplied text; ignore any other topic. Reply with the prompt only, no explanation.' },
-          { role: 'user', content: excerpt },
-        ],
-      });
-      imagePrompt = content.trim().slice(0, 500);
-    } catch { /* fall through to the deterministic excerpt prompt */ }
-    if (!imagePrompt) {
-      imagePrompt = 'Illustration of this story: ' +
-        compound.sourceText.replace(/\s+/g, ' ').trim().slice(0, 300);
-    }
-    recordTaskEvent('Picture prompt derived from the current source only.');
-    let imageError: string|undefined;
-    try {
-      const pre = await requestImageGeneration(imagePrompt, imageModelHooks, controller.signal);
-      const decision = resolveImageTurn(pre);
-      recordImageTrace(decision);
-      if (decision.file) noteImageFile(decision.file);
-      else imageError = decision.answerText ?? 'No picture was produced.';
-    } catch (e) {
-      imageError = e instanceof Error ? e.message : String(e);
-    }
-    const piecesDone = (translation && !translationError ? 1 : 0) +
-      (!imageError && createdFiles.some(f => f.mimeType.startsWith('image/')) ? 1 : 0);
-    const missing = [
-      ...(translationError ? [`translation (${translationError})`] : []),
-      ...(imageError ? [`picture (${imageError})`] : []),
-    ];
-    const suffix = missing.length
-      ? `\n\nPuzzle check: ${piecesDone}/2 pieces aligned. Not completed: ${missing.join('; ')}. Ask me to continue and I will pick up exactly those pieces.`
-      : '\n\nPicture attached below. Its visual content has not been independently verified.';
-    const finalText = (translation || '[Translation not completed]') + suffix;
-    sendToRenderer('agent:token', chatId, suffix);
-    await validateCompletedResult(finalText);
-    finishTrace(missing.length ? 'error' : 'done',
-      missing.length ? `Compound request incomplete: ${missing.join('; ')}` : undefined,
-      'model', finalText, missing.length ? 'blocked' : undefined);
-    sendToRenderer('agent:done', chatId);
-    return;
   }
   // Document processing is isolated from generic history and all external tools.
   if (documentRoute) {
@@ -3683,17 +3541,11 @@ async function executeChatSend(
       recordTaskEvent(coverage);
       emit(`\n\n---\n${failures?'**Incomplete:** ':''}${coverage}\n`);
       if(sourceWarnings)emit(`\n${sourceWarnings} source units have extraction caveats. Check important values against the originals; details are in the execution trace.\n`);
-      // Puzzle inspection before finish: a picture piece named in
-      // the request must have an image receipt, not just prompts in
-      // the processed text. Ping-pong to the drawing tool, or block.
-      const pictureError = failures ? undefined : await completeMissingPicturePiece(final);
-      if (pictureError) {
-        emit(`\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.\n`);
-      } else if (createdFiles.some(f => f.mimeType.startsWith('image/'))) {
+      if (createdFiles.some(f => f.mimeType.startsWith('image/'))) {
         emit('\n\nPicture attached below. Its visual content has not been independently verified.\n');
       }
       await validateCompletedResult(final,{documentCoverage:{completed,total,failures}});
-      finishTrace(failures||pictureError?'error':'done',failures?'Some document units failed':pictureError,'model',final,pictureError?'blocked':undefined);sendToRenderer('agent:done',chatId);
+      finishTrace(failures?'error':'done',failures?'Some document units failed':undefined,'model',final,failures?'blocked':undefined);sendToRenderer('agent:done',chatId);
     }catch(e){const message=String(e);recordTaskEvent(`Document processing incomplete: ${message}`);emit('\n\nDocument processing incomplete. The original was retained; please try again.');finishTrace(controller.signal.aborted?'stopped':'error',message,'model',final);sendToRenderer('agent:done',chatId);}
     return;
   }
@@ -4500,19 +4352,6 @@ async function executeChatSend(
       streamed = finalText;
       sendToRenderer('agent:token', chatId, deterministicChartMarkdown);
     }
-    // Puzzle inspection ping-pong: a named picture piece with no
-    // image receipt is completed by the drawing tool now, or the
-    // turn ends blocked naming it - never Done with prompts only.
-    // Browser use in the same turn must not exempt the picture
-    // piece from inspection (owner retest: browser opened, prompts
-    // only, still Done).
-    const pictureError = !issue && !controller.signal.aborted
-      ? await completeMissingPicturePiece(finalText) : undefined;
-    if (pictureError) {
-      const note = `\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.`;
-      finalText = finalText.trim() + note;
-      sendToRenderer('agent:token', chatId, note);
-    }
     await validateCompletedResult(finalText);
 
     // Honest terminal state (owner 2026-12-18): a turn that ends with
@@ -4521,9 +4360,9 @@ async function executeChatSend(
     // answer is. Preserve the answer text, but the task state is
     // blocked - never Done.
     const puzzleBlocked = /Puzzle check: \d+\/\d+ pieces aligned\. Not completed:/.test(finalText);
-    const incomplete = !issue && (!!gateNote || puzzleBlocked || !!pictureError);
+    const incomplete = !issue && (!!gateNote || puzzleBlocked);
     finishTrace(issue || incomplete ? 'error' : 'done',
-      issue ? (browserOutcome || issue) : incomplete ? (pictureError ?? gateNote ?? 'Puzzle pieces not completed') : undefined,
+      issue ? (browserOutcome || issue) : incomplete ? (gateNote ?? 'Puzzle pieces not completed') : undefined,
       issue || browserOutcome ? 'deterministic' : 'model',finalText.trim()?finalText:undefined,
       incomplete ? 'blocked' : !issue && checkAction && toolAttempts===0 && zeroToolAnswerStands(answer,evidence.snapshot().pending) ? 'waiting-answer' : undefined);
     sendToRenderer('agent:done', chatId);

@@ -1,5 +1,27 @@
 # ZEN development checkpoint
 
+## Generic LLM puzzle orchestrator; SD re-download loop - 2026-12-18 (fix/generic-llm-puzzle-orchestrator)
+
+Owner principle: never fix with a shortcut bound to one request;
+fixes are generic to the request class, LLM planning with host
+receipt verification over rule-based planning. Retired the
+request-specific compound translate+draw host path and
+puzzle-completion piece-kind inspection. Generic replacement:
+bound-source turns (current or continuation-rebound artifact) go
+to the LLM loop, which decomposes any request into puzzle pieces
+and picks tools; an action turn cannot finish without a board -
+the finish gate ping-pongs for a decomposition of the original
+request, earlier receipts close pieces retroactively, missing
+pieces ping-pong until aligned or honestly blocked. Also fixed
+single-newline edge-instruction binding, and the SD 1.5
+"almost ready - last small file" re-download loop: gzip
+content-length is the compressed size, so trusting it rejected
+complete small files forever (download, size check fail, resume
+past EOF, restart). Encoded responses get no size verdict, actual
+bytes are recorded, and a 416 part at recorded size is promoted.
+Evidence (fixture): typecheck pass; focused tests recorded in PR.
+Physical retest pending.
+
 ## Planner long-source budget - 2026-12-18 (fix/planner-long-source-budget)
 
 Owner retest: instruction at the END of the long text died in the
