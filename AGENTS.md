@@ -5,6 +5,7 @@ The product is ZEN (Zero Effort Nexus). Read [the complete v0.3.0 engineering br
 - Deliver one integrated product, not a series of manual user-test patches.
 - Reuse mature licensed upstream components first; redesign the architecture where useful. Verify integration into live execution paths.
 - Start from the latest develop branch or a feature branch based on it. Never force-push or merge into main without release approval.
+- Every feature/PR branch must be merged into develop when the work is done (owner 2026-12-18): develop is the single integration line the owner tests from, so finished work must never sit only on a side branch. Merge only after the branch's evidence is recorded; stale branches based on an old develop must be reconciled against current develop first, never blind-merged.
 - Work autonomously within the approved workspace. Keep local actions appropriately scoped, do not access unrelated personal files, and protect data, credentials and external operations.
 - Use actual tests and measurements; distinguish mock tests, CI and real desktop/GPU evidence.
 - Keep DEVELOPMENT-STATUS.md current with commit hashes, test results, blockers and exact next steps. Preserve work when limits interrupt execution.
