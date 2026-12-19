@@ -223,7 +223,7 @@ import { parseProactiveConfig } from './proactive.js';
 import { createAvatarTools } from './tools/avatar.js';
 import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
 import { createSourceTools } from './tools/source.js';
-import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub } from './source-artifact.js';
+import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub, latestSourceArtifact } from './source-artifact.js';
 import { extractImagePrompt, inspectPuzzle } from './puzzle-completion.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
@@ -2948,8 +2948,19 @@ async function executeChatSend(
   // the current message, the planner has nothing to decide: skip it
   // and let the orchestrator execute/inspect the pieces. Instruction
   // position (start or end edge) must not matter.
+  // Continuation correction (owner retest 2026-12-18): "I mean
+  // translate the english story I paste you" after a failed turn
+  // must rebind the SAME source artifact and pieces. Without this
+  // the direct loop lost the source, web-searched the story topic,
+  // opened the browser, and summarized instead of translating.
+  const priorArtifact = !sourceArtifact && source==='local' && !chat.projectId && !hasCurrentAttachment
+    ? latestSourceArtifact(chatId) : undefined;
+  const continuationCompound = priorArtifact && !remote &&
+    /\b(above|paste|pasted|story|previous|that text|i mean)\b/i.test(text)
+    ? compoundTranslateDrawRequest(priorArtifact.instruction + '\n' + priorArtifact.sourceText)
+    : undefined;
   const compoundEarly = sourceArtifact && !remote
-    ? compoundTranslateDrawRequest(text) : undefined;
+    ? compoundTranslateDrawRequest(text) : continuationCompound;
   if(compoundEarly)logSetup('Compound puzzle bound before planner: translation + picture pieces; planner skipped.');
   if(source==='local'&&!hasCurrentAttachment&&!directPlan){
     directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
@@ -3386,7 +3397,7 @@ async function executeChatSend(
   // prompt the model already composed when present, and only then
   // may the turn finish. Returns an error string when the picture
   // piece still cannot be completed (blocked, never Done).
-  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || text.slice(-240);
+  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || priorArtifact?.instruction || text.slice(-240);
   const completeMissingPicturePiece = async (answerText: string): Promise<string|undefined> => {
     const pictureDone = createdFiles.some(f => f.mimeType.startsWith('image/'));
     const inspection = inspectPuzzle({
@@ -4492,7 +4503,10 @@ async function executeChatSend(
     // Puzzle inspection ping-pong: a named picture piece with no
     // image receipt is completed by the drawing tool now, or the
     // turn ends blocked naming it - never Done with prompts only.
-    const pictureError = !issue && !browserOutcome && !controller.signal.aborted
+    // Browser use in the same turn must not exempt the picture
+    // piece from inspection (owner retest: browser opened, prompts
+    // only, still Done).
+    const pictureError = !issue && !controller.signal.aborted
       ? await completeMissingPicturePiece(finalText) : undefined;
     if (pictureError) {
       const note = `\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.`;
