@@ -21,6 +21,14 @@ import {
   setSavedBrowserTtlMsForTest,
 } from '../../dist/main/browser-session.js';
 import {
+  bindSourceArtifact,
+  chunkCoverage,
+  recordChunkReceipt,
+  sourceStub,
+  splitSourceAndInstruction,
+} from '../../dist/main/source-artifact.js';
+import { createSourceTools } from '../../dist/main/tools/source.js';
+import {
   newTurnTrace,
   questionSnippet,
   traceAddModel,
@@ -115,4 +123,44 @@ test('browser: dismiss clears the saved reopen context', () => {
   assert.equal(browserState('chat-dismiss').mode, 'closed');
   browserControl('chat-dismiss', 'reopen', 'stop');
   assert.equal(browserState('chat-dismiss'), null);
+});
+
+const LONG_ARTICLE = (ARTICLE + '\n').repeat(10);
+const LONG_COMPOUND = LONG_ARTICLE + 'translate the above text into chinese and draw pictures to describe the story';
+
+test('source artifact: edge instruction separates from long source', () => {
+  const split = splitSourceAndInstruction(LONG_COMPOUND);
+  assert.match(split.instruction, /^translate the above text/);
+  assert.ok(split.sourceText.length >= 1200);
+  assert.equal(splitSourceAndInstruction('short text').instruction, '');
+});
+
+test('source artifact: stub carries instruction and metadata, not the full text', () => {
+  const artifact = bindSourceArtifact('chat-source', LONG_COMPOUND);
+  assert.ok(artifact);
+  assert.match(artifact.id, /^src-[0-9a-f]{12}$/);
+  assert.ok(artifact.chunks.length > 1);
+  const stub = sourceStub(artifact);
+  assert.match(stub, /translate the above text into chinese/);
+  assert.match(stub, /zen_translate_source/);
+  assert.ok(stub.length < artifact.sourceText.length);
+  assert.equal(bindSourceArtifact('chat-source', 'too short'), undefined);
+});
+
+test('source artifact: coverage receipts prove which chunks are done', async () => {
+  const artifact = bindSourceArtifact('chat-coverage', LONG_COMPOUND);
+  assert.ok(artifact);
+  recordChunkReceipt(artifact, 0, true, 'read');
+  const coverage = chunkCoverage(artifact, 'read');
+  assert.equal(coverage.done, 1);
+  assert.equal(coverage.missing.length, artifact.chunks.length - 1);
+
+  const tools = createSourceTools({ model: () => undefined });
+  const read = tools.find((t) => t.name === 'zen_source_read');
+  const ctx = { projectId: null, permissions: {}, createdFiles: [], browserChat: 'chat-coverage' };
+  const result = await read.handler({ chunk_index: 1 }, ctx);
+  assert.equal(result.ok, true);
+  assert.equal(result.data.coverage.done, 2);
+  const bad = await read.handler({ chunk_index: 999 }, ctx);
+  assert.equal(bad.ok, false);
 });

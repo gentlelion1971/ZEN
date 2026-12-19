@@ -34,6 +34,18 @@ Playwright Chrome not installed in this VM (environmental, same class
 as the 12 known). Not yet verified on the physical Windows/GPU
 device: owner retest of the exact screenshot scenario is the
 acceptance gate. Pushed as PR #109 to develop (remote commit 320b849); not merged.
+Follow-up same day (owner direction): long supplied text is now bound
+host-side as a source artifact (src/main/source-artifact.ts: id,
+sha256, chunk plan, excerpt, edge instruction separated); planner,
+frontdesk and agent-loop prompts carry only the instruction stub +
+metadata + excerpt, Direct Loop eligibility is judged on the stub,
+and the model reads/translates through zen_source_info /
+zen_source_read / zen_translate_source with per-chunk coverage
+receipts. Compound host delivery remains as lossless fallback. The
+method is recorded as a guideline in AGENTS.md ("Long supplied
+text: source artifacts, not prompt blobs"). Evidence: typecheck
+pass; focused compound+source+english-only+shopping+trace+
+translation 59/59; semantic/agent-loop/puzzle/image 108/108.
 
 ## Owner screenshot fixes — 2026-12-18 (feature/owner-screenshot-fixes, base develop 8414bd8)
 
