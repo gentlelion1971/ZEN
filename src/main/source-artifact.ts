@@ -66,7 +66,7 @@ export function splitSourceAndInstruction(text: string): SourceSplit {
   // A trailing short line is the common paste-then-instruct shape and
   // wins over a short first line of the article itself. A leading
   // line only binds when it reads like an instruction.
-  if (lastBreak > 0 && lastBreak !== firstBreak) {
+  if (lastBreak > 0) {
     const lastLine = trimmed.slice(lastBreak + 1).trim();
     const rest = trimmed.slice(0, lastBreak).trim();
     if (lastLine.length <= EDGE_INSTRUCTION_MAX_CHARS && rest.length >= LONG_SOURCE_CHARS &&

@@ -502,6 +502,16 @@ export async function downloadImageModelFile(
       signal: controller.signal,
     });
     if (res.status === 416 && startByte > 0) {
+      // Range past EOF with a part at/over the recorded size means
+      // the part IS the complete file (e.g. a prior size check
+      // rejected it against a compressed content-length). Promote
+      // it instead of re-downloading the whole file every draw.
+      const recordedSize = readExpectedSizes(dir)[relativePath] ?? null;
+      if (recordedSize !== null && startByte >= recordedSize) {
+        fs.renameSync(part, dest);
+        onFileProgress(startByte, startByte);
+        return;
+      }
       // The server cannot resume this range (the file changed, or the
       // part is longer than the file) — start the file over.
       try {
@@ -517,7 +527,14 @@ export async function downloadImageModelFile(
     }
     const resumed = res.status === 206 && startByte > 0;
     if (!resumed) startByte = 0;
-    const reportedLength = Number(res.headers.get('content-length') || 0);
+    // Content-Encoding (gzip/br): fetch yields decompressed bytes
+    // but content-length counts compressed ones, so it is NOT the
+    // file size. Trusting it rejected complete small files forever
+    // (owner 2026-12-18: SD 1.5 "almost ready - last small file" on
+    // every draw). Encoded responses get no size verdict; the
+    // actual byte count is recorded on completion instead.
+    const encoded = !!(res.headers.get('content-encoding') || '').trim();
+    const reportedLength = encoded ? 0 : Number(res.headers.get('content-length') || 0);
     const total = reportedLength + startByte;
     // The server-reported total is the exact size this file must
     // reach — record it now, so a later restart judges completeness
@@ -548,6 +565,8 @@ export async function downloadImageModelFile(
         throw new Error(`Downloaded ${relativePath} is incomplete (${finalSize} of ${total} bytes) — retrying.`);
       }
     }
+    const finalSize = fs.statSync(part).size;
+    if (finalSize > 0) recordExpectedSize(dir, relativePath, finalSize);
     fs.renameSync(part, dest);
   } finally {
     if (stallTimer) clearTimeout(stallTimer);

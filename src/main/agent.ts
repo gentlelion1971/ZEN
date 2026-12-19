@@ -270,7 +270,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let zeroToolReminder=false;
   let searchBindingRetries=0;
   let iterationRetries=0;
-  let evidenceReminder=false;let detailReminder=false;let repeatReminders=0;
+  let evidenceReminder=false;let detailReminder=false;let repeatReminders=0;let boardReminder=false;
   let reminder:string|undefined;
   // Active specialist delegation (profile inside this same loop, not a
   // nested runtime). Receipts are host-recorded tool outcomes.
@@ -777,6 +777,23 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           opts.onProgress?.('A piece failed with no successful alternative yet. Ping-ponging another route.');
           return {kind:'continue'};
         }
+        // Generic board invariant (owner 2026-12-18, no shortcuts):
+        // an action turn may not finish without the LLM decomposing
+        // the ORIGINAL request into pieces. The host names no piece
+        // kinds; the model declares every deliverable with criteria
+        // and expected tools, receipts close pieces, and the
+        // alignment check below ping-pongs whatever is missing.
+        // This replaces request-specific host completion paths.
+        if(!opts.remote&&!readingPage&&!toolsUnsupported&&!demoMode&&
+           !puzzle.pieces.length&&partialResults.length&&!boardReminder&&content.trim()){
+          boardReminder=true;
+          reminder='Puzzle check before delivery: decompose the ORIGINAL request into pieces now with '+puzzlePlanName+
+            ' - every deliverable the user asked for, none omitted, each with an observable criterion and the tool(s) whose receipt proves it. '+
+            'Pieces already done will close from their receipts; then complete any missing piece in this same turn instead of narrating it. '+
+            'A prompt, plan or description of work is not the work itself.';
+          opts.onProgress?.('Checking the request piece by piece before delivery.');
+          return {kind:'continue'};
+        }
         // Puzzle alignment: feedback is not delivery. If pieces are
         // missing/incorrect, ping-pong another round instead of
         // delivering a partial as done; budget ends in honest report.
@@ -823,7 +840,12 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
           const plan=parsePuzzlePlan(puzzleCall.function.arguments??{});
           const updates=parsePuzzleUpdates(puzzleCall.function.arguments??{});
           if(plan||updates.length){
-            if(plan)puzzle.decompose(plan);
+            if(plan){puzzle.decompose(plan);
+              // Retroactive board (finish-gate decomposition): close
+              // pieces from receipts already recorded this turn, so
+              // only genuinely missing pieces ping-pong.
+              for(const r of partialResults)puzzle.recordReceipt(r.name,r.ok,r.summary);
+            }
             for(const update of updates){
               if(update.status==='done')puzzle.recordEvidence(update.pieceId,update.evidence);
               else puzzle.markBlocked(update.pieceId,update.evidence);
