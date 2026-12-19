@@ -209,3 +209,14 @@ test('puzzle: both receipts align every piece', () => {
   assert.deepEqual(inspection.missing, []);
   assert.equal(inspection.promptOnly, false);
 });
+
+test('compound: instruction at the beginning binds the same pieces', () => {
+  const compound = compoundTranslateDrawRequest(
+    'translate the above text into chinese and draw pictures to describe the story\n' + ARTICLE,
+  );
+  // Edge instruction first: language still binds from the edge line.
+  assert.equal(translationEdges('translate this into chinese and draw pictures\n' + ARTICLE).language, 'Chinese');
+  assert.ok(compound);
+  assert.equal(compound.language, 'Chinese');
+  assert.equal(compound.sourceText, ARTICLE);
+});

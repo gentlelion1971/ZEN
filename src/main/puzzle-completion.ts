@@ -56,7 +56,12 @@ export function isPromptOnlyAnswer(answer: string): boolean {
 export function extractImagePrompt(answer: string): string | undefined {
   const match = /(?:Prompt|\u63d0\u793a\u8bcd)[)*\s]*[:\uff1a]\s*([^\n]+(?:\n(?![-*#\n])[^\n]+)*)/i.exec(answer);
   const prompt = match?.[1]?.replace(/\s+/g, ' ').trim();
-  return prompt && prompt.length >= 20 ? prompt.slice(0, 500) : undefined;
+  if (prompt && prompt.length >= 20) return prompt.slice(0, 500);
+  // Numbered scene list ("1. Scene one: ...") under a prompts
+  // heading is the same prompt-only ending in list form.
+  const scene = /^\s*1[.\u3001)]\s*[^:\uff1a\n]{0,30}[:\uff1a]\s*([^\n]{20,})/m.exec(answer);
+  const scenePrompt = scene?.[1]?.replace(/\s+/g, ' ').trim();
+  return scenePrompt ? scenePrompt.slice(0, 500) : undefined;
 }
 
 export function inspectPuzzle(input: {

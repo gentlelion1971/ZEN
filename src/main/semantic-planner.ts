@@ -19,10 +19,14 @@ function preview(lines:string[]): string { const indices = lines.length <= 6 ? l
 // original text stays host-side and is bound by reference, never copied
 // through the model.
 export function requestPreview(text:string): string | {totalChars:number;head:string;middle:string;tail:string;omittedChars:number} {
-  if(text.length<=2800)return text;
-  const head=text.slice(0,1000), tail=text.slice(-1000);
-  const midStart=Math.floor(text.length/2)-400;
-  const middle=text.slice(midStart,midStart+800);
+  // Planner budget (owner retest 2026-12-18): the planner system
+  // prompt alone is ~3.4k chars and the resident model may only have
+  // a 4k context loaded, so previews stay small; the instruction at
+  // either edge remains visible in head/tail.
+  if(text.length<=1400)return text;
+  const head=text.slice(0,500), tail=text.slice(-500);
+  const midStart=Math.floor(text.length/2)-150;
+  const middle=text.slice(midStart,midStart+300);
   return {totalChars:text.length,head,middle,tail,
     omittedChars:text.length-head.length-middle.length-tail.length};
 }

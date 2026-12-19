@@ -223,7 +223,7 @@ import { parseProactiveConfig } from './proactive.js';
 import { createAvatarTools } from './tools/avatar.js';
 import { createImageTools, type ImageGenerationOutcome } from './tools/image.js';
 import { createSourceTools } from './tools/source.js';
-import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub } from './source-artifact.js';
+import { bindSourceArtifact, chunkCoverage, recordChunkReceipt, sourceStub, latestSourceArtifact } from './source-artifact.js';
 import { extractImagePrompt, inspectPuzzle } from './puzzle-completion.js';
 import { calendarTools } from './tools/calendar.js';
 import { emailService, emailTools, testImapConnection, testImapConnectionOAuth, type FullMessage } from './tools/email.js';
@@ -2941,6 +2941,27 @@ async function executeChatSend(
     ? bindSourceArtifact(chatId,text) : undefined;
   const planningText = sourceArtifact ? sourceStub(sourceArtifact) : text;
   if(sourceArtifact)logSetup(`Source artifact bound: ${sourceArtifact.id} (${sourceArtifact.chars} chars, ${sourceArtifact.chunks.length} chunks)`);
+  // Compound puzzle pieces are bound BEFORE any planner call (owner
+  // retest 2026-12-18: instruction at the end of a long text died in
+  // the semantic planner with HTTP 400 context overflow, so the
+  // puzzle never started). When both pieces are already bound from
+  // the current message, the planner has nothing to decide: skip it
+  // and let the orchestrator execute/inspect the pieces. Instruction
+  // position (start or end edge) must not matter.
+  // Continuation correction (owner retest 2026-12-18): "I mean
+  // translate the english story I paste you" after a failed turn
+  // must rebind the SAME source artifact and pieces. Without this
+  // the direct loop lost the source, web-searched the story topic,
+  // opened the browser, and summarized instead of translating.
+  const priorArtifact = !sourceArtifact && source==='local' && !chat.projectId && !hasCurrentAttachment
+    ? latestSourceArtifact(chatId) : undefined;
+  const continuationCompound = priorArtifact && !remote &&
+    /\b(above|paste|pasted|story|previous|that text|i mean)\b/i.test(text)
+    ? compoundTranslateDrawRequest(priorArtifact.instruction + '\n' + priorArtifact.sourceText)
+    : undefined;
+  const compoundEarly = sourceArtifact && !remote
+    ? compoundTranslateDrawRequest(text) : continuationCompound;
+  if(compoundEarly)logSetup('Compound puzzle bound before planner: translation + picture pieces; planner skipped.');
   if(source==='local'&&!hasCurrentAttachment&&!directPlan){
     directPlan=resumePhotoTranslation(previousTask,allPriorMessages,registry,text);
   }
@@ -2997,7 +3018,7 @@ async function executeChatSend(
       resolved.entry.kind==='local' && !!localBase(ollamaBaseUrl()) && !hasCurrentAttachment &&
       planningText.length<=6000 && store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true' &&
       agentLoopDirectEnabled(process.env,store.getSetting(AGENT_LOOP_SETTING,''));
-    if(!directPlan && !directWillOwn && (canRecover || directText) && candidates.length && !remote &&
+    if(!compoundEarly && !directPlan && !directWillOwn && (canRecover || directText) && candidates.length && !remote &&
        store.getSetting(RESULT_VALIDATOR_SETTING,'false')!=='true'){
       directPlan=await proposeSpecialist(ollamaBaseUrl(),skillModel,planningText,registry,translationArguments(text),controller.signal);
       controller.signal.throwIfAborted();
@@ -3018,10 +3039,14 @@ async function executeChatSend(
       resultValidatorOn:store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true',
       textLength:planningText.length,
     },skillModel,registry,previousTask,undefined);
-    directLoop=!directPlan && !!directCandidate;
+    directLoop=!compoundEarly && !directPlan && !!directCandidate;
     if(directLoop)planningLog.push('Direct LLM Agent Loop (default): model creates and owns the task; planner/gate demoted to fallback.');
-    semantic = directCandidate ?? await planWithRecovery(candidates,
-      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,planningText,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',adjacent),
+    semantic = compoundEarly
+      ? {kind:'translate',effort:'normal',intent:'action',contextScope:'standalone',
+         language:compoundEarly.language,instruction:compoundEarly.instruction,
+         requiredEffects:[],plannerModel:skillModel}
+      : directCandidate ?? await planWithRecovery(candidates,
+      (tag,feedback)=>semanticPlan(ollamaBaseUrl(),tag,planningText,'',context,timeout(),feedback,registry,previousTask,allPriorMessages,store.getSetting(RESULT_VALIDATOR_SETTING,'false')==='true'?store.getSetting(`result-validation:${chatId}`,''):'',sourceArtifact?undefined:adjacent),
       controller.signal, detail=>{planningLog.push(detail);logSetup(`Semantic planner: ${detail}`);});
     controller.signal.throwIfAborted();
     // Defense in depth at the execution boundary: a shopping/search
@@ -3110,8 +3135,8 @@ async function executeChatSend(
   // answer, no picture, state Done) because translationRequest was
   // gated on !documentRoute. A two-piece puzzle is never a document
   // turn; the orchestrator executes and inspects both pieces.
-  const compound = source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
-    ? compoundTranslateDrawRequest(text) : undefined;
+  const compound = compoundEarly ?? (source==='local' && !chat.projectId && !hasCurrentAttachment && !selectedFiles.length
+    ? compoundTranslateDrawRequest(text) : undefined);
   const documentRoute = !compound && ['chat','file','vision','translate'].includes(semantic.kind) && (selectedFiles.length>0 || (semantic.kind!=='translate' && selectedTextEntries.length>0));
   // Legacy helpers are used only to extract parameters after semantic authorization.
   const legacyRoute = routeChatTurn({text:semantic.instruction || text});
@@ -3372,7 +3397,7 @@ async function executeChatSend(
   // prompt the model already composed when present, and only then
   // may the turn finish. Returns an error string when the picture
   // piece still cannot be completed (blocked, never Done).
-  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || text.slice(-240);
+  const puzzleInstruction = sourceArtifact?.instruction || compound?.instruction || priorArtifact?.instruction || text.slice(-240);
   const completeMissingPicturePiece = async (answerText: string): Promise<string|undefined> => {
     const pictureDone = createdFiles.some(f => f.mimeType.startsWith('image/'));
     const inspection = inspectPuzzle({
@@ -4478,7 +4503,10 @@ async function executeChatSend(
     // Puzzle inspection ping-pong: a named picture piece with no
     // image receipt is completed by the drawing tool now, or the
     // turn ends blocked naming it - never Done with prompts only.
-    const pictureError = !issue && !browserOutcome && !controller.signal.aborted
+    // Browser use in the same turn must not exempt the picture
+    // piece from inspection (owner retest: browser opened, prompts
+    // only, still Done).
+    const pictureError = !issue && !controller.signal.aborted
       ? await completeMissingPicturePiece(finalText) : undefined;
     if (pictureError) {
       const note = `\n\nPuzzle check: picture piece not completed (${pictureError}). Ask me to continue and I will pick up exactly that piece.`;
