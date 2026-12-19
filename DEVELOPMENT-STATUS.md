@@ -1,5 +1,19 @@
 # ZEN development checkpoint
 
+## Tool association visibility and readiness wait - 2026-12-18 (fix/generic-tool-association-readiness)
+
+Owner retest on 58a7bae: LLM read source chunks but never used
+zen_translate_source (not in the visible core window), invented
+PDF deliverables the user never asked for, and image_generate
+failed "almost ready" seconds before SD loaded. Generic fixes:
+bound-subject source tools pinned in the core tool window so the
+LLM can associate pieces with them; puzzle guidance states pieces
+and deliverables come only from the request (no invented
+documents/files); a near-ready picture capability waits inside
+the tool call (bounded 180s) instead of failing the piece.
+Evidence (fixture): typecheck pass; focused 26/26. Physical
+retest pending.
+
 ## Generic LLM puzzle orchestrator; SD re-download loop - 2026-12-18 (fix/generic-llm-puzzle-orchestrator)
 
 Owner principle: never fix with a shortcut bound to one request;

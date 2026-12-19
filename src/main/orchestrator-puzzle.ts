@@ -269,6 +269,7 @@ export function puzzleGuidance(demoMode: boolean): string {
     'create an agent, or delegate to a dedicated agent. Tool/agent feedback is not the answer: check every piece ' +
     'against the original request, fix missing or incorrect pieces with another round (alternative tool/agent/arguments), ' +
     'and only assemble and deliver when all pieces align. Never narrate a piece as done without its tool receipt or evidence. ' +
+    'Pieces and deliverables come only from the user request: never invent extra deliverables (documents, PDFs, files, emails) the user did not ask for; work in the chat unless a piece criterion requires an artifact. ' +
     (demoMode
       ? 'Demo: each skill is one puzzle piece, demonstrated one by one with a real tool receipt per piece; a failed piece gets an alternative or an honest skip note, then the next piece. '
       : '') +
