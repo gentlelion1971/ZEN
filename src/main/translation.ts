@@ -104,7 +104,17 @@ export function translationEdges(request:string):{language?:string;instruction?:
   const firstLine=text.split('\n',1)[0].trim();
   const lastLine=text.slice(text.lastIndexOf('\n')+1).trim();
   const edgeTarget=(edge:string)=>{
-    const target=/(?:\b(?:into|to)\s+|\u6210|\u70ba|\u4e3a|\u81f3)((?:traditional|simplified)\s+chinese|[a-z]+|[\u3400-\u9fff]{2,6})[.?!。？！:：]*$/iu.exec(edge.trim())?.[1];
+    // Compound edge instruction (owner 2026-12-18): "translate the
+    // above text into chinese and draw pictures to describe the
+    // story" names the target mid-line, followed by a second
+    // deliverable. The old end-anchored match missed it entirely, so
+    // no language/source was bound and the turn was misrouted. A
+    // trailing clause only binds when the edge itself says translate,
+    // so article prose mentioning a language cannot bind a target.
+    const match=/(?:\b(?:into|to)\s+|\u6210|\u70ba|\u4e3a|\u81f3)((?:traditional|simplified)\s+chinese|[a-z]+|[\u3400-\u9fff]{2,6})([.?!。？！:：]*|\s+(?:and|then)\b.*|[,;].*)$/iu.exec(edge.trim());
+    const target=match?.[1];
+    const trailing=(match?.[2]??'').replace(/^[.?!。？！:：\s]+$/u,'');
+    if(trailing&&!/\btranslate\b|\u7ffb\u8bd1/iu.test(edge))return undefined;
     if(target && /^(?:traditional\s+chinese|\u7e41[\u9ad4\u4f53]\u4e2d\u6587)$/iu.test(target))return 'Traditional Chinese';
     if(target && /^(?:simplified\s+chinese|\u7b80\u4f53\u4e2d\u6587|\u7c21\u9ad4\u4e2d\u6587)$/iu.test(target))return 'Simplified Chinese';
     return target?targetLanguageValue(target):undefined;
@@ -122,6 +132,39 @@ export function translationEdges(request:string):{language?:string;instruction?:
   if(tail&&lastLine.length<text.length&&text.slice(0,text.length-lastLine.length).trim())
     return {language,instruction:lastLine};
   return {language};
+}
+
+/** A compound edge request: supplied source text plus an edge
+ *  instruction asking for BOTH a translation and a picture of the
+ *  story (owner 2026-12-18). The semantic planner's single kind
+ *  cannot represent two deliverables, so the host binds both pieces
+ *  deterministically at the execution boundary: translation first
+ *  with the resident chat model, then the picture (which offloads
+ *  that model). Returns undefined unless the source is substantial
+ *  supplied material and the edge instruction names both pieces, so
+ *  ordinary chat that merely mentions translating/drawing is never
+ *  captured. Pure, unit-tested. */
+export interface CompoundTranslateDraw {
+  language: string;
+  instruction: string;
+  sourceText: string;
+}
+export function compoundTranslateDrawRequest(request:string):CompoundTranslateDraw|undefined{
+  const text=request.trim();
+  if(text.length<400)return undefined;
+  const edges=translationEdges(text);
+  if(!edges.language||!edges.instruction)return undefined;
+  const instruction=edges.instruction.trim();
+  if(!/\btranslate\b|\u7ffb\u8bd1/iu.test(instruction))return undefined;
+  const wantsPicture=/\b(?:draw|paint|illustrate|generate|create|make)\b[^.\n]{0,40}\b(?:picture|pictures|image|images|illustration|illustrations|drawing|drawings)\b|\b(?:picture|image|illustration)s?\b[^.\n]{0,20}\b(?:describe|depict|show)\b|\u753b[^。\n]{0,12}(?:\u56fe|\u5716)/iu.test(instruction);
+  if(!wantsPicture)return undefined;
+  const sourceText=(text.startsWith(instruction)
+    ? text.slice(instruction.length)
+    : text.endsWith(instruction)
+      ? text.slice(0,-instruction.length)
+      : '').trim();
+  if(sourceText.length<200)return undefined;
+  return {language:edges.language,instruction,sourceText};
 }
 
 /** The instruction part of a translate request, in English or
