@@ -1,5 +1,18 @@
 # ZEN development checkpoint
 
+## Browser pause scope and repeated-error route block - 2026-12-18 (fix/browser-pause-scope-repeat-failure)
+
+Owner flight-search retest: an idle manual/paused browser session
+blocked every web_lookup across turns ("Resume or stop first"),
+the model retried the same root error six times with varied
+arguments, then delivered a generic guide as Done. Generic fixes:
+a new user message implicitly resumes an idle manual/paused
+session (busy mid-task pause untouched); the agent loop blocks a
+tool route after two identical root errors regardless of argument
+variation and ping-pongs an alternative or honest blocked report.
+Evidence (fixture): typecheck pass; focused tests in PR. Physical
+retest pending.
+
 ## Tool association visibility and readiness wait - 2026-12-18 (fix/generic-tool-association-readiness)
 
 Owner retest on 58a7bae: LLM read source chunks but never used

@@ -264,6 +264,7 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
   let lastPageCall:string|undefined;
   const scopedLookup=!!opts.browserRequest&&/https?:\/\//i.test(opts.browserRequest);
   const failedCalls=new Set<string>();
+  const failedErrorCounts=new Map<string,number>();
   const completedCalls=new Set<string>();
   let lastRecovery=-1;
   let recoveryCount=0;
@@ -980,6 +981,17 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         }
         if(readingPage&&def.name==='web_current_page'&&['compare_first','verify'].includes(String(args.action??'read'))&&lastPageCall===signature)
           return rejectCalls('The same page action was repeated without a new observation. I stopped.', toolCalls.slice(index));
+        if(!opts.remote && def.name!=='web_current_page' &&
+           [...failedErrorCounts].some(([k,n])=>n>=2&&k.startsWith((def?.name??'')+'\n'))){
+          // Same tool, same root error twice (args varied): the route
+          // is blocked, not the arguments. Force an alternative
+          // instead of a sixth identical failure.
+          if(repeatReminders<3){repeatReminders++;
+            reminder=def.name+' has failed twice with the same error this turn; that route is blocked. Do not call it again. Use a different route now (another tool, web_search results already gathered, create tool/agent, delegate), or finish with an honest blocked report naming the piece and the error.';
+            for(const call of toolCalls)messages.push({role:'tool',content:JSON.stringify({ok:false,executed:false,detail:'Route blocked by repeated identical error; choose an alternative.'})});
+            return {kind:'continue'};}
+          return rejectCalls('Stopped before repeating a blocked route.', toolCalls.slice(index));
+        }
         if(!opts.remote && def.name!=='web_current_page' && failedCalls.has(signature)){
           // Identical retry of a failed action (GUI weather flow): hand
           // correction feedback so the model tries an alternative or
@@ -1042,7 +1054,9 @@ export async function runAgentTurn(opts: AgentRunOptions): Promise<string> {
         if(!opts.remote){
           noActionStreak=0;forceAction=false;
           if(result.ok)discoverySteps=0;
-          else failedCalls.add(signature);
+          else {failedCalls.add(signature);
+            const ek=def.name+'\n'+String(result.error??'').slice(0,160);
+            failedErrorCounts.set(ek,(failedErrorCounts.get(ek)??0)+1);}
         }
           const page=result.data as {moved?:boolean;navigationVerified?:boolean}|undefined;
           const verifiedOpen=result.ok&&page?.navigationVerified===true&&!!opts.browserRequest&&
