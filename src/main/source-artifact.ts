@@ -143,7 +143,7 @@ export function latestSourceArtifact(chatId: string): SourceArtifact | undefined
 
 /** Head/tail excerpt for planner/frontdesk context. The excerpt is
  *  orientation only; it is never proof the model saw the full text. */
-export function sourceExcerpt(artifact: SourceArtifact, maxChars = 1200): string {
+export function sourceExcerpt(artifact: SourceArtifact, maxChars = 700): string {
   const text = artifact.sourceText;
   if (text.length <= maxChars) return text;
   const head = Math.floor(maxChars * 0.65);

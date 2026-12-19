@@ -1,5 +1,20 @@
 # ZEN development checkpoint
 
+## Planner long-source budget - 2026-12-18 (fix/planner-long-source-budget)
+
+Owner retest: instruction at the END of the long text died in the
+semantic planner (HTTP 400, prompt longer than the loaded context)
+before the puzzle ever started; instruction at the beginning worked
+better. Root cause: compound pieces were only bound after planning,
+and the planner payload (system prompt + stub excerpt + adjacent
+history) exceeded the resident 4k context. Fixes: compound pieces
+bind before any planner call and skip the planner entirely (both
+pieces already known; instruction position must not matter);
+planner previews shrink to a 1400-char budget, source stub excerpt
+to 700 chars, and adjacent history is omitted for source-artifact
+turns. Evidence (fixture): typecheck pass; focused
+compound/semantic/english-only 41/41. Physical retest pending.
+
 ## Puzzle completion ping-pong - 2026-12-18 (fix/puzzle-completion-pingpong)
 
 Owner physical retest of merged develop: translation happened via
