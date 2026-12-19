@@ -23,6 +23,70 @@ const MODE_LABEL: Record<Mode, string> = {
   'allow-all': 'Allow all tools',
 };
 
+interface PlaidApi {
+  status(): Promise<{ configured: boolean; env: string; connected: boolean; institution: string }>;
+  saveKeys(clientId: string, secret: string, env: string): Promise<unknown>;
+  linkToken(): Promise<string>;
+  exchange(publicToken: string, institution: string): Promise<unknown>;
+  disconnect(): Promise<unknown>;
+}
+declare global { interface Window { Plaid?: { create(config: Record<string, unknown>): { open(): void } }; } }
+function PlaidPanel() {
+  const api = (window.agent as unknown as { plaid?: PlaidApi }).plaid;
+  const [status, setStatus] = useState<{ configured: boolean; env: string; connected: boolean; institution: string } | null>(null);
+  const [clientId, setClientId] = useState('');
+  const [secret, setSecret] = useState('');
+  const [env, setEnv] = useState('sandbox');
+  const [message, setMessage] = useState('');
+  useEffect(() => { if (api) void api.status().then(setStatus, () => undefined); }, [api]);
+  if (!api) return null;
+  async function connectBank() {
+    setMessage('');
+    try {
+      if (!window.Plaid) {
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
+          script.onload = () => resolve(); script.onerror = () => reject(new Error('Plaid Link failed to load.'));
+          document.head.appendChild(script);
+        });
+      }
+      const token = await api!.linkToken();
+      window.Plaid!.create({
+        token,
+        onSuccess: (publicToken: string, metadata: { institution?: { name?: string } }) => {
+          void api!.exchange(publicToken, metadata.institution?.name ?? '')
+            .then(() => api!.status()).then(setStatus)
+            .catch(e => setMessage(e instanceof Error ? e.message : 'Plaid exchange failed.'));
+        },
+        onExit: () => undefined,
+      }).open();
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Plaid Link failed.'); }
+  }
+  return <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%' }}>
+    <small className="muted" style={{ width: '100%' }}>
+      {status?.connected
+        ? `Bank connected${status.institution ? ': ' + status.institution : ''}. ZEN stores only the Plaid access token.`
+        : 'Use your free Plaid developer keys, then log into your bank inside Plaid Link (like TurboTax). ZEN never sees bank credentials.'}
+    </small>
+    {!status?.configured && <>
+      <input placeholder="Plaid client_id" value={clientId} onChange={e => setClientId(e.target.value)} style={{ minWidth: 220 }} />
+      <input type="password" placeholder="Plaid secret" value={secret} onChange={e => setSecret(e.target.value)} style={{ minWidth: 220 }} />
+      <select value={env} onChange={e => setEnv(e.target.value)} aria-label="Plaid environment">
+        <option value="sandbox">sandbox</option><option value="development">development</option><option value="production">production</option>
+      </select>
+      <button className="btn" disabled={!clientId.trim() || !secret.trim()}
+        onClick={() => void api.saveKeys(clientId, secret, env).then(() => api.status()).then(setStatus)
+          .catch(e => setMessage(e instanceof Error ? e.message : 'Saving keys failed.'))}>Save keys</button>
+    </>}
+    {status?.configured && !status.connected &&
+      <button className="btn primary" onClick={() => void connectBank()}>Connect bank with Plaid</button>}
+    {status?.connected &&
+      <button className="btn" onClick={() => void api.disconnect().then(() => api.status()).then(setStatus)}>Disconnect bank</button>}
+    {message && <small role="alert">{message}</small>}
+  </span>;
+}
+
 export default function ConnectorsSettings() {
   const api = (window.agent as unknown as { connectors?: Api }).connectors;
   const [data, setData] = useState<Payload | null>(null);
@@ -69,7 +133,8 @@ export default function ConnectorsSettings() {
           : c.connected
             ? <button className="btn" onClick={() => void run(() => api.disconnect(c.id))}>Disconnect</button>
             : <button className="btn" onClick={() => { setOpen(open === c.id ? '' : c.id); setToken(''); setUrl(''); }}>Connect</button>}
-        {open === c.id && !c.connected && <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%' }}>
+        {c.id === 'finances' && <PlaidPanel />}
+        {open === c.id && !c.connected && c.id !== 'finances' && <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap', width: '100%' }}>
           {c.auth === 'mcp-url' && <input placeholder="MCP endpoint URL (https://...)" value={url}
             onChange={e => setUrl(e.target.value)} style={{ minWidth: 280 }} />}
           <input type="password" placeholder={c.tokenHint ?? 'Access token'} value={token}
