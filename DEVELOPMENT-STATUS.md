@@ -1,5 +1,25 @@
 # ZEN development checkpoint
 
+## Connectors catalog and permission modes - 2026-12-18 (feature/connectors-catalog-mcp)
+
+Owner: agentic platforms offer many connectors; take them all in.
+ZEN is local-first, so users may grant standing permission for
+ZEN to act in their bank/GitHub accounts without per-call approval.
+Implemented generic connector framework (src/main/tools/
+connectors.ts): catalog across Productivity/Finance/Business/
+Social/Health/Custom (Gmail, Calendar, Drive, Finances/Plaid,
+GitHub, Meta, Canva, Dropbox, Zoom, Facebook, Instagram, Spotify,
+health, custom MCP), per-connector permission modes (ask /
+allow low-risk read-only / allow all) with a default mode,
+credentials in OS-encrypted secret store, remote MCP client
+(streamable HTTP, JSON/SSE) so any official or user MCP endpoint
+works without new plumbing; GitHub ships with its official MCP
+endpoint and a personal access token. Connected tools join the
+agent pool each turn with confirmation decided by the mode;
+receipts flow through the normal blackboard. Settings gains a
+Connectors card. Evidence (fixture): typecheck + focused tests;
+physical connect-and-use retest pending (GitHub token first).
+
 ## Remove passive browser takeover lock - 2026-12-18 (fix/remove-passive-browser-takeover)
 
 Owner: browser launched by ZEN, user touched nothing, yet session

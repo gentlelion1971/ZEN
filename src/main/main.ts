@@ -238,6 +238,7 @@ import {
 } from './tools/microsoft-oauth.js';
 import { browserTools,currentPageTool,reopenSavedBrowser } from './tools/browser.js';
 import { financeTools } from './tools/finance.js';
+import {connectorStatuses,connectConnector,disconnectConnector,setConnectorMode,defaultPermissionMode,setDefaultPermissionMode,refreshConnectorTools,connectorTools,type PermissionMode} from './tools/connectors.js';
 import { filesTools, setPdfRenderer } from './tools/files.js';
 import {
   DEFAULT_REMOTE_PORT,
@@ -1699,6 +1700,23 @@ function registerIpc(): void {
   });
   if(process.platform==='win32')setOcrDataProvider(()=>getOcrDownloadManager().readyOnDemand(60000));
   // App
+  ipcMain.handle('connectors:list',()=>({connectors:connectorStatuses(),defaultMode:defaultPermissionMode()}));
+  ipcMain.handle('connectors:connect',async(_e,id:string,token:string,url?:string)=>{
+    connectConnector(id,token,url);await refreshConnectorTools().catch(()=>undefined);
+    return {connectors:connectorStatuses(),defaultMode:defaultPermissionMode()};
+  });
+  ipcMain.handle('connectors:disconnect',(_e,id:string)=>{
+    disconnectConnector(id);
+    return {connectors:connectorStatuses(),defaultMode:defaultPermissionMode()};
+  });
+  ipcMain.handle('connectors:set-mode',(_e,id:string,mode:PermissionMode)=>{
+    setConnectorMode(id,mode);
+    return {connectors:connectorStatuses(),defaultMode:defaultPermissionMode()};
+  });
+  ipcMain.handle('connectors:set-default-mode',(_e,mode:PermissionMode)=>{
+    setDefaultPermissionMode(mode);
+    return {connectors:connectorStatuses(),defaultMode:defaultPermissionMode()};
+  });
   ipcMain.handle('app:version', () => app.getVersion());
   // Start with Windows (v0.2.28): scheduled jobs only run while the app
   // runs, so the morning scan needs the app to start at login.
@@ -4165,6 +4183,7 @@ async function executeChatSend(
     let toolAttempts=0;
     const chineseAction=/chinese|zh|\u4e2d\u6587/i.test(conversationLanguage);
     controller.signal.throwIfAborted();
+    await refreshConnectorTools().catch(()=>undefined);
     const scoped=scopedToolSnapshot(chat.projectId,source==='local'&&!remote&&!appQuitting&&!moving&&(!chat.projectId||!!project)&&resolved.entry.kind==='local'&&!!localBase(ollamaBaseUrl()),
       [...ALL_TOOLS.map(t=>t.name),'zen_select_tools','web_current_page']);
     const scopedNames=new Set(scoped.tools.map(t=>t.name));
@@ -4216,7 +4235,7 @@ async function executeChatSend(
       // removed image_generate from the pool, so registry search could
       // not surface it and the model denied drawing). The lazy catalog
       // protects the prompt; permissions/confirmation guard execution.
-      tools: searchQuery || textFollowUp ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]:[...ALL_TOOLS,...userToolDefinitions(dataDir()),...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t)))
+      tools: searchQuery || textFollowUp ? [] : (source === 'local' && !remote ? (currentPage?[currentPage,...ALL_TOOLS,...connectorTools(),...userToolDefinitions(dataDir()),...scoped.tools]:[...ALL_TOOLS,...connectorTools(),...userToolDefinitions(dataDir()),...scoped.tools]) : ALL_TOOLS.filter(t=>!legacyComputerTools.includes(t)&&!guiTools.includes(t)&&!desktopTools.includes(t)&&!selfManagementTools.includes(t)))
         .filter(t=>!currentPage||!['computer_open','web_lookup'].includes(t.name)),
       onToken: (token) => {
         if (checkAction) return;
