@@ -1,5 +1,20 @@
 # ZEN development checkpoint
 
+## Remove passive browser takeover lock - 2026-12-18 (fix/remove-passive-browser-takeover)
+
+Owner: browser launched by ZEN, user touched nothing, yet session
+was judged user-controlled and blocked later searches; handover
+buttons useless. Root cause: passive takeover detection -
+pointer/key listeners injected into every page plus idle
+navigation (redirects/scripts/synthetic events) switched the
+session to manual. Removed passive detection and the Take over
+button; page changes under an idle session only invalidate stale
+references. Browser is a puzzle tool reused whenever a piece
+needs it; only explicit Pause pauses and a new instruction
+resumes. Evidence (fixture): typecheck pass; focused pass except
+pre-existing VM Chrome-missing browser tests. Physical retest
+pending.
+
 ## Browser pause scope and repeated-error route block - 2026-12-18 (fix/browser-pause-scope-repeat-failure)
 
 Owner flight-search retest: an idle manual/paused browser session

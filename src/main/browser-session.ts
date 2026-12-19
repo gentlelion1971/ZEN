@@ -137,17 +137,6 @@ export async function createScopedBrowserSession(chat:string,origin:string,chann
       return route.continue();
     });
     await context.routeWebSocket('**/*',socket=>socket.close());
-    // The visible window is not locked: the user can click and type in it
-    // at any time. That interaction is a takeover whether or not they
-    // pressed the Take over button first, so it switches the session to
-    // manual/paused and ZEN waits for Resume. Page scripts calling this
-    // binding can only pause the agent, never gain authority.
-    await context.exposeBinding('__zenUserInteraction',()=>{sessions.get(chat)?.userInteraction();});
-    await context.addInitScript(()=>{
-      const notify=()=>{(window as unknown as {__zenUserInteraction?:()=>void}).__zenUserInteraction?.();};
-      addEventListener('pointerdown',notify,true);
-      addEventListener('keydown',notify,true);
-    });
     // Popups opened by page scripts are closed in agent mode; a human in
     // manual mode may need one (for example an OAuth window).
     let firstPage=true;
@@ -626,15 +615,13 @@ export class BrowserSession {
   }
   get isBusy(){return this.busy;}
   userInteraction(){
+    // Page changed under an idle session (redirect, user click,
+    // script): invalidate stale references only. Never lock the
+    // session as user-controlled - passive events false-fired and
+    // blocked every later browser piece (owner 2026-12-18).
     if(this.signal.aborted||this.inFlight||this.mode!=='idle')return;
     this.references.clear();
     this.revision++;
-    // Only idle interaction is unambiguously the user: while ZEN is
-    // running, synthetic input events from its own actions look the same.
-    // A user navigation after ZEN finishes still lands here via idle.
-    if(this.mode!=='idle')return;
-    this.mode='manual';
-    this.changed();
   }
   get signal(){return this.controller.signal;}
   private changed(){

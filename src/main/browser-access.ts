@@ -1,7 +1,7 @@
 // Deterministic detection of access challenges (CAPTCHA, MFA, login walls).
 // ZEN must never try to solve or bypass these. When one is observed, the
-// caller reports it honestly and hands the visible browser to the user via
-// Take over; the session stays alive so work can resume afterwards.
+// caller reports it honestly; the visible browser stays open so the
+// user can complete the step in the window and ask again.
 export type AccessChallenge = 'captcha' | 'mfa' | 'login';
 
 const PATTERNS: { kind: AccessChallenge; pattern: RegExp }[] = [
@@ -26,5 +26,5 @@ export function accessChallengeMessage(kind: AccessChallenge): string {
       ? 'a two-factor / verification-code step'
       : 'a sign-in step';
   return `This page is showing ${what}. ZEN will not solve or bypass it. ` +
-    'Use Take over in the browser controls to complete it yourself, then Resume and ask again.';
+    'Complete it yourself in the browser window, then ask again and ZEN will continue from there.';
 }
