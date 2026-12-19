@@ -33,7 +33,7 @@ adjacent browser/semantic/puzzle/image 92/95, 3 failures are
 Playwright Chrome not installed in this VM (environmental, same class
 as the 12 known). Not yet verified on the physical Windows/GPU
 device: owner retest of the exact screenshot scenario is the
-acceptance gate. Not committed or pushed.
+acceptance gate. Pushed as PR #109 to develop (remote commit 320b849); not merged.
 
 ## Owner screenshot fixes — 2026-12-18 (feature/owner-screenshot-fixes, base develop 8414bd8)
 
