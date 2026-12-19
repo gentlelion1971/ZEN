@@ -1777,15 +1777,14 @@ export default function ChatView({ chatId, projectId, onChatCreated, onNavigate,
         </div>
       )}
       {browser && !(browser.mode==='idle'&&!browser.hasTaskContext&&!browser.closingSoon) && <div className="row" style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',padding:'8px 16px'}}>
-        <span role="status">{browser.mode==='closed'?'Browser closed after inactivity — your place and browsing context are saved':browser.mode==='manual'?'You control the browser — ZEN is paused until you Resume':browser.mode==='paused'?'Browser paused — Resume to let ZEN continue':browser.mode==='idle'?'Browser ready — click the page yourself anytime (ZEN pauses until Resume), or ask ZEN to search or read it':'ZEN is reading the page'}</span>
+        <span role="status">{browser.mode==='closed'?'Browser closed after inactivity — your place and browsing context are saved':browser.mode==='manual'?'You control the browser — ZEN is paused until you Resume':browser.mode==='paused'?'Browser paused — Resume to let ZEN continue':browser.mode==='idle'?'Browser ready — ask ZEN to search or read it':'ZEN is reading the page'}</span>
         {browser.mode==='running'&&<button className="btn" title="Pause ZEN before its next browser action" onClick={()=>controlBrowser('pause')}>Pause</button>}
-        {browser.mode!=='manual'&&browser.mode!=='closed'&&<button className="btn" title="Take control yourself, for example to sign in or solve a CAPTCHA. ZEN waits until you Resume." onClick={()=>controlBrowser('manual')}>Take over</button>}
         {(browser.mode==='manual'||browser.mode==='paused')&&<button className="btn" title="Hand the browser back to ZEN" onClick={()=>controlBrowser('resume')}>Resume</button>}
         {browser.mode==='closed'
           ?<><button className="btn primary" onClick={()=>controlBrowser('reopen')}>Reopen browser</button>
             <button className="btn" title="Dismiss this notice and forget the saved browsing context" onClick={()=>controlBrowser('stop')}>Dismiss</button></>
           :<button className="btn" onClick={()=>controlBrowser('stop')}>Stop browser</button>}
-        <small>ZEN acts read-only{browser.mode==='manual'||browser.mode==='paused'?' · Stays open while you control it':browser.hasTaskContext?' · Stays open while this task is active':browser.closingSoon&&browser.closesAt?` · Closing soon (about ${Math.max(1,Math.round((browser.closesAt-Date.now())/1000))}s) — click the page or send a message to keep it open`:browser.mode==='idle'?' · Closes after 5 minutes with no task active':''}</small>
+        <small>ZEN acts read-only{browser.mode==='manual'||browser.mode==='paused'?' · Stays open while paused':browser.hasTaskContext?' · Stays open while this task is active':browser.closingSoon&&browser.closesAt?` · Closing soon (about ${Math.max(1,Math.round((browser.closesAt-Date.now())/1000))}s) — click the page or send a message to keep it open`:browser.mode==='idle'?' · Closes after 5 minutes with no task active':''}</small>
       </div>}
       <div className="composer">
         <input
